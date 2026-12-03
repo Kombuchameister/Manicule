@@ -419,6 +419,47 @@ final class TutorSession: AudioSessionUser {
         }
     }
 
+    /// Whether every page is being sent, so the button can't start a second run on top of it.
+    private(set) var isShowingAllPages = false
+
+    /// The most pages one press sends, so a long notebook doesn't flood the connection.
+    static let allPagesLimit = 20
+
+    /// Shows the assistant every page that has something on it, first to last, each whole and named "Page n of N", then
+    /// the current view again, so the place its writing lands stays the part of the page on screen.
+    func lookAtAllPages() {
+        guard isActive, !isShowingAllPages else { return }
+        isShowingAllPages = true
+        Task {
+            defer { isShowingAllPages = false }
+            let assets = document.package.assetsDirectory
+            let count = document.pages.count
+            var sent = 0, skipped = 0
+            for (index, page) in document.pages.enumerated() {
+                guard isActive, let client else { return }
+                let ink = await document.ink(page.id)
+                if ink.strokes.isEmpty, page.items.isEmpty { continue }
+                guard sent < Self.allPagesLimit else { skipped += 1; continue }
+                let marks = layer.marks(on: page.id)
+                let rect = CGRect(origin: .zero, size: page.size)
+                let label = "Page \(index + 1) of \(count)"
+                let shot = await Task.detached(priority: .userInitiated) {
+                    Self.render(page: page, rect: rect, ink: ink, marks: marks, assets: assets, label: label)
+                }.value
+                guard let shot else { continue }
+                client.sendImage(shot.jpeg)
+                sent += 1
+                TutorLog.write("Sent \(label), \(shot.jpeg.count / 1024) KB.")
+            }
+            guard isActive else { return }
+            show(notice: sent == 1 ? String(localized: "Showed the assistant 1 page")
+                                   : String(localized: "Showed the assistant \(sent) pages"))
+            await sendPicture(force: true)
+            let more = skipped > 0 ? " \(skipped) later pages with writing were left out; ask the user to show them if needed." : ""
+            client?.sendText("(The user pressed Show All Pages. The last \(sent) pictures before the newest are every page of the notebook with something on it, in order, each labelled with its page number; blank pages were left out.\(more) The newest picture is what is on screen now, and tool coordinates refer to it. Take in the whole notebook, then briefly say what it covers, or answer what they just asked about it.)")
+        }
+    }
+
     private func show(notice: String) {
         self.notice = notice
         noticeFade?.cancel()

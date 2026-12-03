@@ -167,6 +167,9 @@ struct AssistantPanel: View {
                 iconButton(tutor.watchesWriting ? "pencil.and.scribble" : "pencil.slash",
                            label: tutor.watchesWriting ? "Stop Following My Writing" : "Follow My Writing",
                            on: tutor.watchesWriting) { tutor.watchesWriting.toggle() }
+                iconButton("rectangle.stack", label: "Show All Pages", on: tutor.isShowingAllPages) { tutor.lookAtAllPages() }
+                    .disabled(tutor.isShowingAllPages)
+                    .accessibilityIdentifier("assistant.showAllPages")
             } else {
                 Button { Task { await tutor.start() } } label: {
                     Label(tutor.state == .connecting ? "Connecting…" : (tutor.canResume ? "Continue" : "Start Session"),
