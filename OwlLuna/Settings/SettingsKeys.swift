@@ -97,6 +97,7 @@ enum SettingsKey {
     /// The user's own paper for Quick Note, by its ID; the template stands in when it is gone.
     static let defaultPaper = "defaultPaper"
     static let defaultSpacing = "defaultSpacing"
+    static let toolTrayEdge = "toolTrayEdge"
     /// Set once the fork's own defaults (A4 grid paper, narrow spacing) have replaced the ones an earlier build saved.
     static let forkDefaultsApplied = "forkDefaultsApplied.v1"
     static let darkPaper = "darkPaper"

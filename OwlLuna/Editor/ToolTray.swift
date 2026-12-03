@@ -1,6 +1,62 @@
 import SwiftUI
 import PencilKit
 
+/// The side of the editor the tool tray keeps to, as Notability's toolbar does: chosen in Settings, or by dragging the
+/// tray's grip towards an edge, where it snaps.
+enum TrayEdge: String, CaseIterable, Identifiable {
+    case top, bottom, leading, trailing
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .top: String(localized: "Top")
+        case .bottom: String(localized: "Bottom")
+        case .leading: String(localized: "Left")
+        case .trailing: String(localized: "Right")
+        }
+    }
+
+    /// Down the left or right side the tray is a column.
+    var isVertical: Bool { self == .leading || self == .trailing }
+    var edge: Edge {
+        switch self {
+        case .top: .top
+        case .bottom: .bottom
+        case .leading: .leading
+        case .trailing: .trailing
+        }
+    }
+    var alignment: Alignment {
+        switch self {
+        case .top: .top
+        case .bottom: .bottom
+        case .leading: .leading
+        case .trailing: .trailing
+        }
+    }
+
+    static let initial = TrayEdge.top
+    static var current: TrayEdge {
+        UserDefaults.standard.string(forKey: SettingsKey.toolTrayEdge).flatMap(TrayEdge.init(rawValue:)) ?? initial
+    }
+
+    /// The edge nearest `point` in a space `size` big: where a dragged tray snaps to.
+    static func nearest(to point: CGPoint, in size: CGSize) -> TrayEdge {
+        let distances: [(TrayEdge, CGFloat)] = [(.top, point.y), (.bottom, size.height - point.y),
+                                                (.leading, point.x), (.trailing, size.width - point.x)]
+        return distances.min { $0.1 < $1.1 }?.0 ?? initial
+    }
+
+}
+
+/// What dragging the tray's grip does: the tray follows the finger, then snaps to the nearest edge.
+struct TrayMove {
+    var changed: (CGSize) -> Void
+    var ended: (CGPoint) -> Void
+    var place: (TrayEdge) -> Void
+}
+
 /// The tools, on one board at the foot of the editor: the pens with their inks, the eraser, the lasso, and the
 /// shortcuts chosen to stand beside them. It floats over the desk and takes nothing from the page's width; the page
 /// stack leaves room under the last page for it.
@@ -12,6 +68,10 @@ struct ToolTray: View {
     var vertical = false
     /// Along the band across the top of an opened iPhone Duo held upright it is the same, in a row.
     var inBand = false
+    /// The editor's side the board keeps to; down the left or right it is a column.
+    var edge = TrayEdge.bottom
+    /// Dragging the grip moves the board to another side; without it there is no grip.
+    var move: TrayMove?
     let use: (ToolExtra) -> Void
     @State private var toolbox = Toolbox.shared
     @State private var hidden: Edge.Set = []
@@ -55,6 +115,9 @@ struct ToolTray: View {
         if vertical { column } else if inBand { row } else { tray }
     }
 
+    /// Swatches and the new-pen well stand turned in any column.
+    private var turned: Bool { vertical || edge.isVertical }
+
     /// The pens scroll when the column is too short for them all.
     private var column: some View {
         let pens = toolbox.shelf.usable
@@ -94,14 +157,16 @@ struct ToolTray: View {
     private var tray: some View {
         let pens = toolbox.shelf.usable
         let extras = ToolExtra.allCases.filter(toolbox.extras.contains)
-        let plan = Self.plan(pens: pens.count, extras: extras.count, room: room)
+        let sideways = edge.isVertical
+        let plan = Self.plan(pens: pens.count, extras: extras.count, room: room - (move == nil ? 0 : Self.grip))
         // Pens that all fit have no edge to fade at, whatever the scroll view last said: its word on a first
         // layout, when the tray has no width yet, isn't always taken back.
         let scrolls = plan.pens < CGFloat(pens.count + (toolbox.shelf.isFull ? 0 : 1)) * Self.slot - 0.5
-        HStack(spacing: 0) {
-            penRow(pens)
-                .frame(width: plan.pens, height: Self.button)
-                .mask { edgeFade(scrolls) }
+        (sideways ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))) {
+            if let move { grip(move) }
+            penRow(pens, axis: sideways ? .vertical : .horizontal)
+                .frame(width: sideways ? Self.button : plan.pens, height: sideways ? plan.pens : Self.button)
+                .mask { edgeFade(scrolls, axis: sideways ? .vertical : .horizontal) }
             rule
             eraserButton
             lassoButton
@@ -109,19 +174,47 @@ struct ToolTray: View {
             ForEach(extras.prefix(plan.extras)) { extraButton($0) }
             customiseButton
         }
-        .padding(.horizontal, Self.inset)
-        .frame(height: Self.height)
+        .padding(sideways ? .vertical : .horizontal, Self.inset)
+        .frame(width: sideways ? Self.height : nil, height: sideways ? nil : Self.height)
         .board(in: RoundedRectangle.bar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Tools"))
         .accessibilityIdentifier("editor.tools.tray")
-        .overlay(alignment: .top) {
-            Group {
-                if toolbox.shape != nil { ShapeStrip(session: session, toolbox: toolbox, button: Self.shapeButton(room: room)).transition(.opacity) }
+        .modifier(ShapeStripBeside(edge: edge) {
+            if toolbox.shape != nil {
+                ShapeStrip(session: session, toolbox: toolbox, button: Self.shapeButton(room: room), axis: sideways ? .vertical : .horizontal)
+                    .transition(.opacity)
             }
-            .alignmentGuide(.top) { $0[.bottom] + Space.x2 }
-        }
+        })
         .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: toolbox.shape == nil)
+    }
+
+    /// How long the grip is along the tray.
+    static let grip: CGFloat = 24
+
+    /// Drag it and the tray follows, then snaps to the nearest edge. VoiceOver moves it with actions.
+    private func grip(_ move: TrayMove) -> some View {
+        let sideways = edge.isVertical
+        return Image(systemName: "ellipsis")
+            .font(.system(size: 15, weight: .bold))
+            .rotationEffect(.degrees(sideways ? 0 : 90))
+            .foregroundStyle(Color.textSecondary)
+            .frame(width: sideways ? Self.button : Self.grip, height: sideways ? Self.grip : Self.button)
+            .contentShape(Rectangle())
+            .hoverEffect(.highlight)
+            // In the window's space: the tray moves under the finger, so its own space would move with it.
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .onChanged { move.changed($0.translation) }
+                .onEnded { move.ended($0.location) })
+            .accessibilityElement()
+            .accessibilityLabel(Text("Move Tools"))
+            .accessibilityValue(Text(edge.displayName))
+            .accessibilityActions {
+                ForEach(TrayEdge.allCases.filter { $0 != edge }) { other in
+                    Button("Move to \(other.displayName)") { move.place(other) }
+                }
+            }
+            .accessibilityIdentifier("editor.tools.grip")
     }
 
     /// The pens fade out at an end they run on past.
@@ -138,7 +231,10 @@ struct ToolTray: View {
     }
 
     private var rule: some View {
-        Rectangle().fill(Color.hairline).frame(width: 1, height: 24).padding(.horizontal, Space.x2)
+        let sideways = edge.isVertical && !vertical && !inBand
+        return Rectangle().fill(Color.hairline)
+            .frame(width: sideways ? 24 : 1, height: sideways ? 1 : 24)
+            .padding(sideways ? .vertical : .horizontal, Space.x2)
     }
 
     // MARK: Pens
@@ -153,7 +249,7 @@ struct ToolTray: View {
                     }
                     if !toolbox.shelf.isFull {
                         Button(action: addPen) { Label("New Pen", systemImage: "plus") }
-                            .buttonStyle(NewPenButtonStyle(turned: vertical))
+                            .buttonStyle(NewPenButtonStyle(turned: turned))
                             .accessibilityHint(Text("Adds a pen like the one in hand, in another colour"))
                             .accessibilityIdentifier("editor.tools.add")
                     }
@@ -188,7 +284,7 @@ struct ToolTray: View {
         return Button { if inHand { editing = pen.id } else { take(.pen(pen.id), named: pen.name) } } label: {
             ToolSwatch(preset: pen, inUse: inHand, onDark: session.inkIsLight, turned: session.paperIsNight)
         }
-        .buttonStyle(ToolSwatchButtonStyle(turned: vertical))
+        .buttonStyle(ToolSwatchButtonStyle(turned: turned))
         .panel("Pen Options", isPresented: Binding(get: { editing == pen.id }, set: { if !$0, editing == pen.id { editing = nil } })) {
             ScrollView { PenOptions(id: pen.id, toolbox: toolbox, onDark: session.inkIsLight, turned: session.paperIsNight) { remove(pen) } }
                 .scrollBounceBehavior(.basedOnSize)
@@ -200,8 +296,8 @@ struct ToolTray: View {
         .accessibilityAddTraits(inHand ? .isSelected : [])
         .accessibilityActions {
             Button("Change Pen") { change(pen) }
-            if index > 0 { Button(vertical ? "Move Up" : "Move Left") { toolbox.shelf.move(pen.id, by: -1) } }
-            if index < count - 1 { Button(vertical ? "Move Down" : "Move Right") { toolbox.shelf.move(pen.id, by: 1) } }
+            if index > 0 { Button(turned ? "Move Up" : "Move Left") { toolbox.shelf.move(pen.id, by: -1) } }
+            if index < count - 1 { Button(turned ? "Move Down" : "Move Right") { toolbox.shelf.move(pen.id, by: 1) } }
             if count > 1 { Button("Remove") { remove(pen) } }
         }
         .accessibilityShowsLargeContentViewer { Label(pen.name, systemImage: pen.symbol) }
@@ -350,6 +446,25 @@ private struct NewPenButtonStyle: ButtonStyle {
                 .contentShape(.hoverEffect, RoundedRectangle.plate.inset(by: 1))
                 .hoverEffect(.highlight)
                 .accessibilityShowsLargeContentViewer { configuration.label.labelStyle(.titleAndIcon) }
+        }
+    }
+}
+
+/// The strip of shapes stands off the tray on the side away from the edge the tray keeps to.
+private struct ShapeStripBeside<Strip: View>: ViewModifier {
+    let edge: TrayEdge
+    @ViewBuilder let strip: () -> Strip
+
+    func body(content: Content) -> some View {
+        switch edge {
+        case .bottom:
+            content.overlay(alignment: .top) { strip().alignmentGuide(.top) { $0[.bottom] + Space.x2 } }
+        case .top:
+            content.overlay(alignment: .bottom) { strip().alignmentGuide(.bottom) { $0[.top] - Space.x2 } }
+        case .leading:
+            content.overlay(alignment: .trailing) { strip().alignmentGuide(.trailing) { $0[.leading] - Space.x2 } }
+        case .trailing:
+            content.overlay(alignment: .leading) { strip().alignmentGuide(.leading) { $0[.trailing] + Space.x2 } }
         }
     }
 }

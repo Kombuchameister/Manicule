@@ -677,13 +677,16 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let slack = isPresenting ? scrollView.bounds.height / 2 : 0
         let panel = zoomPanel.map { view.bounds.maxY - $0.frame.minY } ?? 0
         if !scrollView.isZooming && !scrollView.isZoomBouncing {
-            let free = scrollView.bounds.height - view.safeAreaInsets.top - scrollView.contentSize.height - toolsObscured
+            let free = scrollView.bounds.height - view.safeAreaInsets.top - scrollView.contentSize.height - toolsObscured - toolsObscuredTop
             addPageRoom = showsAddPage ? max(free, Self.addPageHeight + Space.x3) : 0
         }
-        scrollView.contentInset = UIEdgeInsets(top: max(vertical + view.safeAreaInsets.top, slack), left: horizontal,
+        // A tray down a side covers the page's edge only while the page is wider than the room beside it.
+        let side = toolsObscuredSide
+        scrollView.contentInset = UIEdgeInsets(top: max(vertical + view.safeAreaInsets.top + toolsObscuredTop, slack),
+                                               left: max(horizontal, side.left),
                                                bottom: max(vertical, toolsObscured + addPageRoom, slack, panel,
                                                            textView != nil ? typingObscured : isFinding ? keyboardOverlap : 0),
-                                               right: horizontal)
+                                               right: max(horizontal, side.right))
         layoutAddPage()
     }
 
@@ -762,8 +765,22 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// What the tool tray takes of the foot of the view while it shows: itself, the gap under it and what it stands on,
     /// the home indicator's margin or the zoom window.
+    /// Under a tray along the top.
+    private var toolsObscuredTop: CGFloat {
+        guard session.showsToolTray, !session.toolsInRail, TrayEdge.current == .top else { return 0 }
+        return ToolTray.height + ToolTray.gap * 2
+    }
+
+    /// Beside a tray down the left or the right.
+    private var toolsObscuredSide: (left: CGFloat, right: CGFloat) {
+        guard session.showsToolTray, !session.toolsInRail, TrayEdge.current.isVertical else { return (0, 0) }
+        let width = ToolTray.height + ToolTray.gap * 2
+        return TrayEdge.current == .leading ? (width, 0) : (0, width)
+    }
+
+    /// Under a tray along the bottom.
     private var toolsObscured: CGFloat {
-        guard session.showsToolTray, !session.toolsInRail else { return 0 }
+        guard session.showsToolTray, !session.toolsInRail, TrayEdge.current == .bottom else { return 0 }
         return ToolTray.height + ToolTray.gap + max(view.safeAreaInsets.bottom, zoomPanel.map { view.bounds.maxY - $0.frame.minY } ?? 0)
     }
 
@@ -2192,12 +2209,24 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         scrollView.alwaysBounceHorizontal = layout.single != nil
         scrollView.alwaysBounceVertical = layout.alone == nil && !Device.isMac
         fitScale = fitScale(forWidth: bounds.width)
+        measuredAside = trayAside
         minimumZoom = isSolo ? Whiteboard.minimumZoom : smallestZoom
     }
 
     private func fitScale(forWidth width: CGFloat) -> CGFloat {
-        width / (isSolo ? PageStackLayout.sheetWidth(pages) + PageStackLayout.margin * 2 : layout.size.width)
+        // A tray down a side takes its width off both sides, so a page fitted to the width sits clear of it, centred.
+        let width = max(width - trayAside * 2, width / 2)
+        return width / (isSolo ? PageStackLayout.sheetWidth(pages) + PageStackLayout.margin * 2 : layout.size.width)
     }
+
+    /// The room a tray down the left or the right keeps, whether or not it is put away for a moment, as it is while
+    /// a text box is typed in: the pages don't change size for that.
+    private var trayAside: CGFloat {
+        guard session.showsTools, !session.toolsInRail, TrayEdge.current.isVertical else { return 0 }
+        return ToolTray.height + ToolTray.gap * 2
+    }
+    /// `trayAside` when the pages were last measured.
+    private var measuredAside: CGFloat = 0
 
     /// The zoom the tallest page fits the view's height at, if that is below 1.
     private var smallestZoom: CGFloat {
@@ -2351,6 +2380,17 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// The tool tray came or went: the pages make room for it, and "System Setting" is read again.
     func toolTrayDidChange() {
+        // Pages scrolled to the top stay at the top when a tray comes to or leaves the top.
+        let atTop = scrollView.contentOffset.y <= -scrollView.contentInset.top + 1
+        // A tray moved to or from a side changes the width pages fit: they keep the reader's place, as when the iPad turns.
+        if trayAside != measuredAside, lastBounds != .zero, hasAppeared, layout.alone == nil, !isPresenting, replay == nil {
+            keepPlace(from: view.bounds.size)
+        }
+        defer {
+            if atTop, !scrollView.isDragging, !scrollView.isZooming {
+                scrollView.contentOffset.y = -scrollView.contentInset.top
+            }
+        }
         setDrawingPolicy(drawingPolicy)
         updateShapeOverlay()
         updateInkLasso()

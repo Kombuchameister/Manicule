@@ -86,6 +86,11 @@ fileprivate struct EditorContent: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalBar) private var verticalBar
     @State private var paneWidth: CGFloat = 1024
+    /// The pages' area in the window, which a dragged tray snaps to the nearest edge of.
+    @State private var trayArea = CGRect(x: 0, y: 0, width: 1024, height: 768)
+    /// How far the tray's grip has been dragged, while it is.
+    @State private var trayDrag = CGSize.zero
+    @AppStorage(SettingsKey.toolTrayEdge) private var trayEdge: TrayEdge = TrayEdge.initial
     @State private var topBand: TopBand?
     @State private var pickingBeside = false
     @State private var showingRecordingsSheet = false
@@ -254,9 +259,42 @@ fileprivate struct EditorContent: View {
         Device.isPhone && sizeClass == .regular && pane == .single && session.mode == .writing && !showsPresenterPanel && !showsTranscriptPanel
     }
 
+    /// The tray floats over the pages along the edge chosen for it, unless the system's own bar holds the tools.
+    private var showsTray: Bool { session.showsToolTray && !isCovered && !inStrip && session.mode != .presenting && session.mode != .replaying }
+
+    /// Room the bars and banners across the top leave for a tray along the top.
+    private var topTrayClearance: CGFloat { showsTray && trayEdge == .top ? ToolTray.height + ToolTray.gap : 0 }
+
+    /// Room the page ribbons leave for a tray down their side.
+    private var ribbonTrayClearance: CGFloat {
+        guard showsTray, trayEdge.isVertical else { return 0 }
+        return (trayEdge == .leading) == (side == .leading) ? ToolTray.height + ToolTray.gap : 0
+    }
+
+    private var tray: some View {
+        let sideways = trayEdge.isVertical
+        let room = sideways ? trayArea.height - ToolTray.gap * 2 - Space.x5 * 2 : paneWidth
+        return ToolTray(session: session, room: room, edge: trayEdge, move: TrayMove(
+            changed: { trayDrag = $0 },
+            ended: { dropTray(on: TrayEdge.nearest(to: CGPoint(x: $0.x - trayArea.minX, y: $0.y - trayArea.minY), in: trayArea.size)) },
+            place: { dropTray(on: $0) }), use: use)
+            .offset(trayDrag)
+            .padding(Edge.Set(trayEdge.edge), ToolTray.gap + (trayEdge == .bottom ? session.zoomPanelLift : 0))
+    }
+
+    private func dropTray(on edge: TrayEdge) {
+        withAnimation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion)) {
+            trayEdge = edge
+            trayDrag = .zero
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        AccessibilityNotification.Announcement(String(localized: "Tools moved to \(edge.displayName)")).post()
+    }
+
     private var pageStack: some View {
         PageStack(session: session)
             .ignoresSafeArea(edges: .bottom)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { trayArea = $0 }
             .background {
                 Group {
                     Button("Page After Current") { session.addPage(after: session.currentPage) }
@@ -283,12 +321,14 @@ fileprivate struct EditorContent: View {
             .overlay(alignment: side.topCorner) {
                 switch session.mode {
                 // In a narrow pane the bar for caught ink takes the ribbons' place, as it does in Select Ink.
-                case .writing: if !inStrip, !(isCompact && session.inkSelectionCount > 0) { ribbons }
+                case .writing: if !inStrip, !(isCompact && session.inkSelectionCount > 0) {
+                    ribbons.padding(.top, topTrayClearance).padding(side == .leading ? .leading : .trailing, ribbonTrayClearance)
+                }
                 case .focus: focusExit
                 case .presenting, .replaying, .selecting, .finding, .selectingText: EmptyView()
                 }
             }
-            .overlay(alignment: .top) { banners }
+            .overlay(alignment: .top) { banners.padding(.top, topTrayClearance) }
             .overlay(alignment: .top) {
                 if session.mode == .selecting || session.inkSelectionCount > 0 {
                     AnyView(inkBar)
@@ -306,6 +346,7 @@ fileprivate struct EditorContent: View {
                         returnBar
                         if session.mode == .writing, session.openBoard != nil, !boardTipSeen { boardTip }
                     }
+                    .padding(.top, topTrayClearance)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -319,16 +360,20 @@ fileprivate struct EditorContent: View {
                         .floatingBar()
                         .padding(.bottom, Space.x5)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if session.showsToolTray, !isCovered, !inStrip {
-                    // The tray keeps its place when a keyboard comes up; it is put away while a text box is typed in.
-                    ToolTray(session: session, room: paneWidth, use: use)
-                        .padding(.bottom, ToolTray.gap + session.zoomPanelLift)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .ignoresSafeArea(.keyboard, edges: .bottom)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else if showsTray {
+                    // The tray has an overlay of its own, on whichever edge it keeps to.
+                    EmptyView()
                 } else if session.isEditingText, session.mode == .writing || session.mode == .focus, !isCovered, let box = session.selectedItem?.text {
                     TypeStrip(session: session, box: box, room: paneWidth)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .overlay(alignment: trayEdge.alignment) {
+                // The tray keeps its place when a keyboard comes up; it is put away while a text box is typed in.
+                if showsTray {
+                    tray
+                        .ignoresSafeArea(.keyboard, edges: .bottom)
+                        .transition(.move(edge: trayEdge.edge).combined(with: .opacity))
                 }
             }
             .overlay {
@@ -340,6 +385,7 @@ fileprivate struct EditorContent: View {
             .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: session.showsToolTray)
             .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: session.isEditingText)
             .onChange(of: session.showsToolTray) { session.canvas?.toolTrayDidChange() }
+            .onChange(of: trayEdge) { session.canvas?.toolTrayDidChange() }
             .onChange(of: session.mode) { session.dish = nil }
     }
 

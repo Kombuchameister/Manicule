@@ -10,6 +10,7 @@ struct OwlLunaSettingsView: View {
     @AppStorage(SettingsKey.defaultPaperColor) private var color: PaperColor = .white
     @AppStorage(SettingsKey.defaultPageSize) private var size: PageSize = .a4
     @AppStorage(SettingsKey.defaultSpacing) private var spacing: PatternSpacing = .narrow
+    @AppStorage(SettingsKey.toolTrayEdge) private var trayEdge: TrayEdge = TrayEdge.initial
     @AppStorage(SettingsKey.defaultPaper) private var ownPaper = ""
     @State private var ownPaperName: String?
     @AppStorage(SettingsKey.darkPaper) private var darkPaper = true
@@ -193,6 +194,10 @@ struct OwlLunaSettingsView: View {
                         ? "Draw a line, arrow, circle, rectangle or triangle and hold still before lifting to straighten it, or draw a loop round ink and hold still to select it. When Scribble to Erase is enabled, scribble back and forth over ink with a pen to erase it; Undo brings it back. A highlighter drawn along a line of a PDF's text is laid straight over that line."
                         : "Draw a line, arrow, circle, rectangle or triangle and hold still before lifting to straighten it, or draw a loop round ink and hold still to select it. When Scribble to Erase is enabled, scribble back and forth over ink with a pen to erase it; Undo brings it back. A highlighter drawn along a line of a PDF's text is laid straight over that line. For Double-Tap and Squeeze, “System Setting” follows Settings › Apple Pencil.") {
             LineSmoothnessSetting(level: $lineSmoothness)
+            SettingsChoiceRow(title: "Toolbar Position", value: trayEdge.displayName, selection: $trayEdge) {
+                ForEach(TrayEdge.allCases) { Text($0.displayName).tag($0) }
+            }
+            .accessibilityIdentifier("settings.pencil.toolbarEdge")
             Toggle("Straighten Shapes", isOn: $snapsShapes).settingsRow()
             Toggle("Snap Highlighter to PDF Text", isOn: $snapsHighlighter).settingsRow()
             Toggle("Circle and Hold to Select", isOn: $circleSelects)
