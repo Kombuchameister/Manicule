@@ -1,0 +1,38 @@
+import Foundation
+
+/// A plain log of what the tutor's connection and audio did, for finding out why a session misbehaved.
+/// Kept in Application Support as TutorDebug.log, cut back when it grows past half a megabyte. It holds no audio or pictures.
+@MainActor
+enum TutorLog {
+    static var url: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("TutorDebug.log")
+    }
+
+    private static let stamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return formatter
+    }()
+
+    static func write(_ message: String) {
+        guard let url else { return }
+        let line = "\(stamp.string(from: .now)) \(message)\n"
+        #if DEBUG
+        print("[Tutor] \(message)")
+        #endif
+        let manager = FileManager.default
+        try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let size = try? manager.attributesOfItem(atPath: url.path)[.size] as? Int, size > 512_000,
+           let data = try? Data(contentsOf: url) {
+            try? data.suffix(256_000).write(to: url)
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
+}

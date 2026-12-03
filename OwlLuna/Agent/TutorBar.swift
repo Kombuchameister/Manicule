@@ -13,7 +13,14 @@ struct TutorBar: View {
                 Spacer(minLength: Space.x2)
                 controls
             }
-            if let caption = tutor.caption, tutor.isActive {
+            if let heard = tutor.studentCaption, tutor.isActive {
+                Text("You: \(heard)")
+                    .font(.callout)
+                    .foregroundStyle(Color.textSecondary)
+                    .lineLimit(2)
+                    .truncationMode(.head)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let caption = tutor.caption, tutor.isActive {
                 Text(caption)
                     .font(.callout)
                     .foregroundStyle(Color.ink)
@@ -21,6 +28,11 @@ struct TutorBar: View {
                     .truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(Text("Tutor said: \(caption)"))
+            }
+            if let notice = tutor.notice {
+                Label(notice, systemImage: "eye")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
             }
             if case .failed(let message) = tutor.state {
                 Text(message)
@@ -44,13 +56,18 @@ struct TutorBar: View {
             Circle()
                 .fill(dotColor)
                 .frame(width: 10, height: 10)
-                .symbolEffect(.pulse, isActive: tutor.state == .speaking && !reduceMotion)
+                .scaleEffect(hearing ? 1 + CGFloat(tutor.micLevel) * 0.9 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: tutor.micLevel)
+                .frame(width: 20, height: 20)
             Text(statusText)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.ink)
         }
         .accessibilityElement(children: .combine)
     }
+
+    /// The dot grows with the voice it hears, so the student can see the microphone works.
+    private var hearing: Bool { tutor.state == .listening && !tutor.isMuted }
 
     private var statusText: LocalizedStringKey {
         switch tutor.state {

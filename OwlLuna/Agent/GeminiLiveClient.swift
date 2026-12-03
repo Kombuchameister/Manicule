@@ -101,7 +101,10 @@ final class GeminiLiveClient {
                 case .data(let bytes): data = bytes
                 @unknown default: continue
                 }
-                guard let value = try? JSONDecoder().decode(JSONValue.self, from: data), let object = value.objectValue else { continue }
+                guard let value = try? JSONDecoder().decode(JSONValue.self, from: data), let object = value.objectValue else {
+                    TutorLog.write("Unreadable message from the server, \(data.count) bytes: \(String(decoding: data.prefix(200), as: UTF8.self))")
+                    continue
+                }
                 handle(object)
             } catch {
                 var reason = task.closeReason.flatMap { String(data: $0, encoding: .utf8) }
@@ -120,7 +123,18 @@ final class GeminiLiveClient {
         onEvent?(.closed(isClosing ? nil : reason))
     }
 
+    private static let known: Set<String> = ["setupComplete", "serverContent", "toolCall", "toolCallCancellation", "goAway",
+                                              "sessionResumptionUpdate", "usageMetadata"]
+
     private func handle(_ message: [String: JSONValue]) {
+        let unknown = Set(message.keys).subtracting(Self.known)
+        if !unknown.isEmpty { TutorLog.write("Server sent: \(unknown.sorted().joined(separator: ", ")) \(String(describing: message).prefix(300))") }
+        if let content = message["serverContent"]?.objectValue {
+            let parts = content["modelTurn"]?.objectValue?["parts"]?.arrayValue ?? []
+            for part in parts {
+                if let text = part.objectValue?["text"]?.stringValue { TutorLog.write("Model text part: \(text.prefix(200))") }
+            }
+        }
         if message["setupComplete"] != nil { onEvent?(.setupComplete) }
         if let content = message["serverContent"]?.objectValue {
             if let text = content["inputTranscription"]?.objectValue?["text"]?.stringValue, !text.isEmpty { onEvent?(.studentSaid(text)) }

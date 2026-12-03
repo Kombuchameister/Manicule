@@ -34,6 +34,10 @@ final class TutorSession: AudioSessionUser {
     /// Sends a new picture whenever the writing on the page settles, so the tutor can follow along.
     var watchesWriting = false { didSet { if watchesWriting != oldValue { watchChanged() } } }
     @ObservationIgnored private var isKeeping = false
+    /// How loud the microphone is, 0 to 1, so the student can see they are heard.
+    private(set) var micLevel: Float = 0
+    /// A short word on the bar about something just done, like showing the page.
+    private(set) var notice: String?
 
     var isActive: Bool {
         switch state {
@@ -42,8 +46,22 @@ final class TutorSession: AudioSessionUser {
         }
     }
 
-    /// What the tutor said last, for the caption.
-    var caption: String? { lines.last { $0.speaker == .tutor }?.text }
+    /// What the tutor said last, for the caption, without the markup its transcript sometimes carries.
+    var caption: String? { lines.last { $0.speaker == .tutor }.map { Self.spoken($0.text) } }
+
+    /// What the student is saying, while they are the last to speak.
+    var studentCaption: String? {
+        guard let last = lines.last, last.speaker == .student else { return nil }
+        return last.text
+    }
+
+    static func spoken(_ text: String) -> String {
+        text.replacingOccurrences(of: "<[^>]{0,40}>", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "(^|\\s)#{1,6}\\s", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\*{1,2}", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s{2,}", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     @ObservationIgnored private unowned let editor: EditorSession
     @ObservationIgnored private var client: GeminiLiveClient?
@@ -56,6 +74,9 @@ final class TutorSession: AudioSessionUser {
     @ObservationIgnored private var thinks = false
     @ObservationIgnored private var reconnects = 0
     @ObservationIgnored private var watcher: Task<Void, Never>?
+    @ObservationIgnored private var speakingCheck: Task<Void, Never>?
+    @ObservationIgnored private var noticeFade: Task<Void, Never>?
+    @ObservationIgnored private var audioThisTurn = 0
 
     init(editor: EditorSession) {
         self.editor = editor
@@ -96,7 +117,13 @@ final class TutorSession: AudioSessionUser {
         let wasActive = isActive
         watcher?.cancel()
         watcher = nil
+        speakingCheck?.cancel()
+        speakingCheck = nil
         watchesWriting = false
+        if let stats = audio?.currentStats {
+            TutorLog.write("Session ended. Mic chunks sent \(stats.chunksSent), tutor buffers queued \(stats.buffersQueued), played \(stats.buffersPlayed), engine rebuilds \(stats.rebuilds)\(stats.lastProblem.map { ", last problem: \($0)" } ?? "").")
+        }
+        micLevel = 0
         client?.onEvent = nil
         client?.close()
         client = nil
@@ -115,6 +142,7 @@ final class TutorSession: AudioSessionUser {
     }
 
     private func fail(_ message: String) {
+        TutorLog.write("Failed: \(message)")
         let lines = self.lines
         stop()
         self.lines = lines
@@ -123,6 +151,7 @@ final class TutorSession: AudioSessionUser {
 
     private func connect(key: String) {
         thinks = TutorSettings.thinksHarder
+        TutorLog.write("Connecting to \(TutorSettings.model), voice \(TutorSettings.voice), thinking \(thinks ? "low" : "minimal")\(resumeHandle == nil ? "" : ", resuming").")
         let client = GeminiLiveClient(apiKey: key)
         client.onEvent = { [weak self] event in self?.handle(event) }
         self.client = client
@@ -134,6 +163,7 @@ final class TutorSession: AudioSessionUser {
     private func handle(_ event: GeminiLiveClient.Event) {
         switch event {
         case .setupComplete:
+            TutorLog.write("Setup complete.")
             reconnects = 0
             if audio == nil { startAudio() }
             if state == .connecting {
@@ -144,6 +174,9 @@ final class TutorSession: AudioSessionUser {
                 }
             }
         case .audio(let pcm):
+            if audioThisTurn == 0 { TutorLog.write("The tutor's voice is arriving.") }
+            audioThisTurn += 1
+            speakingCheck?.cancel()
             audio?.play(pcm)
             state = .speaking
         case .studentSaid(let text):
@@ -155,20 +188,30 @@ final class TutorSession: AudioSessionUser {
         case .tutorSaid(let text):
             append(text, by: .tutor)
         case .interrupted:
+            TutorLog.write("The student interrupted.")
             audio?.flush()
             state = .listening
         case .turnComplete:
+            TutorLog.write("Turn complete: \(audioThisTurn) pieces of voice\(audio.map { ", engine stats: mic chunks \($0.currentStats.chunksSent), queued \($0.currentStats.buffersQueued), played \($0.currentStats.buffersPlayed)" } ?? "").")
+            audioThisTurn = 0
             studentTalking = false
-            if audio?.isPlaying != true, isActive { state = .listening }
+            if audio?.isPlaying != true, isActive {
+                state = .listening
+            } else {
+                checkSpeakingEnds()
+            }
         case .toolCalls(let calls):
+            TutorLog.write("Tool calls: \(calls.map(\.name).joined(separator: ", ")).")
             Task { await answer(calls) }
         case .toolCancelled:
             break
         case .goAway:
+            TutorLog.write("The server is about to close the connection; reconnecting.")
             reconnect()
         case .resumable(let handle):
             resumeHandle = handle
         case .closed(let reason):
+            TutorLog.write("Connection closed: \(reason ?? "by the app").")
             guard isActive else { return }
             if resumeHandle != nil, reconnects < 2 {
                 reconnect()
@@ -191,6 +234,12 @@ final class TutorSession: AudioSessionUser {
         let audio = TutorAudio()
         audio.isMuted = isMuted
         audio.onChunk = { [weak self] chunk in self?.client?.sendAudio(chunk) }
+        audio.onLevel = { [weak self] level in
+            guard let self else { return }
+            // Moves quickly up and slowly down, like a meter.
+            self.micLevel = max(level, self.micLevel * 0.6)
+        }
+        audio.onLog = { TutorLog.write($0) }
         audio.onDrained = { [weak self] in
             guard let self, self.state == .speaking else { return }
             self.state = .listening
@@ -213,9 +262,36 @@ final class TutorSession: AudioSessionUser {
 
     // MARK: Pictures of the page
 
-    /// Shows the tutor the page as it is now.
+    /// If the player never says it has finished, the bar still goes back to listening once the voice must be over.
+    private func checkSpeakingEnds() {
+        speakingCheck?.cancel()
+        let wait = (audio?.secondsLeft ?? 0) + 1
+        speakingCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self, self.state == .speaking else { return }
+            TutorLog.write("The player never reported the end of the voice; back to listening.")
+            self.state = .listening
+        }
+    }
+
+    /// Shows the tutor the page as it is now, and asks it to say what it sees.
     func lookNow() {
-        Task { await sendPicture(force: true) }
+        guard isActive else { return }
+        show(notice: String(localized: "Showed the tutor the page"))
+        Task {
+            await sendPicture(force: true)
+            client?.sendText("(The student pressed Show the Page. Look at the newest picture and briefly say what you notice, or answer what they just asked about it.)")
+        }
+    }
+
+    private func show(notice: String) {
+        self.notice = notice
+        noticeFade?.cancel()
+        noticeFade = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
     }
 
     /// Sends what is showing of the current page, unless the tutor has already seen it just so.
@@ -224,6 +300,7 @@ final class TutorSession: AudioSessionUser {
         guard force || shot.key != sentKey else { return }
         sentKey = shot.key
         frame = shot.frame
+        TutorLog.write("Sent a picture of the page, \(shot.jpeg.count / 1024) KB.")
         client.sendImage(shot.jpeg)
     }
 
@@ -374,6 +451,34 @@ final class TutorSession: AudioSessionUser {
     }
 
     #if DEBUG
+    /// Runs the audio as a session would, without Gemini: a tone in tutor-sized pieces, and the microphone counted.
+    func audioSelfTest() async {
+        TutorLog.write("Audio self-test starting.")
+        guard (try? await AudioSessionOwner.shared.claimConversation(for: self)) == true else {
+            return TutorLog.write("Audio self-test: couldn't claim the audio session.")
+        }
+        let audio = TutorAudio()
+        var drained = 0
+        audio.onDrained = { drained += 1 }
+        audio.onLog = { TutorLog.write($0) }
+        do { try audio.start() } catch { return TutorLog.write("Audio self-test: start failed, \(error.localizedDescription)") }
+        for piece in 0..<15 {
+            var pcm = Data()
+            for index in 0..<2_400 {
+                let t = Double(piece * 2_400 + index) / 24_000
+                var sample = Int16(sin(2 * .pi * 440 * t) * 8_000).littleEndian
+                withUnsafeBytes(of: &sample) { pcm.append(contentsOf: $0) }
+            }
+            audio.play(pcm)
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        try? await Task.sleep(for: .seconds(3))
+        let stats = audio.currentStats
+        TutorLog.write("Audio self-test: queued \(stats.buffersQueued), played \(stats.buffersPlayed), drained \(drained) time(s), mic chunks \(stats.chunksSent), seconds left \(audio.secondsLeft), rebuilds \(stats.rebuilds), input \(stats.inputFormat), echo cancellation \(stats.voiceProcessing).")
+        audio.stop()
+        AudioSessionOwner.shared.releaseConversation(by: self)
+    }
+
     /// Puts one of each kind of mark on the page showing, to look at the layer without a connection.
     func showDemoMarks() {
         guard let (page, rect) = visible() else { return }
