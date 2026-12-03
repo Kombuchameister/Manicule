@@ -131,6 +131,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private let pdfText = PDFTextReader()
     private lazy var textPan = UIPanGestureRecognizer(target: self, action: #selector(textPanned))
     private lazy var textTap = UITapGestureRecognizer(target: self, action: #selector(textTapped))
+    /// A finger drag that starts on one of the assistant's marks moves it, before it is kept or dismissed.
+    private lazy var markPan = UIPanGestureRecognizer(target: self, action: #selector(markPanned))
+    private var markDrag: (pageID: UUID, id: String, last: CGPoint)?
     /// While a shape is picked from the strip over the tray: the overlay that takes the drags, and where on which page one began.
     private var shapeOverlay: ShapeOverlay?
     private var shapeDrag: (pageID: UUID, start: CGPoint)?
@@ -305,7 +308,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         for recognizer in [lassoPan, lassoDrag, heldScroll, lassoTap, inkGrip] { recognizer.delegate = self }
         scrollView.addGestureRecognizer(heldScroll)
         lassoTap.allowedTouchTypes = lassoPan.allowedTouchTypes
-        scrollView.yieldsDrag = { [weak self] pan in self?.fingerMovesInk(pan) ?? false }
+        markPan.maximumNumberOfTouches = 1
+        markPan.allowedTouchTypes = Self.scrollTouchTypes
+        markPan.delegate = self
+        scrollView.addGestureRecognizer(markPan)
+        scrollView.yieldsDrag = { [weak self] pan in
+            guard let self else { return false }
+            return self.fingerMovesInk(pan) || self.agentMark(at: self.stackPoint(pan)) != nil
+        }
         scrollView.holdsZoom = { [weak self] in self?.inkShaping != nil }
         shapePan.maximumNumberOfTouches = 1
         shapePan.delegate = self
@@ -1682,6 +1692,11 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === markPan, let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let moved = pan.translation(in: contentView), now = stackPoint(pan)
+            let start = CGPoint(x: now.x - moved.x / bakedScale, y: now.y - moved.y / bakedScale)
+            return !isPresenting && replay == nil && agentMark(at: start) != nil
+        }
         if gestureRecognizer === shapePan { return !isLocked && !document.isReadOnly && toolbox.pen != nil }
         if gestureRecognizer === lassoPan { return !holdsInk }
         if gestureRecognizer === heldScroll { return lassoMoveOrigin != nil }
@@ -3477,6 +3492,38 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     // MARK: Tutor's marks
+
+    /// The assistant's mark under a point of the stack, if any.
+    private func agentMark(at stack: CGPoint) -> (pageID: UUID, mark: AgentMark, point: CGPoint)? {
+        let layer = session.agentLayer
+        guard bakedScale > 0, !layer.isEmpty else { return nil }
+        for index in layout.frames.indices where layout.isLaidOut(index, in: pages) {
+            let frame = layout.frames[index]
+            guard frame.insetBy(dx: -12, dy: -12).contains(stack) else { continue }
+            let local = CGPoint(x: stack.x - frame.minX, y: stack.y - frame.minY)
+            let pageID = pages[index].id
+            return layer.mark(at: local, on: pageID, margin: 12 / max(scrollView.zoomScale, 0.1)).map { (pageID, $0, local) }
+        }
+        return nil
+    }
+
+    @objc private func markPanned(_ gesture: UIPanGestureRecognizer) {
+        let point = stackPoint(gesture)
+        switch gesture.state {
+        case .began:
+            let moved = gesture.translation(in: contentView)
+            let start = CGPoint(x: point.x - moved.x / bakedScale, y: point.y - moved.y / bakedScale)
+            guard let hit = agentMark(at: start) else { return }
+            markDrag = (hit.pageID, hit.mark.id, start)
+            fallthrough
+        case .changed:
+            guard let drag = markDrag else { return }
+            session.agentLayer.move(drag.id, by: CGSize(width: point.x - drag.last.x, height: point.y - drag.last.y), on: drag.pageID)
+            markDrag?.last = point
+        default:
+            markDrag = nil
+        }
+    }
 
     @objc private func agentMarksDidChange() {
         for slot in slots.values { showAgentMarks(in: slot) }

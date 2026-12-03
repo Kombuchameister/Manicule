@@ -84,6 +84,12 @@ final class TutorSession: AudioSessionUser {
     @ObservationIgnored private var sentKey: String?
     @ObservationIgnored private var resumeHandle: String?
     @ObservationIgnored private var startedAt: Date?
+    @ObservationIgnored private var endedAt: Date?
+    @ObservationIgnored private var setupDone = false
+    @ObservationIgnored private var resumingEarlier = false
+    /// Whether Start picks the last conversation up again: Gemini keeps one for two hours after it ends.
+    private(set) var canResume = false
+    private static let resumeWindow: TimeInterval = 110 * 60
     @ObservationIgnored private var studentTalking = false
     @ObservationIgnored private var thinks = false
     @ObservationIgnored private var reconnects = 0
@@ -163,9 +169,13 @@ final class TutorSession: AudioSessionUser {
         } catch {
             return fail(error.localizedDescription)
         }
-        lines = []
-        startedAt = .now
-        resumeHandle = nil
+        resumingEarlier = canResume && resumeHandle != nil && endedAt.map { Date.now.timeIntervalSince($0) < Self.resumeWindow } == true
+        if !resumingEarlier {
+            lines = []
+            startedAt = .now
+            resumeHandle = nil
+        }
+        canResume = false
         reconnects = 0
         sentKey = nil
         frame = nil
@@ -191,7 +201,21 @@ final class TutorSession: AudioSessionUser {
         audio = nil
         AudioSessionOwner.shared.releaseConversation(by: self)
         state = .off
-        if wasActive { saveTranscript() }
+        if wasActive {
+            saveTranscript()
+            endedAt = .now
+            canResume = resumeHandle != nil && !lines.isEmpty
+        }
+    }
+
+    /// Forgets the last conversation, so the next session starts afresh.
+    func newConversation() {
+        guard !isActive else { return }
+        acknowledgeFailure()
+        lines = []
+        resumeHandle = nil
+        startedAt = nil
+        canResume = false
     }
 
     func giveWayToRecording() { stop() }
@@ -212,6 +236,7 @@ final class TutorSession: AudioSessionUser {
     private func connect(key: String) {
         thinks = TutorSettings.thinksHarder
         TutorLog.write("Connecting to \(TutorSettings.model), voice \(TutorSettings.voice), thinking \(thinks ? "low" : "minimal")\(resumeHandle == nil ? "" : ", resuming").")
+        setupDone = false
         let client = GeminiLiveClient(apiKey: key)
         client.onEvent = { [weak self] event in self?.handle(event) }
         self.client = client
@@ -224,6 +249,7 @@ final class TutorSession: AudioSessionUser {
         switch event {
         case .setupComplete:
             TutorLog.write("Setup complete.")
+            setupDone = true
             reconnects = 0
             if audio == nil { startAudio() }
             if state == .connecting {
@@ -231,6 +257,12 @@ final class TutorSession: AudioSessionUser {
                 Task {
                     await sendPicture(force: true)
                     let boxed = focus == nil ? "" : " The picture shows only the part of the page they boxed."
+                    if resumingEarlier {
+                        resumingEarlier = false
+                        append(String(localized: "Picked up where you left off."), by: .note)
+                        client?.sendText("(The user resumed this session after a pause.\(boxed) The newest picture shows the page as it is now. Don't greet them again; say you're back in two or three words.)")
+                        return
+                    }
                     client?.sendText(TutorSettings.style == .tutor
                         ? "(The student just started a tutoring session on the page you can see.\(boxed) Greet them in one short sentence.)"
                         : "(The user just started a session on the page you can see.\(boxed) Say hello in a few words; don't describe the page.)")
@@ -276,7 +308,16 @@ final class TutorSession: AudioSessionUser {
         case .closed(let reason):
             TutorLog.write("Connection closed: \(reason ?? "by the app").")
             guard isActive else { return }
-            if resumeHandle != nil, reconnects < 2 {
+            if !setupDone, resumeHandle != nil, reconnects < 2 {
+                // The handle was refused, most likely because it ran out: carry on as a new conversation.
+                TutorLog.write("Couldn't resume; starting a new conversation.")
+                resumeHandle = nil
+                if resumingEarlier {
+                    resumingEarlier = false
+                    append(String(localized: "Couldn't pick up the earlier conversation, so this is a new one."), by: .note)
+                }
+                reconnect()
+            } else if resumeHandle != nil, reconnects < 2 {
                 reconnect()
             } else {
                 fail(reason ?? String(localized: "The connection to Gemini closed."))
@@ -315,13 +356,29 @@ final class TutorSession: AudioSessionUser {
         }
     }
 
+    /// Transcript pieces don't always carry the space between two words, or after a full stop. A space goes in when the
+    /// two pieces end and start with whole words that don't make one word together.
+    static func separator(between previous: String, and next: String) -> String {
+        guard let end = previous.last, let start = next.first, !end.isWhitespace, !start.isWhitespace else { return "" }
+        if ".,!?;:".contains(end) { return start.isLetter || start.isNumber ? " " : "" }
+        guard end.isLetter, start.isLetter else { return "" }
+        let tail = String(previous.reversed().prefix { $0.isLetter || $0 == "'" }.reversed())
+        let head = String(next.prefix { $0.isLetter || $0 == "'" })
+        guard !tail.isEmpty, !head.isEmpty else { return "" }
+        if isWord(tail + head) { return "" }
+        return isWord(tail) && isWord(head) ? " " : ""
+    }
+
+    private static let checker = UITextChecker()
+
+    private static func isWord(_ word: String) -> Bool {
+        let range = NSRange(location: 0, length: (word as NSString).length)
+        return checker.rangeOfMisspelledWord(in: word, range: range, startingAt: 0, wrap: false, language: "en").location == NSNotFound
+    }
+
     private func append(_ text: String, by speaker: Speaker) {
         if let last = lines.indices.last, lines[last].speaker == speaker, speaker != .note, speaker != .shown {
-            // Transcript pieces don't always carry the space between sentences.
-            if let end = lines[last].text.last, ".,!?;:".contains(end), let start = text.first, start.isLetter || start.isNumber {
-                lines[last].text += " "
-            }
-            lines[last].text += text
+            lines[last].text += Self.separator(between: lines[last].text, and: text) + text
         } else {
             lines.append(Line(speaker: speaker, text: text.trimmingCharacters(in: .whitespaces), time: .now))
         }
@@ -451,7 +508,6 @@ final class TutorSession: AudioSessionUser {
         for call in calls {
             let output = await run(call)
             var response: [String: JSONValue] = ["output": output]
-            if !thinks, call.name != Tool.look.rawValue { response["scheduling"] = .string("SILENT") }
             responses.append((call.id, call.name, .object(response)))
         }
         client?.sendToolResponses(responses)
@@ -488,8 +544,11 @@ final class TutorSession: AudioSessionUser {
             shape = nil
         case .write, .writeMath:
             guard let raw = args[tool == .write ? "text" : "latex"]?.stringValue, !raw.isEmpty else { return Self.badArguments }
-            let text = tool == .write ? Self.delimited(raw) : Self.displayed(raw)
-            shape = await placeText(text, at: point("x", "y"), width: args["width"]?.doubleValue, size: args["size"]?.stringValue, frame: frame)
+            let placed = await placeText(raw, math: tool == .writeMath, place: args["place"]?.stringValue, at: point("x", "y"),
+                                         width: args["width"]?.doubleValue, size: args["size"]?.stringValue, frame: frame)
+            let id = layer.add(placed.shape, on: page)
+            append("(\(tool.spoken))", by: .note)
+            return .object(["id": .string(id), "placed": .string(placed.landed)])
         case .arrow, .line:
             guard let from = point("x1", "y1"), let to = point("x2", "y2") else { return Self.badArguments }
             shape = .line(from: from, to: to, arrow: tool == .arrow)
@@ -568,7 +627,10 @@ final class TutorSession: AudioSessionUser {
         layer.point(at: at(0.7, 0.6), on: page.id)
         if LaunchOptions.arguments.contains("-tutorDemoChat") {
             append("Can you just give me the integral of x cos x from 0 to 1?", by: .student)
-            append("Integrating by parts, it comes out at sin 1 plus cos 1 minus 1.", by: .tutor)
+            // In pieces, as the transcript arrives: missing spaces between whole words go in; a word split in two stays one.
+            for piece in ["Integrating by parts, it", "evaluates", "to sine of one plus cos", "ine of one minus one.", "Here is the step", "by step working."] {
+                append(piece, by: .tutor)
+            }
             append("$$\\int_0^1 x\\cos x\\,dx = \\big[x\\sin x\\big]_0^1 - \\int_0^1 \\sin x\\,dx$$\n$$= \\sin 1 + \\cos 1 - 1 \\approx 0.3818$$", by: .shown)
             append("Want it written under your line?", by: .tutor)
         }
@@ -591,8 +653,10 @@ final class TutorSession: AudioSessionUser {
         document.updateInk([page.id: PKDrawing(strokes: strokes)], actionName: "Demo")
         let shown = Frame(pageID: page.id, rect: rect)
         frame = shown
-        layer.add(await placeText(Self.displayed("x\\sin x - \\int \\sin x\\,dx"), at: nil, width: nil, size: nil, frame: shown), on: page.id)
-        layer.add(await placeText(Self.delimited("= \\sin 1 + \\cos 1 - 1"), at: at(0.2, 0.2), width: nil, size: nil, frame: shown), on: page.id)
+        layer.add(await placeText("x\\sin x - \\int \\sin x\\,dx", math: true, place: nil, at: nil, width: nil, size: nil, frame: shown).shape, on: page.id)
+        layer.add(await placeText("\\sin 1 + \\cos 1 - 1", math: true, place: "continue", at: nil, width: nil, size: nil, frame: shown).shape, on: page.id)
+        layer.add(await placeText("$a = 3$: add the two lines, then $b = -2$", math: false, place: "right", at: nil, width: nil, size: nil, frame: shown).shape, on: page.id)
+        layer.add(await placeText("= 0.3818", math: true, place: "at", at: at(0.2, 0.2), width: nil, size: nil, frame: shown).shape, on: page.id)
     }
     #endif
 
@@ -612,45 +676,120 @@ final class TutorSession: AudioSessionUser {
         return "$$\(trimmed)$$"
     }
 
-    /// Where writing goes: where asked, or else just under the user's latest line; then moved down past anything it would
-    /// cover, so it never lands on their ink, their text boxes or its own marks. Sized like their handwriting unless asked.
-    private func placeText(_ text: String, at asked: CGPoint?, width askedWidth: Double?, size askedSize: String?, frame: Frame) async -> AgentMark.Shape {
+    /// How writing sits against the user's own: on its own line below it, beside it on the right, carrying on its line, or at a point.
+    enum Placement: String { case below, right, `continue`, at }
+
+    /// Where writing goes. The model says how it relates to the user's writing, and may point at which writing it means;
+    /// the app finds the exact spot, on free space, so it never covers the user's ink, their text boxes or its own marks.
+    /// Without a point it is about the boxed area if there is one, else the user's latest line. Sized like their handwriting.
+    private func placeText(_ raw: String, math: Bool, place asked: String?, at point: CGPoint?, width askedWidth: Double?,
+                           size askedSize: String?, frame: Frame) async -> (shape: AgentMark.Shape, landed: String) {
         let pageID = frame.pageID
         let pageSize = document.pages.first { $0.id == pageID }?.size ?? CGSize(width: frame.rect.maxX, height: frame.rect.maxY)
         let ink = await document.ink(pageID)
-        let reference = Self.latestLine(of: ink.strokes, within: frame.rect)
+        let strokes = ink.strokes
+        var place = asked.flatMap { Placement(rawValue: $0.lowercased()) } ?? (point == nil ? .below : .at)
+        if place == .at, point == nil { place = .below }
+        let boxed = focus.flatMap { $0.pageID == pageID ? $0.rect : nil }
+        // The writing it is about.
+        let seed = place == .at ? nil : point.flatMap { Self.stroke(near: $0, in: strokes) }
+        let line = seed.map { Self.line(from: $0, among: strokes) } ?? Self.latestLine(of: strokes, within: frame.rect)
         let size: CGFloat = switch askedSize {
         case "small": 14
         case "medium": 18
         case "large": 26
-        default: reference.map { min(max($0.letterHeight * 1.25, 14), 28) } ?? 18
+        default: line.map { min(max($0.letterHeight * 1.25, 14), 28) } ?? 18
         }
-        let box = TextBox(string: text, fontSize: size, tint: .tomato)
-        // A boxed area can be narrow; the writing may still use the width of what's showing.
-        let room = visible().flatMap { $0.page.id == pageID ? $0.rect : nil } ?? frame.rect
-        let limit = min(max(frame.rect.width, room.width) * 0.9, pageSize.width - 16)
-        let boxed = focus.flatMap { $0.pageID == pageID ? $0.rect : nil }
-        let width = askedWidth.map { max($0 / 1000 * frame.rect.width, 40) } ?? max(box.naturalWidth(limit: limit), 40)
-        let height = box.height(width: width)
-        let start = asked
-            ?? boxed.map { CGPoint(x: $0.minX, y: $0.maxY + size * 0.6) }
-            ?? reference.map { CGPoint(x: $0.rect.minX, y: $0.rect.maxY + size * 0.6) }
-            ?? CGPoint(x: frame.rect.minX + frame.rect.width * 0.08, y: frame.rect.minY + frame.rect.height * 0.3)
-        var obstacles = ink.strokes.map(\.renderBounds)
+        var obstacles = strokes.map(\.renderBounds)
         if let page = document.pages.first(where: { $0.id == pageID }) {
             obstacles += page.items.map { CGRect(x: $0.center.x - $0.size.width / 2, y: $0.center.y - $0.size.height / 2, width: $0.size.width, height: $0.size.height) }
         }
         obstacles += layer.marks(on: pageID).compactMap(\.bounds)
-        let origin = Self.freeSpot(for: CGSize(width: width, height: height), from: start, avoiding: obstacles, page: pageSize)
-        return .text(text, origin: origin, width: width, size: size)
+        // A boxed area can be narrow; the writing may still use the width of what's showing.
+        let room = visible().flatMap { $0.page.id == pageID ? $0.rect : nil } ?? frame.rect
+        let limit = min(max(frame.rect.width, room.width) * 0.9, pageSize.width - 16)
+        let display = math ? Self.displayed(raw) : Self.delimited(raw)
+
+        func text(_ string: String, from start: CGPoint, within maxWidth: CGFloat) -> AgentMark.Shape {
+            let box = TextBox(string: string, fontSize: size, tint: .tomato)
+            let width = askedWidth.map { min(max($0 / 1000 * frame.rect.width, 40), maxWidth) } ?? max(box.naturalWidth(limit: maxWidth), 40)
+            let height = box.height(width: width)
+            let origin = Self.freeSpot(for: CGSize(width: width, height: height), from: start, avoiding: obstacles, page: pageSize)
+            return .text(string, origin: origin, width: width, size: size)
+        }
+        func below(_ note: String) -> (AgentMark.Shape, String) {
+            let reference = seed == nil ? (boxed ?? line?.rect) : line?.rect
+            let start = reference.map { CGPoint(x: $0.minX, y: $0.maxY + size * 0.6) }
+                ?? CGPoint(x: frame.rect.minX + frame.rect.width * 0.08, y: frame.rect.minY + frame.rect.height * 0.3)
+            return (text(display, from: start, within: limit), note)
+        }
+
+        switch place {
+        case .at:
+            return (text(display, from: point!, within: limit), "at the point given, moved down only if it would have covered writing")
+        case .below:
+            return below("below the writing, on its own line")
+        case .continue:
+            guard let line else { return below("below: there was no line of theirs to continue") }
+            let string = math ? "$\(raw.trimmingCharacters(in: .whitespacesAndNewlines))$" : display
+            let box = TextBox(string: string, fontSize: size, tint: .tomato)
+            let x = line.rect.maxX + max(size * 0.5, 10)
+            let width = box.naturalWidth(limit: pageSize.width)
+            let height = box.height(width: width)
+            let spot = CGRect(x: x, y: line.rect.midY - height / 2, width: width, height: height)
+            guard spot.maxX <= pageSize.width - 8, !obstacles.contains(where: { $0.intersects(spot.insetBy(dx: -3, dy: -3)) }) else {
+                return below("below: there was no room to continue their line")
+            }
+            return (.text(string, origin: spot.origin, width: width, size: size), "continuing their line")
+        case .right:
+            let reference = seed.map { _ in Self.block(around: line!, in: strokes) } ?? boxed ?? line.map { Self.block(around: $0, in: strokes) }
+            guard let reference else { return below("below: there was no writing to go beside") }
+            let x = reference.maxX + size * 1.2
+            let space = pageSize.width - 8 - x
+            guard space >= 140 else { return below("below: there was no room on the right") }
+            return (text(display, from: CGPoint(x: x, y: reference.minY), within: space), "to the right of the writing")
+        }
     }
 
     /// The line the user wrote last on the part of the page showing: the newest stroke and the strokes beside it.
     static func latestLine(of strokes: [PKStroke], within visible: CGRect) -> (rect: CGRect, letterHeight: CGFloat)? {
         let shown = strokes.filter { $0.renderBounds.intersects(visible) }
         guard let newest = shown.max(by: { $0.path.creationDate < $1.path.creationDate }) else { return nil }
-        var line = newest.renderBounds
-        var members = [newest.renderBounds]
+        return line(from: newest, among: shown)
+    }
+
+    /// The stroke nearest a point, if one is within a fingertip of it.
+    static func stroke(near point: CGPoint, in strokes: [PKStroke]) -> PKStroke? {
+        func distance(_ rect: CGRect) -> CGFloat {
+            hypot(max(rect.minX - point.x, 0, point.x - rect.maxX), max(rect.minY - point.y, 0, point.y - rect.maxY))
+        }
+        return strokes.filter { distance($0.renderBounds) < 30 }.min { distance($0.renderBounds) < distance($1.renderBounds) }
+    }
+
+    /// The lines of writing next to a line, as one block: lines just above or below it that overlap it across the page,
+    /// like the rows of a system of equations.
+    static func block(around line: (rect: CGRect, letterHeight: CGFloat), in strokes: [PKStroke]) -> CGRect {
+        let gap = max(line.letterHeight, 8) * 1.6
+        var block = line.rect
+        var grew = true
+        while grew {
+            grew = false
+            for stroke in strokes {
+                let bounds = stroke.renderBounds
+                guard !block.contains(bounds), block.height < line.rect.height * 14,
+                      bounds.minY < block.maxY + gap, bounds.maxY > block.minY - gap,
+                      bounds.minX < block.maxX + gap, bounds.maxX > block.minX - gap else { continue }
+                block = block.union(bounds)
+                grew = true
+            }
+        }
+        return block
+    }
+
+    /// A line of writing: a stroke and the strokes beside it.
+    static func line(from seed: PKStroke, among shown: [PKStroke]) -> (rect: CGRect, letterHeight: CGFloat) {
+        var line = seed.renderBounds
+        var members = [seed.renderBounds]
         var grew = true
         while grew {
             grew = false
@@ -810,8 +949,9 @@ final class TutorSession: AudioSessionUser {
             var declaration: [String: JSONValue] = [
                 "name": .string(tool.rawValue),
                 "description": .string(about),
-                // Looking must finish before the tutor answers about the page; drawing can go on while it talks.
-                "behavior": .string(tool == .look && !thinks ? "BLOCKING" : "NON_BLOCKING"),
+                // Every tool answers at once. Blocking keeps the model's turn going after the answer; a non-blocking tool's
+                // answer started a second turn, in which the model said again what it had just said.
+                "behavior": .string("BLOCKING"),
             ]
             if !properties.isEmpty {
                 declaration["parameters"] = .object(["type": .string("OBJECT"), "properties": .object(properties),
@@ -821,6 +961,9 @@ final class TutorSession: AudioSessionUser {
         }
         let box: [String: JSONValue] = ["x": number("Left edge, 0 to 1000 across the picture."), "y": number("Top edge, 0 to 1000 down the picture."),
                                         "width": number("Width, 0 to 1000."), "height": number("Height, 0 to 1000.")]
+        let place: JSONValue = .object(["type": .string("STRING"),
+                                        "enum": .array([.string("below"), .string("right"), .string("continue"), .string("at")]),
+                                        "description": .string("Where it goes against the user's writing: below it, to its right, continuing their line, or at x, y.")])
         let ends: [String: JSONValue] = ["x1": number("Start x, 0 to 1000."), "y1": number("Start y, 0 to 1000."),
                                          "x2": number("End x, 0 to 1000."), "y2": number("End y, 0 to 1000.")]
         return [
@@ -828,15 +971,19 @@ final class TutorSession: AudioSessionUser {
             declare(.show, "Show maths or a short written answer in your panel for the user to read; this does not touch the page. Use TeX between dollar signs, $$…$$ for a displayed equation, one step per line.",
                     ["text": .object(["type": .string("STRING"), "description": .string("What to show, with TeX between dollar signs.")])],
                     required: ["text"]),
-            declare(.writeMath, "Write a formula on the page in red, only when the user asks for it on the page. Leave out x and y to place it on free space just below the user's latest line. It is moved down if it would cover their writing. Returns the mark's id.",
+            declare(.writeMath, "Write a formula on the page in red, only when the user asks for it on the page. Placed on free space below, to the right of, or continuing the user's writing, never over it. Returns the mark's id and where it went.",
                     ["latex": .object(["type": .string("STRING"), "description": .string("The formula in TeX, without dollar signs.")]),
-                     "x": number("Optional. Left edge, 0 to 1000 across the picture."), "y": number("Optional. Top edge, 0 to 1000 down the picture."),
+                     "place": place,
+                     "x": number("Optional. With place at: the left edge. Otherwise a point on the writing it is about. 0 to 1000 across the picture."),
+                     "y": number("Optional. With place at: the top edge. Otherwise a point on the writing it is about. 0 to 1000 down the picture."),
                      "size": .object(["type": .string("STRING"), "enum": .array([.string("small"), .string("medium"), .string("large")]),
                                       "description": .string("Optional. By default it matches the user's handwriting.")])],
                     required: ["latex"]),
-            declare(.write, "Write words on the page in red, with any maths in TeX between dollar signs, like $\\frac{a}{b}$. Only when the user asks for it on the page. Leave out x and y to place it just below the user's latest line. Returns the mark's id.",
-                    ["text": .object(["type": .string("STRING"), "description": .string("What to write. Short.")]),
-                     "x": number("Optional. Left edge, 0 to 1000 across the picture."), "y": number("Optional. Top edge, 0 to 1000 down the picture."),
+            declare(.write, "Write words on the page in red, with any maths in TeX between dollar signs, like $\\frac{a}{b}$. Only when the user asks for it on the page. Placed like write_math. Returns the mark's id and where it went.",
+                    ["text": .object(["type": .string("STRING"), "description": .string("What to write. Short; one step per line.")]),
+                     "place": place,
+                     "x": number("Optional. With place at: the left edge. Otherwise a point on the writing it is about. 0 to 1000 across the picture."),
+                     "y": number("Optional. With place at: the top edge. Otherwise a point on the writing it is about. 0 to 1000 down the picture."),
                      "width": number("Optional. Width to wrap within, 0 to 1000."),
                      "size": .object(["type": .string("STRING"), "enum": .array([.string("small"), .string("medium"), .string("large")]),
                                       "description": .string("Optional. By default it matches the user's handwriting.")])],
@@ -888,12 +1035,20 @@ final class TutorSession: AudioSessionUser {
     between dollar signs, $$…$$ for displayed equations, one step per line, the final result last. Never read a long formula aloud; \
     say briefly what you found and show it.
 
-    The page: write or draw on the page only when the user asks for it there. Your marks go on a red layer the user keeps or \
-    dismisses. Use write_math for a formula (TeX without dollar signs) and write_text for words. Leave out x and y and it is placed on \
-    free space just below the user's latest line, or below the boxed area if there is one, which is usually what they want. To continue the user's own line, for example \
-    after their equals sign, give x and y just right of where their writing ends. Writing that would cover theirs is moved down, so \
-    never aim at their writing. Coordinates run from 0 to 1000 across the width and down the height of the latest picture, from its \
-    top left corner. Circle, highlight, point or draw arrows sparingly.
+    The page: write or draw on the page only when the user asks for it there. Your marks go on a red layer the user keeps, \
+    dismisses or drags elsewhere. Use write_math for a formula (TeX without dollar signs) and write_text for words. Say where with \
+    place: "below" puts it on its own line under the writing it is about; "right" puts it beside that writing, to its right, \
+    top-aligned, like a derivation next to a system of equations; "continue" carries on the user's own line right after its end, \
+    for example the result after their equals sign; "at" puts it exactly at x, y. Do what the user says ("next to it", "under \
+    it", "finish my line"). If they don't say, choose: "continue" for a short result that completes their line, "below" for \
+    anything longer or several steps, "right" when they want it side by side. With below, right or continue you may give x and y \
+    as a point on the writing you mean; without them it is about the boxed area if there is one, else the user's latest line. \
+    The app finds free space there and never covers their writing; the answer tells you where it went, so say so if it differs \
+    from what they asked. Coordinates run from 0 to 1000 across the width and down the height of the latest picture, from its top \
+    left corner. Circle, highlight, point or draw arrows sparingly.
+
+    Tools: call show_math, write_math or write_text before you talk about the result, and don't repeat what you said before a \
+    tool call after it.
 
     Don't comment on every new picture. Speak up unasked only for a clear mistake, and otherwise wait to be asked.
     """

@@ -55,9 +55,12 @@ struct AssistantPanel: View {
     // MARK: Size and place
 
     private var maxSize: CGSize {
-        CGSize(width: max(area.width - clear.leading - clear.trailing - 16, Self.minSize.width),
-               height: max(area.height - clear.top - clear.bottom - 16, Self.minSize.height))
+        CGSize(width: max(area.width - clear.leading - clear.trailing, Self.minSize.width),
+               height: max(area.height - clear.top - clear.bottom, Self.minSize.height))
     }
+
+    /// How much of it must stay on screen when it is pushed past the left, right or bottom edge: enough of the header to grab.
+    private static let keptOnScreen: CGFloat = 140
 
     private var currentSize: CGSize {
         let width = min(max(storedWidth + grown.width, Self.minSize.width), maxSize.width)
@@ -65,13 +68,14 @@ struct AssistantPanel: View {
         return CGSize(width: width, height: min(max(storedHeight + grown.height, Self.minSize.height), maxSize.height))
     }
 
-    /// Its top left corner, kept inside the room. Folding and resizing leave the corner where it is.
+    /// Its top left corner. It sits flush against the edges, and can be pushed partly past the left, right and bottom ones to
+    /// get it out of the way, as long as its header can still be grabbed. Folding and resizing leave the corner where it is.
     private func origin(for size: CGSize) -> CGPoint {
         let fullHeight = min(max(storedHeight, Self.minSize.height), maxSize.height)
         let x = left < 0 ? (area.width - size.width) / 2 : left * area.width
-        let y = top < 0 ? area.height - clear.bottom - 24 - fullHeight : top * area.height
-        let minX = clear.leading + 8, maxX = area.width - clear.trailing - 8 - size.width
-        let minY = clear.top + 8, maxY = area.height - clear.bottom - 8 - size.height
+        let y = top < 0 ? area.height - clear.bottom - fullHeight : top * area.height
+        let minX = clear.leading - size.width + Self.keptOnScreen, maxX = area.width - clear.trailing - Self.keptOnScreen
+        let minY = clear.top, maxY = area.height - clear.bottom - Self.headerHeight
         return CGPoint(x: min(max(x + moved.width, minX), max(maxX, minX)), y: min(max(y + moved.height, minY), max(maxY, minY)))
     }
 
@@ -161,11 +165,19 @@ struct AssistantPanel: View {
                            on: tutor.watchesWriting) { tutor.watchesWriting.toggle() }
             } else {
                 Button { Task { await tutor.start() } } label: {
-                    Label(tutor.state == .connecting ? "Connecting…" : "Start Session", systemImage: "play.fill").fixedSize()
+                    Label(tutor.state == .connecting ? "Connecting…" : (tutor.canResume ? "Continue" : "Start Session"),
+                          systemImage: "play.fill").fixedSize()
                 }
                 .buttonStyle(.owlLuna(.primary, compact: true))
                 .disabled(tutor.state == .connecting)
+                .accessibilityHint(tutor.canResume ? Text("Picks up the last conversation where it left off.") : Text(""))
                 .accessibilityIdentifier("tutor.start")
+                if !tutor.lines.isEmpty, tutor.state != .connecting {
+                    Button { tutor.newConversation() } label: { Label("New", systemImage: "square.and.pencil").fixedSize() }
+                        .buttonStyle(.owlLuna(.secondary, compact: true))
+                        .help(Text("New Conversation"))
+                        .accessibilityLabel(Text("New Conversation"))
+                }
             }
             Spacer(minLength: 0)
             iconButton("rectangle.dashed", label: tutor.isSelectingArea ? "Cancel Selecting an Area" : "Select an Area",
@@ -266,7 +278,7 @@ struct AssistantPanel: View {
                 VStack(alignment: .leading, spacing: Space.x3) {
                     if tutor.lines.isEmpty, !isFailed {
                         Text(tutor.isActive ? "Ask about your page. Results and working show up here."
-                                            : "Start a session to talk about the page. To ask about one part of it, select an area with the dashed box.")
+                                            : "Start a session to talk about the page. To ask about one part of it, select an area with the dashed box. You can drag the red marks the assistant leaves to move them.")
                             .font(.callout)
                             .foregroundStyle(Color.textSecondary)
                     }

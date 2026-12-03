@@ -11,6 +11,18 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         case rectangle(CGRect)
         case highlight(CGRect)
         case path([CGPoint])
+
+        func offset(by d: CGSize) -> Shape {
+            func moved(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + d.width, y: p.y + d.height) }
+            switch self {
+            case .text(let string, let origin, let width, let size): return .text(string, origin: moved(origin), width: width, size: size)
+            case .line(let from, let to, let arrow): return .line(from: moved(from), to: moved(to), arrow: arrow)
+            case .ellipse(let rect): return .ellipse(rect.offsetBy(dx: d.width, dy: d.height))
+            case .rectangle(let rect): return .rectangle(rect.offsetBy(dx: d.width, dy: d.height))
+            case .highlight(let rect): return .highlight(rect.offsetBy(dx: d.width, dy: d.height))
+            case .path(let points): return .path(points.map(moved))
+            }
+        }
     }
 
     let id: String
@@ -165,6 +177,22 @@ final class AgentLayer {
             return true
         }
         return false
+    }
+
+    /// The topmost mark under a point of a page, with a fingertip's margin.
+    func mark(at point: CGPoint, on pageID: UUID, margin: CGFloat = 10) -> AgentMark? {
+        marks(on: pageID).last { mark in
+            guard let bounds = mark.bounds else { return false }
+            return bounds.insetBy(dx: -margin, dy: -margin).contains(point)
+        }
+    }
+
+    /// Moves a mark by an offset in page points, kept on the page.
+    func move(_ id: String, by offset: CGSize, on pageID: UUID) {
+        guard var list = marks[pageID], let index = list.firstIndex(where: { $0.id == id }), offset != .zero else { return }
+        list[index].shape = list[index].shape.offset(by: offset)
+        marks[pageID] = list
+        changed()
     }
 
     func clear() {

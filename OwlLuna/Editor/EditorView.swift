@@ -394,6 +394,8 @@ fileprivate struct EditorContent: View {
                             AssistantPanel(tutor: session.tutor, layer: session.agentLayer, area: proxy.size, clear: panelClearance)
                         }
                     }
+                    // Down to the screen's edge, past the home indicator's strip, so the panel can sit flush and leave the most page.
+                    .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
                     .transition(.opacity)
                 }
             }
