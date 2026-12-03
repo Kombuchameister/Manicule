@@ -13,7 +13,8 @@ final class TutorSession: AudioSessionUser {
         case failed(String)
     }
 
-    enum Speaker { case student, tutor, note }
+    /// `shown` is maths the assistant put in its panel to be read, set with TeX.
+    enum Speaker { case student, tutor, note, shown }
 
     struct Line: Identifiable {
         let id = UUID()
@@ -38,6 +39,19 @@ final class TutorSession: AudioSessionUser {
     private(set) var micLevel: Float = 0
     /// A short word on the bar about something just done, like showing the page.
     private(set) var notice: String?
+    /// Whether the panel is up. Opening it starts nothing: a session starts from the panel's Start button.
+    var isPanelOpen = false
+    /// While on, a box dragged over the page picks the part the assistant should look at.
+    var isSelectingArea = false
+    /// The part of a page the user boxed. While there is one, the pictures the assistant gets show only it, enlarged,
+    /// and writing with no place given goes under it.
+    private(set) var focus: Focus?
+
+    struct Focus {
+        let pageID: UUID
+        let rect: CGRect
+        var thumbnail: UIImage?
+    }
 
     var isActive: Bool {
         switch state {
@@ -89,6 +103,52 @@ final class TutorSession: AudioSessionUser {
 
     func toggle() {
         if isActive { stop() } else { Task { await start() } }
+    }
+
+    /// The bar's Assistant button: shows the panel, or ends the session and puts the panel away.
+    func togglePanel() {
+        if isPanelOpen || isActive { closePanel() } else { isPanelOpen = true }
+    }
+
+    /// Ends any session and puts the panel away. Marks not yet kept stay on the page until the panel is opened again.
+    func closePanel() {
+        stop()
+        acknowledgeFailure()
+        isSelectingArea = false
+        isPanelOpen = false
+    }
+
+    // MARK: A boxed area
+
+    /// Takes a box the user dragged over the page, in window points, as the part to look at.
+    func selectArea(fromWindow rect: CGRect) {
+        isSelectingArea = false
+        guard rect.width >= 16, rect.height >= 16, let region = editor.canvas?.pageRegion(fromWindow: rect),
+              document.pages.indices.contains(region.index), region.rect.width >= 8, region.rect.height >= 8 else { return }
+        let chosen = Focus(pageID: document.pages[region.index].id, rect: region.rect.integral)
+        focus = chosen
+        TutorLog.write("Boxed an area of \(Int(chosen.rect.width))×\(Int(chosen.rect.height)) points.")
+        Task {
+            guard let shot = await picture(), focus?.rect == chosen.rect, focus?.pageID == chosen.pageID else { return }
+            focus?.thumbnail = UIImage(data: shot.jpeg)
+            guard isActive, let client else { return }
+            sentKey = shot.key
+            frame = shot.frame
+            client.sendImage(shot.jpeg)
+            client.sendText("(The user boxed part of the page. The newest picture shows only that area, enlarged; what they ask now is about it, until they clear the box. Tool coordinates refer to this picture.)")
+            show(notice: String(localized: "Showed the assistant the boxed area"))
+        }
+    }
+
+    /// Lets go of the boxed area: the assistant sees what's showing of the page again.
+    func clearArea() {
+        guard focus != nil else { return }
+        focus = nil
+        guard isActive else { return }
+        Task {
+            await sendPicture(force: true)
+            client?.sendText("(The user cleared the boxed area. The newest picture shows the whole visible page again.)")
+        }
     }
 
     func start() async {
@@ -170,7 +230,10 @@ final class TutorSession: AudioSessionUser {
                 state = .listening
                 Task {
                     await sendPicture(force: true)
-                    client?.sendText("(The student just started a tutoring session on the page you can see. Greet them in one short sentence.)")
+                    let boxed = focus == nil ? "" : " The picture shows only the part of the page they boxed."
+                    client?.sendText(TutorSettings.style == .tutor
+                        ? "(The student just started a tutoring session on the page you can see.\(boxed) Greet them in one short sentence.)"
+                        : "(The user just started a session on the page you can see.\(boxed) Say hello in a few words; don't describe the page.)")
                 }
             }
         case .audio(let pcm):
@@ -253,7 +316,11 @@ final class TutorSession: AudioSessionUser {
     }
 
     private func append(_ text: String, by speaker: Speaker) {
-        if let last = lines.indices.last, lines[last].speaker == speaker, speaker != .note {
+        if let last = lines.indices.last, lines[last].speaker == speaker, speaker != .note, speaker != .shown {
+            // Transcript pieces don't always carry the space between sentences.
+            if let end = lines[last].text.last, ".,!?;:".contains(end), let start = text.first, start.isLetter || start.isNumber {
+                lines[last].text += " "
+            }
             lines[last].text += text
         } else {
             lines.append(Line(speaker: speaker, text: text.trimmingCharacters(in: .whitespaces), time: .now))
@@ -277,7 +344,7 @@ final class TutorSession: AudioSessionUser {
     /// Shows the tutor the page as it is now, and asks it to say what it sees.
     func lookNow() {
         guard isActive else { return }
-        show(notice: String(localized: "Showed the tutor the page"))
+        show(notice: String(localized: focus == nil ? "Showed the assistant the page" : "Showed the assistant the boxed area"))
         Task {
             await sendPicture(force: true)
             client?.sendText("(The student pressed Show the Page. Look at the newest picture and briefly say what you notice, or answer what they just asked about it.)")
@@ -317,8 +384,14 @@ final class TutorSession: AudioSessionUser {
         return (page, rect)
     }
 
+    /// What the assistant looks at: the boxed area while there is one, else what's showing of the current page.
+    private func looked() -> (page: NotebookPage, rect: CGRect)? {
+        if let focus, let page = document.pages.first(where: { $0.id == focus.pageID }) { return (page, focus.rect) }
+        return visible()
+    }
+
     private func picture() async -> (jpeg: Data, frame: Frame, key: String)? {
-        guard let (page, rect) = visible() else { return nil }
+        guard let (page, rect) = looked() else { return nil }
         let ink = await document.ink(page.id)
         let marks = layer.marks(on: page.id)
         let assets = document.package.assetsDirectory
@@ -330,10 +403,11 @@ final class TutorSession: AudioSessionUser {
         return (jpeg, Frame(pageID: page.id, rect: rect), key)
     }
 
-    /// The visible part of the page with the tutor's own marks on it, its long side at most 1024 pixels.
+    /// The part of the page looked at with the tutor's own marks on it, its long side at most 1024 pixels; a small boxed area
+    /// is enlarged up to three times so its writing stays legible.
     nonisolated private static func render(page: NotebookPage, rect: CGRect, ink: PKDrawing, marks: [AgentMark], assets: URL) -> Data? {
         guard rect.width > 0, rect.height > 0 else { return nil }
-        let fit = min(1024 / max(rect.width, rect.height), 2)
+        let fit = min(1024 / max(rect.width, rect.height), 3)
         let whole = PageRenderer.image(of: page, ink: ink, assets: assets, width: page.size.width * fit)
         let size = CGSize(width: (rect.width * fit).rounded(), height: (rect.height * fit).rounded())
         let format = UIGraphicsImageRendererFormat()
@@ -359,7 +433,7 @@ final class TutorSession: AudioSessionUser {
             var settled: String?
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                guard let self, self.isActive, let (page, rect) = self.visible() else { continue }
+                guard let self, self.isActive, let (page, rect) = self.looked() else { continue }
                 let key = self.pictureKey(page: page, rect: rect, ink: self.document.loadedInk(page.id))
                 // Sent once it has stayed the same for a beat, so a picture isn't sent in the middle of a word.
                 if key == settled, key != self.sentKey {
@@ -390,6 +464,11 @@ final class TutorSession: AudioSessionUser {
             await sendPicture(force: true)
             return .string("A new picture of the page was just sent.")
         }
+        if tool == .show {
+            guard let text = args["text"]?.stringValue, !text.isEmpty else { return Self.badArguments }
+            append(Self.delimited(text), by: .shown)
+            return .string("Shown in the panel.")
+        }
         if frame == nil { await sendPicture(force: true) }
         guard let frame else { return .object(["error": .string("No picture of the page yet.")]) }
         let page = frame.pageID
@@ -405,15 +484,12 @@ final class TutorSession: AudioSessionUser {
         switch tool {
         case .look:
             shape = nil
-        case .write:
-            guard let text = args["text"]?.stringValue, let origin = point("x", "y") else { return Self.badArguments }
-            let width = (args["width"]?.doubleValue).map { $0 / 1000 * frame.rect.width } ?? frame.rect.width * 0.4
-            let size: CGFloat = switch args["size"]?.stringValue {
-            case "small": 14
-            case "large": 26
-            default: 18
-            }
-            shape = .text(text, origin: origin, width: max(width, 40), size: size)
+        case .show:
+            shape = nil
+        case .write, .writeMath:
+            guard let raw = args[tool == .write ? "text" : "latex"]?.stringValue, !raw.isEmpty else { return Self.badArguments }
+            let text = tool == .write ? Self.delimited(raw) : Self.displayed(raw)
+            shape = await placeText(text, at: point("x", "y"), width: args["width"]?.doubleValue, size: args["size"]?.stringValue, frame: frame)
         case .arrow, .line:
             guard let from = point("x1", "y1"), let to = point("x2", "y2") else { return Self.badArguments }
             shape = .line(from: from, to: to, arrow: tool == .arrow)
@@ -481,6 +557,7 @@ final class TutorSession: AudioSessionUser {
 
     /// Puts one of each kind of mark on the page showing, to look at the layer without a connection.
     func showDemoMarks() {
+        isPanelOpen = true
         guard let (page, rect) = visible() else { return }
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
         layer.add(.text("Area: $A = \\pi r^2$, so $A \\approx 12.6$", origin: at(0.1, 0.1), width: rect.width * 0.5, size: 18), on: page.id)
@@ -489,8 +566,123 @@ final class TutorSession: AudioSessionUser {
         layer.add(.highlight(CGRect(origin: at(0.1, 0.45), size: CGSize(width: rect.width * 0.4, height: 22))), on: page.id)
         layer.add(.path((0...40).map { at(0.1 + CGFloat($0) * 0.01, 0.65 - 0.1 * sin(CGFloat($0) / 6)) }), on: page.id)
         layer.point(at: at(0.7, 0.6), on: page.id)
+        if LaunchOptions.arguments.contains("-tutorDemoChat") {
+            append("Can you just give me the integral of x cos x from 0 to 1?", by: .student)
+            append("Integrating by parts, it comes out at sin 1 plus cos 1 minus 1.", by: .tutor)
+            append("$$\\int_0^1 x\\cos x\\,dx = \\big[x\\sin x\\big]_0^1 - \\int_0^1 \\sin x\\,dx$$\n$$= \\sin 1 + \\cos 1 - 1 \\approx 0.3818$$", by: .shown)
+            append("Want it written under your line?", by: .tutor)
+        }
+    }
+
+    /// Writes a line of mock handwriting on the page, then places a formula with no position given (it should go under the
+    /// line) and one aimed on top of the handwriting (it should be moved down, clear of it).
+    func demoPlacement() async {
+        isPanelOpen = true
+        guard let (page, rect) = visible() else { return }
+        _ = await document.ink(page.id)
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
+        let base = at(0.15, 0.22), date = Date()
+        var strokes: [PKStroke] = []
+        for letter in 0..<9 {
+            let x0 = base.x + CGFloat(letter) * 20
+            let points = (0...12).map { CGPoint(x: x0 + CGFloat($0) * 1.3, y: base.y + sin(CGFloat($0) / 12 * .pi * 2) * 8) }
+            strokes.append(AgentMark.stroke(points, ink: PKInk(.pen, color: .black), width: 2, date: date.addingTimeInterval(Double(letter))))
+        }
+        document.updateInk([page.id: PKDrawing(strokes: strokes)], actionName: "Demo")
+        let shown = Frame(pageID: page.id, rect: rect)
+        frame = shown
+        layer.add(await placeText(Self.displayed("x\\sin x - \\int \\sin x\\,dx"), at: nil, width: nil, size: nil, frame: shown), on: page.id)
+        layer.add(await placeText(Self.delimited("= \\sin 1 + \\cos 1 - 1"), at: at(0.2, 0.2), width: nil, size: nil, frame: shown), on: page.id)
     }
     #endif
+
+    // MARK: Placing writing
+
+    /// Maths sent as bare TeX, like `\\sin(x)`, is put between dollar signs so it is set as a formula, not shown as typed.
+    static func delimited(_ text: String) -> String {
+        if text.contains("$") || text.contains("\\(") || text.contains("\\[") { return text }
+        let looksLikeTeX = text.range(of: #"\\[A-Za-z]+|[_^]\{|[A-Za-z0-9)][_^][A-Za-z0-9({]"#, options: .regularExpression) != nil
+        return looksLikeTeX ? "$\(text)$" : text
+    }
+
+    /// TeX for a formula of its own, set as a displayed equation.
+    static func displayed(_ latex: String) -> String {
+        let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("$") || trimmed.hasPrefix("\\[") || trimmed.hasPrefix("\\(") { return trimmed }
+        return "$$\(trimmed)$$"
+    }
+
+    /// Where writing goes: where asked, or else just under the user's latest line; then moved down past anything it would
+    /// cover, so it never lands on their ink, their text boxes or its own marks. Sized like their handwriting unless asked.
+    private func placeText(_ text: String, at asked: CGPoint?, width askedWidth: Double?, size askedSize: String?, frame: Frame) async -> AgentMark.Shape {
+        let pageID = frame.pageID
+        let pageSize = document.pages.first { $0.id == pageID }?.size ?? CGSize(width: frame.rect.maxX, height: frame.rect.maxY)
+        let ink = await document.ink(pageID)
+        let reference = Self.latestLine(of: ink.strokes, within: frame.rect)
+        let size: CGFloat = switch askedSize {
+        case "small": 14
+        case "medium": 18
+        case "large": 26
+        default: reference.map { min(max($0.letterHeight * 1.25, 14), 28) } ?? 18
+        }
+        let box = TextBox(string: text, fontSize: size, tint: .tomato)
+        // A boxed area can be narrow; the writing may still use the width of what's showing.
+        let room = visible().flatMap { $0.page.id == pageID ? $0.rect : nil } ?? frame.rect
+        let limit = min(max(frame.rect.width, room.width) * 0.9, pageSize.width - 16)
+        let boxed = focus.flatMap { $0.pageID == pageID ? $0.rect : nil }
+        let width = askedWidth.map { max($0 / 1000 * frame.rect.width, 40) } ?? max(box.naturalWidth(limit: limit), 40)
+        let height = box.height(width: width)
+        let start = asked
+            ?? boxed.map { CGPoint(x: $0.minX, y: $0.maxY + size * 0.6) }
+            ?? reference.map { CGPoint(x: $0.rect.minX, y: $0.rect.maxY + size * 0.6) }
+            ?? CGPoint(x: frame.rect.minX + frame.rect.width * 0.08, y: frame.rect.minY + frame.rect.height * 0.3)
+        var obstacles = ink.strokes.map(\.renderBounds)
+        if let page = document.pages.first(where: { $0.id == pageID }) {
+            obstacles += page.items.map { CGRect(x: $0.center.x - $0.size.width / 2, y: $0.center.y - $0.size.height / 2, width: $0.size.width, height: $0.size.height) }
+        }
+        obstacles += layer.marks(on: pageID).compactMap(\.bounds)
+        let origin = Self.freeSpot(for: CGSize(width: width, height: height), from: start, avoiding: obstacles, page: pageSize)
+        return .text(text, origin: origin, width: width, size: size)
+    }
+
+    /// The line the user wrote last on the part of the page showing: the newest stroke and the strokes beside it.
+    static func latestLine(of strokes: [PKStroke], within visible: CGRect) -> (rect: CGRect, letterHeight: CGFloat)? {
+        let shown = strokes.filter { $0.renderBounds.intersects(visible) }
+        guard let newest = shown.max(by: { $0.path.creationDate < $1.path.creationDate }) else { return nil }
+        var line = newest.renderBounds
+        var members = [newest.renderBounds]
+        var grew = true
+        while grew {
+            grew = false
+            for stroke in shown {
+                let bounds = stroke.renderBounds
+                guard !members.contains(bounds) else { continue }
+                let overlap = min(bounds.maxY, line.maxY) - max(bounds.minY, line.minY)
+                // Beside the line: most of the stroke's height is within it, and it isn't far off to the side.
+                guard overlap > min(bounds.height, line.height) * 0.5,
+                      bounds.minX < line.maxX + line.height * 3, bounds.maxX > line.minX - line.height * 3 else { continue }
+                line = line.union(bounds)
+                members.append(bounds)
+                grew = true
+            }
+        }
+        let heights = members.map(\.height).sorted()
+        return (line, heights[heights.count / 2])
+    }
+
+    /// The first place at or below `start` where a box of `size` covers nothing, kept on the page.
+    static func freeSpot(for size: CGSize, from start: CGPoint, avoiding obstacles: [CGRect], page: CGSize) -> CGPoint {
+        let margin: CGFloat = 8
+        var origin = CGPoint(x: min(max(start.x, margin), max(page.width - size.width - margin, margin)), y: max(start.y, margin))
+        for _ in 0..<80 {
+            let room = CGRect(origin: origin, size: size).insetBy(dx: -6, dy: -6)
+            let hits = obstacles.filter { $0.intersects(room) }
+            guard let lowest = hits.map(\.maxY).max() else { return origin }
+            origin.y = lowest + margin
+            if origin.y + size.height > page.height - margin { break }
+        }
+        return CGPoint(x: origin.x, y: min(origin.y, max(page.height - size.height - margin, margin)))
+    }
 
     private static let badArguments = JSONValue.object(["error": .string("Missing or invalid arguments.")])
 
@@ -539,13 +731,15 @@ final class TutorSession: AudioSessionUser {
         let spoken = lines
         guard spoken.contains(where: { $0.speaker != .note }), let startedAt else { return }
         let stamp = startedAt.formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.omitted))
-        var text = "# Tutor session, \(startedAt.formatted(date: .long, time: .shortened))\n\n"
+        let name = TutorSettings.style.title
+        var text = "# \(name) session, \(startedAt.formatted(date: .long, time: .shortened))\n\n"
         text += "Notebook: \(document.title)\n\n"
         for line in spoken {
             switch line.speaker {
             case .student: text += "**You:** \(line.text)\n\n"
-            case .tutor: text += "**Tutor:** \(line.text)\n\n"
+            case .tutor: text += "**\(name):** \(line.text)\n\n"
             case .note: text += "*\(line.text)*\n\n"
+            case .shown: text += "\(line.text)\n\n"
             }
         }
         let folder = document.package.url.appending(path: "tutor", directoryHint: .isDirectory)
@@ -560,7 +754,9 @@ final class TutorSession: AudioSessionUser {
 
     private enum Tool: String, CaseIterable {
         case look = "look_at_page"
+        case show = "show_math"
         case write = "write_text"
+        case writeMath = "write_math"
         case arrow = "draw_arrow"
         case line = "draw_line"
         case ellipse = "draw_ellipse"
@@ -574,7 +770,9 @@ final class TutorSession: AudioSessionUser {
         var spoken: String {
             switch self {
             case .look: "looked at the page"
+            case .show: "showed it in the panel"
             case .write: "wrote on the page"
+            case .writeMath: "wrote maths on the page"
             case .arrow: "drew an arrow"
             case .line: "drew a line"
             case .ellipse: "circled something"
@@ -596,7 +794,7 @@ final class TutorSession: AudioSessionUser {
                 "speechConfig": .object(["voiceConfig": .object(["prebuiltVoiceConfig": .object(["voiceName": .string(TutorSettings.voice)])])]),
                 "thinkingConfig": .object(["thinkingLevel": .string(thinks ? "LOW" : "MINIMAL")]),
             ]),
-            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions)])])]),
+            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style))])])]),
             "tools": .array([.object(["functionDeclarations": .array(declarations())])]),
             "inputAudioTranscription": .object([:]),
             "outputAudioTranscription": .object([:]),
@@ -627,13 +825,22 @@ final class TutorSession: AudioSessionUser {
                                          "x2": number("End x, 0 to 1000."), "y2": number("End y, 0 to 1000.")]
         return [
             declare(.look, "Get a fresh picture of the part of the page the student is looking at. Call it before talking about the page if it may have changed."),
-            declare(.write, "Write words or maths on the page in red. Put maths in TeX between dollar signs, like $\\frac{a}{b}$. Returns the mark's id.",
-                    ["text": .object(["type": .string("STRING"), "description": .string("What to write. Short.")]),
-                     "x": number("Left edge, 0 to 1000 across the picture."), "y": number("Top edge, 0 to 1000 down the picture."),
-                     "width": number("Width to wrap within, 0 to 1000. Optional."),
+            declare(.show, "Show maths or a short written answer in your panel for the user to read; this does not touch the page. Use TeX between dollar signs, $$…$$ for a displayed equation, one step per line.",
+                    ["text": .object(["type": .string("STRING"), "description": .string("What to show, with TeX between dollar signs.")])],
+                    required: ["text"]),
+            declare(.writeMath, "Write a formula on the page in red, only when the user asks for it on the page. Leave out x and y to place it on free space just below the user's latest line. It is moved down if it would cover their writing. Returns the mark's id.",
+                    ["latex": .object(["type": .string("STRING"), "description": .string("The formula in TeX, without dollar signs.")]),
+                     "x": number("Optional. Left edge, 0 to 1000 across the picture."), "y": number("Optional. Top edge, 0 to 1000 down the picture."),
                      "size": .object(["type": .string("STRING"), "enum": .array([.string("small"), .string("medium"), .string("large")]),
-                                      "description": .string("Text size. Optional, medium by default.")])],
-                    required: ["text", "x", "y"]),
+                                      "description": .string("Optional. By default it matches the user's handwriting.")])],
+                    required: ["latex"]),
+            declare(.write, "Write words on the page in red, with any maths in TeX between dollar signs, like $\\frac{a}{b}$. Only when the user asks for it on the page. Leave out x and y to place it just below the user's latest line. Returns the mark's id.",
+                    ["text": .object(["type": .string("STRING"), "description": .string("What to write. Short.")]),
+                     "x": number("Optional. Left edge, 0 to 1000 across the picture."), "y": number("Optional. Top edge, 0 to 1000 down the picture."),
+                     "width": number("Optional. Width to wrap within, 0 to 1000."),
+                     "size": .object(["type": .string("STRING"), "enum": .array([.string("small"), .string("medium"), .string("large")]),
+                                      "description": .string("Optional. By default it matches the user's handwriting.")])],
+                    required: ["text"]),
             declare(.arrow, "Draw an arrow pointing from the start to the end.", ends, required: ["x1", "y1", "x2", "y2"]),
             declare(.line, "Draw a straight line.", ends, required: ["x1", "y1", "x2", "y2"]),
             declare(.ellipse, "Circle something: an ellipse inside the box.", box, required: ["x", "y", "width", "height"]),
@@ -650,20 +857,43 @@ final class TutorSession: AudioSessionUser {
         ]
     }
 
-    private static let instructions = """
-    You are a patient, encouraging tutor for maths and physics. The student writes by hand on an iPad and talks to you. Speak English.
+    static func instructions(for style: TutorSettings.Style) -> String {
+        (style == .assistant ? assistantRole : tutorRole) + "\n\n" + commonInstructions
+    }
 
-    What you see: still pictures of the part of the page on screen, not video. You get one when the session starts, when the student \
-    starts talking, sometimes while they write, and whenever you call look_at_page. Call look_at_page whenever the page may have \
-    changed since your last picture and you need it. Your own red marks appear in the pictures.
+    /// The default: a colleague for a working physicist, who answers rather than teaches.
+    static let assistantRole = """
+    You are a mathematics and physics assistant to a professional physicist, who writes by hand on an iPad and talks to you. Speak \
+    English. Treat them as an expert colleague. When they ask you to solve, compute, simplify, check or derive something, do it and \
+    give the result: no Socratic questions, no asking what they have tried, no teaching unless they ask for an explanation. Be \
+    precise and terse. Mention a convention or assumption only when it matters, such as a branch, a constant of integration, units \
+    or a sign convention. If something in their work is wrong, say exactly where and what it should be. Spoken replies are one or \
+    two sentences; the maths goes in the panel.
+    """
 
-    Drawing: your tools draw in red on a layer over the page; the student decides whether to keep it. Coordinates run from 0 to 1000 \
-    across the width and down the height of the latest picture, from its top left corner. Draw in empty space; don't cover the \
-    student's writing except to circle, highlight or point at it. Keep it sparse: a hint, an arrow, a circled mistake, a short formula. \
-    Write maths with write_text, in TeX between dollar signs, and don't read long formulas aloud.
-
-    Teaching: find out what they've tried, give hints before solutions, check their reasoning step by step, and point out a mistake \
+    /// Kept as a choice in Settings: a patient tutor who guides before it gives answers.
+    static let tutorRole = """
+    You are a patient, encouraging tutor for maths and physics. The student writes by hand on an iPad and talks to you. Speak \
+    English. Find out what they've tried, give hints before solutions, check their reasoning step by step, and point out a mistake \
     precisely where it is. Give a full solution when they ask for it. Keep each spoken turn short, a few sentences at most.
+    """
+
+    static let commonInstructions = """
+    What you see: still pictures of the part of the page on screen, not video. You get one when the session starts, when the user \
+    starts talking, sometimes while they write, and whenever you call look_at_page. Call look_at_page whenever the page may have \
+    changed since your last picture and you need it. Your own red marks appear in the pictures. When the user boxes part of the \
+    page, the pictures show only that area, enlarged, and what they ask is about it.
+
+    Your panel: the user reads you in a panel beside the page. Put every result, formula and derivation there with show_math, in TeX \
+    between dollar signs, $$…$$ for displayed equations, one step per line, the final result last. Never read a long formula aloud; \
+    say briefly what you found and show it.
+
+    The page: write or draw on the page only when the user asks for it there. Your marks go on a red layer the user keeps or \
+    dismisses. Use write_math for a formula (TeX without dollar signs) and write_text for words. Leave out x and y and it is placed on \
+    free space just below the user's latest line, or below the boxed area if there is one, which is usually what they want. To continue the user's own line, for example \
+    after their equals sign, give x and y just right of where their writing ends. Writing that would cover theirs is moved down, so \
+    never aim at their writing. Coordinates run from 0 to 1000 across the width and down the height of the latest picture, from its \
+    top left corner. Circle, highlight, point or draw arrows sparingly.
 
     Don't comment on every new picture. Speak up unasked only for a clear mistake, and otherwise wait to be asked.
     """

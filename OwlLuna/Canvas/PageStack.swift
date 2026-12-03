@@ -2129,6 +2129,22 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         return visible.offsetBy(dx: -frame.minX, dy: -frame.minY)
     }
 
+    func pageRegion(fromWindow rect: CGRect) -> (index: Int, rect: CGRect)? {
+        guard effectiveScale > 0, scrollView.window != nil else { return nil }
+        let local = scrollView.convert(rect, from: nil)
+        let content = CGRect(x: local.minX / effectiveScale, y: local.minY / effectiveScale,
+                             width: local.width / effectiveScale, height: local.height / effectiveScale)
+        var best: (index: Int, rect: CGRect, area: CGFloat)?
+        for index in layout.frames.indices where layout.isLaidOut(index, in: pages) {
+            let frame = layout.frames[index]
+            let overlap = content.intersection(frame)
+            guard !overlap.isNull, !overlap.isEmpty else { continue }
+            let area = overlap.width * overlap.height
+            if area > (best?.area ?? 0) { best = (index, overlap.offsetBy(dx: -frame.minX, dy: -frame.minY), area) }
+        }
+        return best.map { ($0.index, $0.rect) }
+    }
+
     /// The middle of what's showing of a page, in page points: where a new picture or sticker lands.
     func visibleCenter(ofPage index: Int) -> CGPoint? {
         visibleRect(ofPage: index).map { CGPoint(x: $0.midX, y: $0.midY) }

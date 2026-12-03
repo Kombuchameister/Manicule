@@ -58,6 +58,19 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// What the mark covers on the page, for keeping new writing off it.
+    var bounds: CGRect? {
+        switch shape {
+        case .text: return textRect
+        case .highlight(let rect): return rect
+        default:
+            let points = polylines.flatMap { $0 }
+            guard let first = points.first else { return nil }
+            return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+                .insetBy(dx: -Self.lineWidth, dy: -Self.lineWidth)
+        }
+    }
+
     /// Draws the mark in page points; the caller scales the context to the page.
     func draw(in ctx: CGContext, onDark: Bool) {
         ctx.saveGState()
@@ -97,7 +110,7 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         return PageItem(content: .text(box), center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)
     }
 
-    private static func stroke(_ points: [CGPoint], ink: PKInk, width: CGFloat, date: Date) -> PKStroke {
+    static func stroke(_ points: [CGPoint], ink: PKInk, width: CGFloat, date: Date) -> PKStroke {
         // PencilKit smooths between control points, so long straight runs get points along them to stay straight.
         var dense: [CGPoint] = []
         for (a, b) in zip(points, points.dropFirst()) {

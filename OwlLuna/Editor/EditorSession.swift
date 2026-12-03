@@ -17,6 +17,8 @@ protocol EditorCanvasControlling: AnyObject {
     func setLaserColor(_ color: LaserColor)
     func visibleCenter(ofPage index: Int) -> CGPoint?
     func visibleRect(ofPage index: Int) -> CGRect?
+    /// The page a rectangle drawn on screen (in window points) mostly covers, and the part of it covered, in page points.
+    func pageRegion(fromWindow rect: CGRect) -> (index: Int, rect: CGRect)?
     func select(_ selection: ItemSelection?)
     func editText()
     func beginCrop()

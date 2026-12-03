@@ -260,11 +260,19 @@ fileprivate struct EditorContent: View {
     }
 
     /// The tray floats over the pages along the edge chosen for it, unless the system's own bar holds the tools.
-    /// While a session is on, it failed, or the tutor's marks wait to be kept or dismissed.
+    /// While the panel is open from the bar, a session is on, or one failed.
     private var showsTutorBar: Bool {
         guard !isCovered, session.mode != .presenting else { return false }
         if case .failed = session.tutor.state { return true }
-        return session.tutor.isActive || !session.agentLayer.isEmpty
+        return session.tutor.isPanelOpen || session.tutor.isActive
+    }
+
+    /// The edges the assistant's panel keeps off, so it never covers the tool tray.
+    private var panelClearance: EdgeInsets {
+        let tray = ToolTray.height + ToolTray.gap * 2
+        guard showsTray else { return EdgeInsets() }
+        return EdgeInsets(top: trayEdge == .top ? topTrayClearance : 0, leading: trayEdge == .leading ? tray : 0,
+                          bottom: trayEdge == .bottom ? tray : 0, trailing: trayEdge == .trailing ? tray : 0)
     }
 
     private var showsTray: Bool { session.showsToolTray && !isCovered && !inStrip && session.mode != .presenting && session.mode != .replaying }
@@ -375,12 +383,18 @@ fileprivate struct EditorContent: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .overlay(alignment: .bottom) {
+            .overlay {
                 if showsTutorBar {
-                    TutorBar(tutor: session.tutor, layer: session.agentLayer)
-                        .padding(.horizontal, Space.x5)
-                        .padding(.bottom, showsTray && trayEdge == .bottom ? ToolTray.height + ToolTray.gap * 2 : Space.x5)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    GeometryReader { proxy in
+                        ZStack {
+                            if session.tutor.isSelectingArea {
+                                AreaPicker(tutor: session.tutor)
+                                    .transition(.opacity)
+                            }
+                            AssistantPanel(tutor: session.tutor, layer: session.agentLayer, area: proxy.size, clear: panelClearance)
+                        }
+                    }
+                    .transition(.opacity)
                 }
             }
             .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: showsTutorBar)
@@ -590,6 +604,10 @@ fileprivate struct EditorContent: View {
             if LaunchOptions.arguments.contains("-tutorDemo") {
                 try? await Task.sleep(for: .seconds(2))
                 session.tutor.showDemoMarks()
+            }
+            if LaunchOptions.arguments.contains("-tutorDemoPlacement") {
+                try? await Task.sleep(for: .seconds(2))
+                await session.tutor.demoPlacement()
             }
             if LaunchOptions.arguments.contains("-tutorAudioTest") {
                 try? await Task.sleep(for: .seconds(1))

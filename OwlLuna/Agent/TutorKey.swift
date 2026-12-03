@@ -34,8 +34,22 @@ enum TutorKey {
     }
 }
 
-/// The tutor's choices in Settings.
+/// The assistant's choices in Settings.
 enum TutorSettings {
+    /// How it helps: as a colleague who answers, or as a tutor who guides.
+    enum Style: String, CaseIterable, Identifiable {
+        case assistant, tutor
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .assistant: String(localized: "Assistant")
+            case .tutor: String(localized: "Tutor")
+            }
+        }
+    }
+
+    static let styleKey = "tutor.style"
+    static var style: Style { UserDefaults.standard.string(forKey: styleKey).flatMap(Style.init) ?? .assistant }
     static let voiceKey = "tutor.voice"
     static let thinksKey = "tutor.thinksHarder"
     static let voices = ["Puck", "Kore", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr"]

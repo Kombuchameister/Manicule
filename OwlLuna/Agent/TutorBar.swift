@@ -1,54 +1,207 @@
 import SwiftUI
 
-/// The tutor's bar over the page while a session is on: what it is doing, what it said last, and its controls.
-struct TutorBar: View {
+/// The assistant's panel, floating over the page: the conversation, with the maths it shows set as formulas, and its controls.
+/// Dragged by its title bar, resized by its corner, folded down to a strip; where it was and how big stay for next time.
+struct AssistantPanel: View {
     @Bindable var tutor: TutorSession
     let layer: AgentLayer
+    /// The room it may float in, and the edges kept clear for the tool tray.
+    let area: CGSize
+    let clear: EdgeInsets
+
+    /// Its top left corner as a share of the room; below zero means not placed yet (it then starts low and centred).
+    @AppStorage("assistant.panel.left") private var left = -1.0
+    @AppStorage("assistant.panel.top") private var top = -1.0
+    @AppStorage("assistant.panel.width") private var storedWidth = 460.0
+    @AppStorage("assistant.panel.height") private var storedHeight = 360.0
+    @AppStorage("assistant.panel.folded") private var folded = false
+    @State private var moved = CGSize.zero
+    @State private var grown = CGSize.zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private static let minSize = CGSize(width: 330, height: 240)
+    private static let headerHeight: CGFloat = 52
+
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.x2) {
-            HStack(spacing: Space.x3) {
-                status
-                Spacer(minLength: Space.x2)
+        let size = currentSize
+        VStack(spacing: 0) {
+            header
+            if !folded {
+                Divider()
                 controls
-            }
-            if let heard = tutor.studentCaption, tutor.isActive {
-                Text("You: \(heard)")
-                    .font(.callout)
-                    .foregroundStyle(Color.textSecondary)
-                    .lineLimit(2)
-                    .truncationMode(.head)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if let caption = tutor.caption, tutor.isActive {
-                Text(caption)
-                    .font(.callout)
-                    .foregroundStyle(Color.ink)
-                    .lineLimit(3)
-                    .truncationMode(.head)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel(Text("Tutor said: \(caption)"))
-            }
-            if let notice = tutor.notice {
-                Label(notice, systemImage: "eye")
-                    .font(.footnote)
-                    .foregroundStyle(Color.textSecondary)
-            }
-            if case .failed(let message) = tutor.state {
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(Color.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let focus = tutor.focus {
+                    focusRow(focus)
+                }
+                Divider()
+                conversation
+                if !layer.isEmpty {
+                    Divider()
+                    marksRow
+                }
             }
         }
-        .padding(.horizontal, Space.x4)
-        .padding(.vertical, Space.x3)
-        .frame(maxWidth: 520)
-        .background(Color.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.hairline))
-        .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        .frame(width: size.width, height: size.height, alignment: .top)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.hairline))
+        .overlay(alignment: .bottomTrailing) { if !folded { resizeGrip } }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        .position(center(for: size))
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("tutor.bar")
+        .accessibilityLabel(Text("Assistant"))
+        .accessibilityIdentifier("assistant.panel")
+    }
+
+    // MARK: Size and place
+
+    private var maxSize: CGSize {
+        CGSize(width: max(area.width - clear.leading - clear.trailing - 16, Self.minSize.width),
+               height: max(area.height - clear.top - clear.bottom - 16, Self.minSize.height))
+    }
+
+    private var currentSize: CGSize {
+        let width = min(max(storedWidth + grown.width, Self.minSize.width), maxSize.width)
+        guard !folded else { return CGSize(width: width, height: Self.headerHeight) }
+        return CGSize(width: width, height: min(max(storedHeight + grown.height, Self.minSize.height), maxSize.height))
+    }
+
+    /// Its top left corner, kept inside the room. Folding and resizing leave the corner where it is.
+    private func origin(for size: CGSize) -> CGPoint {
+        let fullHeight = min(max(storedHeight, Self.minSize.height), maxSize.height)
+        let x = left < 0 ? (area.width - size.width) / 2 : left * area.width
+        let y = top < 0 ? area.height - clear.bottom - 24 - fullHeight : top * area.height
+        let minX = clear.leading + 8, maxX = area.width - clear.trailing - 8 - size.width
+        let minY = clear.top + 8, maxY = area.height - clear.bottom - 8 - size.height
+        return CGPoint(x: min(max(x + moved.width, minX), max(maxX, minX)), y: min(max(y + moved.height, minY), max(maxY, minY)))
+    }
+
+    private func center(for size: CGSize) -> CGPoint {
+        let corner = origin(for: size)
+        return CGPoint(x: corner.x + size.width / 2, y: corner.y + size.height / 2)
+    }
+
+    private func commit() {
+        let size = currentSize
+        let corner = origin(for: size)
+        storedWidth = size.width
+        if !folded { storedHeight = size.height }
+        left = area.width > 0 ? corner.x / area.width : 0.2
+        top = area.height > 0 ? corner.y / area.height : 0.5
+        moved = .zero
+        grown = .zero
+    }
+
+    private var moveGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .global)
+            .onChanged { moved = $0.translation }
+            .onEnded { _ in commit() }
+    }
+
+    private var resizeGesture: some Gesture {
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { grown = $0.translation }
+            .onEnded { _ in commit() }
+    }
+
+    private var resizeGrip: some View {
+        Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Color.textSecondary)
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
+            .gesture(resizeGesture)
+            .accessibilityLabel(Text("Resize"))
+            .accessibilityHint(Text("Drag to make the panel bigger or smaller."))
+    }
+
+    // MARK: Header and controls
+
+    private var header: some View {
+        HStack(spacing: Space.x2) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.textSecondary)
+                .accessibilityHidden(true)
+            status
+            Spacer(minLength: Space.x2)
+            if folded {
+                if tutor.isActive {
+                    iconButton("stop.fill", label: "End Session", tint: .white, fill: Color(uiColor: AgentMark.ink)) { tutor.stop() }
+                } else {
+                    iconButton("play.fill", label: "Start Session") { Task { await tutor.start() } }
+                }
+            }
+            iconButton(folded ? "chevron.up" : "chevron.down", label: folded ? "Expand" : "Fold") {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { folded.toggle() }
+            }
+            iconButton("xmark", label: tutor.isActive ? "End Session and Close" : "Close") { tutor.closePanel() }
+                .accessibilityIdentifier("assistant.close")
+        }
+        .padding(.horizontal, Space.x3)
+        .frame(height: Self.headerHeight)
+        .contentShape(Rectangle())
+        .gesture(moveGesture)
+        .accessibilityAction(named: Text("Move to the Top")) { top = 0 }
+        .accessibilityAction(named: Text("Move to the Bottom")) { top = 1 }
+    }
+
+    /// Starting and ending, and what the assistant gets to see and hear.
+    private var controls: some View {
+        HStack(spacing: Space.x2) {
+            if tutor.isActive {
+                Button { tutor.stop() } label: { Label("End", systemImage: "stop.fill").fixedSize() }
+                    .buttonStyle(.owlLuna(.destructive, compact: true))
+                    .accessibilityLabel(Text("End Session"))
+                    .accessibilityIdentifier("tutor.end")
+                iconButton(tutor.isMuted ? "mic.slash.fill" : "mic.fill", label: tutor.isMuted ? "Unmute" : "Mute",
+                           on: tutor.isMuted) { tutor.isMuted.toggle() }
+                iconButton("eye", label: "Show the Page") { tutor.lookNow() }
+                iconButton(tutor.watchesWriting ? "pencil.and.scribble" : "pencil.slash",
+                           label: tutor.watchesWriting ? "Stop Following My Writing" : "Follow My Writing",
+                           on: tutor.watchesWriting) { tutor.watchesWriting.toggle() }
+            } else {
+                Button { Task { await tutor.start() } } label: {
+                    Label(tutor.state == .connecting ? "Connecting…" : "Start Session", systemImage: "play.fill").fixedSize()
+                }
+                .buttonStyle(.owlLuna(.primary, compact: true))
+                .disabled(tutor.state == .connecting)
+                .accessibilityIdentifier("tutor.start")
+            }
+            Spacer(minLength: 0)
+            iconButton("rectangle.dashed", label: tutor.isSelectingArea ? "Cancel Selecting an Area" : "Select an Area",
+                       on: tutor.isSelectingArea) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.15)) { tutor.isSelectingArea.toggle() }
+            }
+            .accessibilityIdentifier("assistant.selectArea")
+        }
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, Space.x3)
+        .padding(.vertical, Space.x2)
+    }
+
+    /// The boxed area, small, with a way to let go of it.
+    private func focusRow(_ focus: TutorSession.Focus) -> some View {
+        HStack(spacing: Space.x3) {
+            Group {
+                if let image = focus.thumbnail {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    Color.ink.opacity(0.06)
+                }
+            }
+            .frame(maxWidth: 96, maxHeight: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.hairline))
+            .accessibilityHidden(true)
+            Text("The assistant looks only at this area.")
+                .font(.footnote)
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            iconButton("xmark.circle", label: "Clear the Area") { tutor.clearArea() }
+        }
+        .padding(.horizontal, Space.x3)
+        .padding(.bottom, Space.x2)
     }
 
     private var status: some View {
@@ -62,20 +215,22 @@ struct TutorBar: View {
             Text(statusText)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.ink)
+                .lineLimit(1)
+                .fixedSize()
         }
         .accessibilityElement(children: .combine)
     }
 
-    /// The dot grows with the voice it hears, so the student can see the microphone works.
+    /// The dot grows with the voice it hears, so the user can see the microphone works.
     private var hearing: Bool { tutor.state == .listening && !tutor.isMuted }
 
     private var statusText: LocalizedStringKey {
         switch tutor.state {
-        case .off: "Tutor"
+        case .off: "Assistant"
         case .connecting: "Connecting…"
         case .listening: tutor.isMuted ? "Muted" : "Listening"
         case .speaking: "Speaking"
-        case .failed: "Tutor stopped"
+        case .failed: "Stopped"
         }
     }
 
@@ -88,59 +243,229 @@ struct TutorBar: View {
         }
     }
 
-    @ViewBuilder
-    private var controls: some View {
-        HStack(spacing: Space.x2) {
-            if tutor.isActive {
-                iconButton(tutor.isMuted ? "mic.slash.fill" : "mic.fill", label: tutor.isMuted ? "Unmute" : "Mute") { tutor.isMuted.toggle() }
-                iconButton("eye", label: "Show the Page") { tutor.lookNow() }
-                iconButton(tutor.watchesWriting ? "pencil.and.scribble" : "pencil.slash",
-                           label: tutor.watchesWriting ? "Stop Following My Writing" : "Follow My Writing",
-                           on: tutor.watchesWriting) { tutor.watchesWriting.toggle() }
-            }
-            if !layer.isEmpty {
-                Button { tutor.keepMarks() } label: { Label("Keep", systemImage: "checkmark") }
-                    .buttonStyle(.owlLuna(.secondary, compact: true))
-                    .accessibilityLabel(Text("Keep the Tutor's Marks"))
-                Button { tutor.dismissMarks() } label: { Label("Dismiss", systemImage: "xmark") }
-                    .buttonStyle(.owlLuna(.secondary, compact: true))
-                    .accessibilityLabel(Text("Dismiss the Tutor's Marks"))
-            }
-            if tutor.isActive {
-                Button { tutor.stop() } label: { Label("End", systemImage: "stop.fill") }
-                    .buttonStyle(.owlLuna(.destructive, compact: true))
-                    .accessibilityLabel(Text("End Tutor Session"))
-                    .accessibilityIdentifier("tutor.end")
-            } else {
-                Button { Task { await tutor.start() } } label: { Label("Start", systemImage: "play.fill") }
-                    .buttonStyle(.owlLuna(.secondary, compact: true))
-                    .accessibilityLabel(Text("Start Tutor Session"))
-                if case .failed = tutor.state {
-                    iconButton("xmark", label: "Close") { tutor.acknowledgeFailure() }
-                }
-            }
-        }
-        .labelStyle(.titleAndIcon)
-    }
-
-    private func iconButton(_ symbol: String, label: LocalizedStringKey, on: Bool = false, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, label: LocalizedStringKey, on: Bool = false, tint: Color? = nil, fill: Color? = nil,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .frame(width: 22, height: 22)
-                .foregroundStyle(on ? Color(uiColor: AgentMark.ink) : Color.ink)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint ?? (on ? Color(uiColor: AgentMark.ink) : Color.ink))
+                .frame(width: 36, height: 36)
+                .background(fill ?? Color.ink.opacity(on ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.owlLuna(.secondary, compact: true))
+        .buttonStyle(.plain)
+        .help(Text(label))
         .accessibilityLabel(Text(label))
+    }
+
+    // MARK: Conversation
+
+    private var conversation: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.x3) {
+                    if tutor.lines.isEmpty, !isFailed {
+                        Text(tutor.isActive ? "Ask about your page. Results and working show up here."
+                                            : "Start a session to talk about the page. To ask about one part of it, select an area with the dashed box.")
+                            .font(.callout)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    ForEach(tutor.lines) { line in
+                        entry(line).id(line.id)
+                    }
+                    if let notice = tutor.notice {
+                        Label(notice, systemImage: "eye")
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    if case .failed(let message) = tutor.state {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(Color.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Color.clear.frame(height: 1).id(Self.bottom)
+                }
+                .padding(Space.x4)
+                .padding(.bottom, Space.x4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .onChange(of: tutor.lines.last?.text) { reader.scrollTo(Self.bottom, anchor: .bottom) }
+            .onChange(of: tutor.lines.count) { reader.scrollTo(Self.bottom, anchor: .bottom) }
+            .onAppear { reader.scrollTo(Self.bottom, anchor: .bottom) }
+        }
+    }
+
+    private static let bottom = "assistant.bottom"
+
+    private var isFailed: Bool {
+        if case .failed = tutor.state { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private func entry(_ line: TutorSession.Line) -> some View {
+        switch line.speaker {
+        case .student:
+            Text(line.text)
+                .font(.callout)
+                .foregroundStyle(Color.textSecondary)
+                .padding(.horizontal, Space.x3)
+                .padding(.vertical, Space.x2)
+                .background(Color.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .textSelection(.enabled)
+                .accessibilityLabel(Text("You said: \(line.text)"))
+        case .tutor:
+            Text(TutorSession.spoken(line.text))
+                .font(.body)
+                .foregroundStyle(Color.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        case .shown:
+            TeXText(text: line.text, size: 18)
+                .padding(Space.x3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.hairline))
+                .contextMenu {
+                    Button { UIPasteboard.general.string = line.text } label: { Label("Copy TeX", systemImage: "doc.on.doc") }
+                }
+                .accessibilityLabel(Text(line.text))
+        case .note:
+            Text(line.text)
+                .font(.footnote.italic())
+                .foregroundStyle(Color.textSecondary)
+        }
+    }
+
+    // MARK: Marks
+
+    private var marksRow: some View {
+        HStack(spacing: Space.x2) {
+            Text("Red marks on the page")
+                .font(.footnote)
+                .foregroundStyle(Color.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: Space.x2)
+            Button { tutor.keepMarks() } label: { Label("Keep", systemImage: "checkmark").fixedSize() }
+                .buttonStyle(.owlLuna(.secondary, compact: true))
+                .accessibilityLabel(Text("Keep the Assistant's Marks"))
+            Button { tutor.dismissMarks() } label: { Label("Dismiss", systemImage: "xmark").fixedSize() }
+                .buttonStyle(.owlLuna(.secondary, compact: true))
+                .accessibilityLabel(Text("Dismiss the Assistant's Marks"))
+                .padding(.trailing, 26)
+        }
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, Space.x3)
+        .padding(.vertical, Space.x2)
     }
 }
 
-/// The bar's button that starts and ends a tutor session.
+/// Text with TeX between dollar signs set as formulas, as on the page, wrapping to the width it is given.
+struct TeXText: View {
+    let text: String
+    var size: CGFloat = 17
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let box = TextBox(string: text, fontSize: size)
+        let dark = scheme == .dark
+        TeXLayout(box: box) {
+            Canvas { context, canvas in
+                context.withCGContext { ctx in
+                    box.draw(in: ctx, rect: CGRect(origin: .zero, size: canvas), onDark: dark)
+                }
+            }
+        }
+    }
+}
+
+/// As wide as offered, as tall as the text set at that width.
+private struct TeXLayout: Layout {
+    let box: TextBox
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(proposal.width ?? 360, 2_000)
+        return CGSize(width: width, height: box.height(width: max(width, 40)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// Covers the page while an area is being picked: a box dragged with a finger or the Pencil becomes what the assistant looks at.
+struct AreaPicker: View {
+    let tutor: TutorSession
+    @State private var start: CGPoint?
+    @State private var end: CGPoint?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let frame = proxy.frame(in: .global)
+            ZStack(alignment: .top) {
+                Color.black.opacity(0.06)
+                if let box {
+                    Rectangle()
+                        .fill(Color(uiColor: AgentMark.ink).opacity(0.08))
+                        .overlay(Rectangle().stroke(Color(uiColor: AgentMark.ink), style: StrokeStyle(lineWidth: 2, dash: [7, 5])))
+                        .frame(width: box.width, height: box.height)
+                        .position(x: box.midX - frame.minX, y: box.midY - frame.minY)
+                }
+                if box == nil {
+                    Label("Drag a box around what you want help with", systemImage: "rectangle.dashed")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(Color.ink)
+                        .padding(.horizontal, Space.x4)
+                        .padding(.vertical, Space.x2)
+                        .background(Color.surface, in: Capsule())
+                        .overlay(Capsule().stroke(Color.hairline))
+                        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                        .padding(.top, Space.x4)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .onChanged { value in
+                        start = value.startLocation
+                        end = value.location
+                    }
+                    .onEnded { value in
+                        let rect = Self.rect(value.startLocation, value.location)
+                        start = nil
+                        end = nil
+                        tutor.selectArea(fromWindow: rect)
+                    }
+            )
+        }
+        .accessibilityElement()
+        .accessibilityLabel(Text("Area picker"))
+        .accessibilityHint(Text("Drag a box around the part of the page to ask about."))
+        .accessibilityAction(.escape) { tutor.isSelectingArea = false }
+    }
+
+    private var box: CGRect? {
+        guard let start, let end else { return nil }
+        return Self.rect(start, end)
+    }
+
+    private static func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect {
+        CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+    }
+}
+
+/// The bar's button that shows and hides the assistant's panel. Sessions start from the panel.
 struct TutorButton: View {
     let tutor: TutorSession
 
     var body: some View {
-        Button { tutor.toggle() } label: {
-            Label(tutor.isActive ? "End Tutor" : "Tutor", systemImage: tutor.isActive ? "person.wave.2.fill" : "person.wave.2")
+        let open = tutor.isPanelOpen || tutor.isActive
+        Button { tutor.togglePanel() } label: {
+            Label(open ? "Hide Assistant" : "Assistant", systemImage: open ? "person.wave.2.fill" : "person.wave.2")
         }
         .accessibilityIdentifier("editor.tutor")
     }
