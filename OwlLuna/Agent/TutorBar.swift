@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The assistant's panel, floating over the page: the conversation, with the maths it shows set as formulas, and its controls.
-/// Dragged by its title bar, resized by its corner, folded down to a strip; where it was and how big stay for next time.
+/// Dragged by its title bar, resized by its top left or bottom right corner, folded down to a strip; it stays inside the frame; where it was and how big stay for next time.
 struct AssistantPanel: View {
     @Bindable var tutor: TutorSession
     let layer: AgentLayer
@@ -15,15 +15,17 @@ struct AssistantPanel: View {
     @AppStorage("assistant.panel.width") private var storedWidth = 460.0
     @AppStorage("assistant.panel.height") private var storedHeight = 360.0
     @AppStorage("assistant.panel.folded") private var folded = false
-    @State private var moved = CGSize.zero
-    @State private var grown = CGSize.zero
+    /// What a drag is doing to it, and how far it has gone.
+    @State private var drag: (kind: DragKind, by: CGSize)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private enum DragKind { case move, bottomRight, topLeft }
 
     private static let minSize = CGSize(width: 330, height: 240)
     private static let headerHeight: CGFloat = 52
 
     var body: some View {
-        let size = currentSize
+        let rect = liveRect
         VStack(spacing: 0) {
             header
             if !folded {
@@ -40,13 +42,13 @@ struct AssistantPanel: View {
                 }
             }
         }
-        .frame(width: size.width, height: size.height, alignment: .top)
+        .frame(width: rect.width, height: rect.height, alignment: .top)
         .background(Color.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.hairline))
-        .overlay(alignment: .bottomTrailing) { if !folded { resizeGrip } }
+        .overlay(alignment: .bottomTrailing) { if !folded { grip(.bottomRight) } }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-        .position(center(for: size))
+        .position(x: rect.midX, y: rect.midY)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Assistant"))
         .accessibilityIdentifier("assistant.panel")
@@ -54,67 +56,71 @@ struct AssistantPanel: View {
 
     // MARK: Size and place
 
-    private var maxSize: CGSize {
-        CGSize(width: max(area.width - clear.leading - clear.trailing, Self.minSize.width),
-               height: max(area.height - clear.top - clear.bottom, Self.minSize.height))
+    /// The room it lives in: the whole frame, less the tool tray's edge. It never goes past it, moved or resized.
+    private var bounds: CGRect {
+        CGRect(x: clear.leading, y: clear.top, width: max(area.width - clear.leading - clear.trailing, Self.minSize.width),
+               height: max(area.height - clear.top - clear.bottom, Self.headerHeight))
     }
 
-    /// How much of it must stay on screen when it is pushed past the left, right or bottom edge: enough of the header to grab.
-    private static let keptOnScreen: CGFloat = 140
-
-    private var currentSize: CGSize {
-        let width = min(max(storedWidth + grown.width, Self.minSize.width), maxSize.width)
-        guard !folded else { return CGSize(width: width, height: Self.headerHeight) }
-        return CGSize(width: width, height: min(max(storedHeight + grown.height, Self.minSize.height), maxSize.height))
+    /// Where it rests between drags, unfolded size, kept inside the room. Not placed yet, it starts at the bottom, centred.
+    private var restingRect: CGRect {
+        let room = bounds
+        let width = min(max(storedWidth, Self.minSize.width), room.width)
+        let height = min(max(storedHeight, Self.minSize.height), room.height)
+        let x = left < 0 ? room.midX - width / 2 : left * area.width
+        let y = top < 0 ? room.maxY - height : top * area.height
+        return CGRect(x: min(max(x, room.minX), room.maxX - width), y: min(max(y, room.minY), room.maxY - height), width: width, height: height)
     }
 
-    /// Its top left corner. It sits flush against the edges, and can be pushed partly past the left, right and bottom ones to
-    /// get it out of the way, as long as its header can still be grabbed. Folding and resizing leave the corner where it is.
-    private func origin(for size: CGSize) -> CGPoint {
-        let fullHeight = min(max(storedHeight, Self.minSize.height), maxSize.height)
-        let x = left < 0 ? (area.width - size.width) / 2 : left * area.width
-        let y = top < 0 ? area.height - clear.bottom - fullHeight : top * area.height
-        let minX = clear.leading - size.width + Self.keptOnScreen, maxX = area.width - clear.trailing - Self.keptOnScreen
-        let minY = clear.top, maxY = area.height - clear.bottom - Self.headerHeight
-        return CGPoint(x: min(max(x + moved.width, minX), max(maxX, minX)), y: min(max(y + moved.height, minY), max(maxY, minY)))
-    }
-
-    private func center(for size: CGSize) -> CGPoint {
-        let corner = origin(for: size)
-        return CGPoint(x: corner.x + size.width / 2, y: corner.y + size.height / 2)
+    /// Where it is now, with a drag under way. Moving slides it inside the room; each corner grip changes the size while the
+    /// opposite corner stays put, and stops where the panel meets the room's edge.
+    private var liveRect: CGRect {
+        let room = bounds, rest = restingRect
+        var rect = rest
+        if let drag {
+            let d = drag.by
+            switch drag.kind {
+            case .move:
+                rect.origin = CGPoint(x: rest.minX + d.width, y: rest.minY + d.height)
+            case .bottomRight:
+                rect.size = CGSize(width: min(max(rest.width + d.width, Self.minSize.width), room.maxX - rest.minX),
+                                   height: min(max(rest.height + d.height, Self.minSize.height), room.maxY - rest.minY))
+            case .topLeft:
+                let x = min(max(rest.minX + d.width, room.minX), rest.maxX - Self.minSize.width)
+                let y = folded ? rest.minY : min(max(rest.minY + d.height, room.minY), rest.maxY - Self.minSize.height)
+                rect = CGRect(x: x, y: y, width: rest.maxX - x, height: rest.maxY - y)
+            }
+        }
+        if folded { rect.size.height = Self.headerHeight }
+        rect.origin.x = min(max(rect.minX, room.minX), room.maxX - rect.width)
+        rect.origin.y = min(max(rect.minY, room.minY), room.maxY - rect.height)
+        return rect
     }
 
     private func commit() {
-        let size = currentSize
-        let corner = origin(for: size)
-        storedWidth = size.width
-        if !folded { storedHeight = size.height }
-        left = area.width > 0 ? corner.x / area.width : 0.2
-        top = area.height > 0 ? corner.y / area.height : 0.5
-        moved = .zero
-        grown = .zero
+        let rect = liveRect
+        storedWidth = rect.width
+        if !folded { storedHeight = rect.height }
+        left = area.width > 0 ? rect.minX / area.width : 0.2
+        top = area.height > 0 ? rect.minY / area.height : 0.5
+        drag = nil
     }
 
-    private var moveGesture: some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .global)
-            .onChanged { moved = $0.translation }
+    private func dragGesture(_ kind: DragKind) -> some Gesture {
+        DragGesture(minimumDistance: kind == .move ? 3 : 1, coordinateSpace: .global)
+            .onChanged { drag = (kind, $0.translation) }
             .onEnded { _ in commit() }
     }
 
-    private var resizeGesture: some Gesture {
-        DragGesture(minimumDistance: 1, coordinateSpace: .global)
-            .onChanged { grown = $0.translation }
-            .onEnded { _ in commit() }
-    }
-
-    private var resizeGrip: some View {
+    /// A corner to drag to resize: the bottom right one, or the top left one, so a panel pushed into a corner can grow out of it.
+    private func grip(_ kind: DragKind) -> some View {
         Image(systemName: "arrow.up.left.and.arrow.down.right")
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(Color.textSecondary)
             .frame(width: 34, height: 34)
             .contentShape(Rectangle())
-            .gesture(resizeGesture)
-            .accessibilityLabel(Text("Resize"))
+            .highPriorityGesture(dragGesture(kind))
+            .accessibilityLabel(Text(kind == .topLeft ? "Resize from the Top Left" : "Resize"))
             .accessibilityHint(Text("Drag to make the panel bigger or smaller."))
     }
 
@@ -122,10 +128,8 @@ struct AssistantPanel: View {
 
     private var header: some View {
         HStack(spacing: Space.x2) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.textSecondary)
-                .accessibilityHidden(true)
+            grip(.topLeft)
+                .padding(.leading, -Space.x2)
             status
             Spacer(minLength: Space.x2)
             if folded {
@@ -144,7 +148,7 @@ struct AssistantPanel: View {
         .padding(.horizontal, Space.x3)
         .frame(height: Self.headerHeight)
         .contentShape(Rectangle())
-        .gesture(moveGesture)
+        .gesture(dragGesture(.move))
         .accessibilityAction(named: Text("Move to the Top")) { top = 0 }
         .accessibilityAction(named: Text("Move to the Bottom")) { top = 1 }
     }

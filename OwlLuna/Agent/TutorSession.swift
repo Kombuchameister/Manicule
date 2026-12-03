@@ -633,6 +633,8 @@ final class TutorSession: AudioSessionUser {
             }
             append("$$\\int_0^1 x\\cos x\\,dx = \\big[x\\sin x\\big]_0^1 - \\int_0^1 \\sin x\\,dx$$\n$$= \\sin 1 + \\cos 1 - 1 \\approx 0.3818$$", by: .shown)
             append("Want it written under your line?", by: .tutor)
+            // As sent in a real session: an aligned block between single dollar signs, over several lines.
+            append(Self.delimited("$\\begin{aligned}\nx + y &= 10 \\\\\n5x - 3y &= 5 \\\\\n8x &= 35 \\\\\nx &= \\frac{35}{8} \\\\\ny &= \\frac{45}{8}\n\\end{aligned}$"), by: .shown)
         }
     }
 
@@ -664,9 +666,25 @@ final class TutorSession: AudioSessionUser {
 
     /// Maths sent as bare TeX, like `\\sin(x)`, is put between dollar signs so it is set as a formula, not shown as typed.
     static func delimited(_ text: String) -> String {
-        if text.contains("$") || text.contains("\\(") || text.contains("\\[") { return text }
+        if text.contains("$") || text.contains("\\(") || text.contains("\\[") { return tidiedTeX(text) }
+        if text.contains("\\begin{") { return "$$\(text.replacingOccurrences(of: "\n", with: " "))$$" }
         let looksLikeTeX = text.range(of: #"\\[A-Za-z]+|[_^]\{|[A-Za-z0-9)][_^][A-Za-z0-9({]"#, options: .regularExpression) != nil
         return looksLikeTeX ? "$\(text)$" : text
+    }
+
+    /// An environment such as `aligned` runs over several lines, but a formula between single dollar signs has to stay on one
+    /// line, so one sent as `$\\begin{aligned} … \\end{aligned}$` showed as typed. It is set as a displayed equation instead,
+    /// its line breaks made spaces (its rows are split by `\\\\`, not by line breaks).
+    static func tidiedTeX(_ text: String) -> String {
+        guard text.contains("\\begin{"),
+              let pattern = try? NSRegularExpression(pattern: #"(?<![\\$])\$(?!\$)(\s*\\begin\{[^}]+\}[\s\S]*?\\end\{[^}]+\}\s*)\$(?!\$)"#)
+        else { return text }
+        var result = text as NSString
+        for match in pattern.matches(in: text, range: NSRange(location: 0, length: result.length)).reversed() {
+            let body = result.substring(with: match.range(at: 1)).replacingOccurrences(of: "\n", with: " ")
+            result = result.replacingCharacters(in: match.range, with: "$$\(body)$$") as NSString
+        }
+        return result as String
     }
 
     /// TeX for a formula of its own, set as a displayed equation.
@@ -1033,7 +1051,7 @@ final class TutorSession: AudioSessionUser {
 
     Your panel: the user reads you in a panel beside the page. Put every result, formula and derivation there with show_math, in TeX \
     between dollar signs, $$…$$ for displayed equations, one step per line, the final result last. Never read a long formula aloud; \
-    say briefly what you found and show it.
+    say briefly what you found and show it. For aligned steps use $$\\begin{aligned} … \\end{aligned}$$ with double dollar signs.
 
     The page: write or draw on the page only when the user asks for it there. Your marks go on a red layer the user keeps, \
     dismisses or drags elsewhere. Use write_math for a formula (TeX without dollar signs) and write_text for words. Say where with \
