@@ -96,6 +96,9 @@ enum SettingsKey {
     static let defaultPageSize = "defaultPageSize"
     /// The user's own paper for Quick Note, by its ID; the template stands in when it is gone.
     static let defaultPaper = "defaultPaper"
+    static let defaultSpacing = "defaultSpacing"
+    /// Set once the fork's own defaults (A4 grid paper, narrow spacing) have replaced the ones an earlier build saved.
+    static let forkDefaultsApplied = "forkDefaultsApplied.v1"
     static let darkPaper = "darkPaper"
     static let librarySort = "librarySort"
     static let librarySortReversed = "librarySortReversed"
@@ -149,9 +152,28 @@ extension UserDefaults {
     var pageFlow: PageFlow { string(forKey: SettingsKey.pageFlow).flatMap(PageFlow.init(rawValue:)) ?? .continuous }
 
     /// The paper Settings chose for new notebooks.
-    var defaultTemplate: PaperTemplate { string(forKey: SettingsKey.defaultTemplate).flatMap(PaperTemplate.init(rawValue:)) ?? .narrowRuled }
+    var defaultTemplate: PaperTemplate { string(forKey: SettingsKey.defaultTemplate).flatMap(PaperTemplate.init(rawValue:)) ?? .grid }
     var defaultPaperColor: PaperColor { string(forKey: SettingsKey.defaultPaperColor).flatMap(PaperColor.init(rawValue:)) ?? .white }
-    var defaultPageSize: PageSize { string(forKey: SettingsKey.defaultPageSize).flatMap(PageSize.init(rawValue:)) ?? .letter }
+    var defaultPageSize: PageSize { string(forKey: SettingsKey.defaultPageSize).flatMap(PageSize.init(rawValue:)) ?? .a4 }
+    var defaultSpacing: PatternSpacing { string(forKey: SettingsKey.defaultSpacing).flatMap(PatternSpacing.init(rawValue:)) ?? .narrow }
+
+    /// The paper Settings chose for new notebooks, as a notebook's defaults.
+    var defaultPageDefaults: PageDefaults {
+        var paper = PageDefaults(template: defaultTemplate, paperColor: defaultPaperColor, pageSize: defaultPageSize)
+        paper.spacing = defaultSpacing
+        return paper
+    }
+
+    /// Once: A4 grid paper at narrow spacing for new notebooks, over what an earlier build saved. Later changes in
+    /// Settings stay.
+    func applyForkDefaults() {
+        guard !bool(forKey: SettingsKey.forkDefaultsApplied) else { return }
+        set(PaperTemplate.grid.rawValue, forKey: SettingsKey.defaultTemplate)
+        set(PageSize.a4.rawValue, forKey: SettingsKey.defaultPageSize)
+        set(PatternSpacing.narrow.rawValue, forKey: SettingsKey.defaultSpacing)
+        removeObject(forKey: SettingsKey.defaultPaper)
+        set(true, forKey: SettingsKey.forkDefaultsApplied)
+    }
 }
 
 extension Notification.Name {

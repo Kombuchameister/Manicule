@@ -153,11 +153,17 @@ enum PencilGestures {
 /// What a double-tap or a squeeze of the Pencil, or a tap of fingers on the pages, does.
 enum GestureAction: String, CaseIterable, Identifiable {
     case system, off, eraser, undo, redo, selectInk, toggleTools, palette, zoomWindow
+    /// Squeeze only: the eraser while the squeeze is held, back to the tool before on release; a quick squeeze undoes.
+    case holdToErase
     var id: String { rawValue }
 
     /// The Pencil can follow the system's own setting; fingers have none to follow, and can be turned off instead.
-    static let pencilChoices = allCases.filter { $0 != .off }
-    static let fingerChoices = allCases.filter { $0 != .system }
+    /// Holding to erase needs a squeeze's start and end, which a double-tap and a finger tap don't have.
+    static let pencilChoices = allCases.filter { $0 != .off && $0 != .holdToErase }
+    static let squeezeChoices = [GestureAction.holdToErase] + pencilChoices
+    static let fingerChoices = allCases.filter { $0 != .system && $0 != .holdToErase }
+    /// What a squeeze does until Settings says otherwise.
+    static let squeezeDefault = GestureAction.holdToErase
 
     var displayName: String {
         switch self {
@@ -170,6 +176,7 @@ enum GestureAction: String, CaseIterable, Identifiable {
         case .toggleTools: String(localized: "Show or Hide Tools")
         case .palette: String(localized: "Tool Palette at the Pencil")
         case .zoomWindow: String(localized: "Zoom Window")
+        case .holdToErase: String(localized: "Hold to Erase, Quick Squeeze to Undo")
         }
     }
 

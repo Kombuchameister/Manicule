@@ -29,6 +29,7 @@ struct PaperDrawer: View {
     @State private var color: PaperColor
     @PaperNight private var night
     @State private var pageSize: PageSize?
+    @State private var spacing: PatternSpacing
     private let newPageSize: CGSize
 
     init(session: EditorSession, mode: Mode) {
@@ -43,6 +44,7 @@ struct PaperDrawer: View {
         _paperID = State(initialValue: page.paperID)
         _color = State(initialValue: page.paperColor)
         _pageSize = State(initialValue: PageSize.allCases.first { $0.points == page.size })
+        _spacing = State(initialValue: page.spacing)
     }
 
     private var document: NotebookDocument { session.document }
@@ -61,6 +63,9 @@ struct PaperDrawer: View {
     /// A page on the user's own paper has no colour to change.
     private var keepsOwnColours: Bool { changing?.paperID != nil }
     private var selectedColor: PaperColor { changing?.paperColor ?? color }
+    private var selectedSpacing: PatternSpacing { changing?.spacing ?? spacing }
+    /// Spacing is offered for templates with even lines, squares or dots, not for the user's own paper.
+    private var offersSpacing: Bool { selectedPaper == nil && selectedTemplate.hasSpacing }
     private var previewSize: CGSize { changing?.shownSize ?? pageSize?.points ?? newPageSize }
     private var isBoard: Bool { changing?.isBoard ?? false }
 
@@ -128,6 +133,19 @@ struct PaperDrawer: View {
                     .foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if offersSpacing {
+                VStack(alignment: .leading, spacing: Space.x2) {
+                    Picker("Spacing", selection: Binding(get: { selectedSpacing }, set: pickSpacing)) {
+                        ForEach(PatternSpacing.allCases) { Text($0.displayName).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("paper.spacing")
+                    Text("Spacing: grid squares of \(selectedSpacing.squareOnA4) on an A4 page.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if mode.isAdding {
                 LabeledContent {
                     OwlLunaMenu(Text("Page Size")) {
@@ -159,7 +177,7 @@ struct PaperDrawer: View {
         paperID = nil
         switch mode {
         case .add(let index):
-            session.addPage(after: index, template: option, color: color, size: pageSize)
+            session.addPage(after: index, template: option, color: color, size: pageSize, spacing: spacing)
             dismiss()
         case .change(let pageID):
             document.setPaper(template: option, color: selectedColor, forPage: pageID)
@@ -176,6 +194,11 @@ struct PaperDrawer: View {
         }
     }
 
+    private func pickSpacing(_ option: PatternSpacing) {
+        spacing = option
+        if case .change(let pageID) = mode { document.setSpacing(option, forPage: pageID) }
+    }
+
     private func pickColor(_ option: PaperColor) {
         color = option
         paperID = nil
@@ -185,10 +208,11 @@ struct PaperDrawer: View {
 
 extension EditorSession {
     /// Inserts a page with this paper after `index` and makes it current.
-    func addPage(after index: Int, template: PaperTemplate, color: PaperColor, size: PageSize?) {
+    func addPage(after index: Int, template: PaperTemplate, color: PaperColor, size: PageSize?, spacing: PatternSpacing? = nil) {
         guard !document.isReadOnly else { return }
         var page = document.newPage(after: index, template: template)
         page.paperColor = color
+        if let spacing { page.spacing = spacing }
         if let size { page.size = size.points }
         insert([page], at: index + 1)
     }

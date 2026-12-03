@@ -6,6 +6,7 @@ import CoreSpotlight
 final class OwlLunaAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         LaunchOptions.forgetSavedSettings()
+        UserDefaults.standard.applyForkDefaults()
         AppearanceKeeper.shared.start()
         return true
     }

@@ -233,7 +233,11 @@ struct NewNotebookView: View {
         defer { creating = false }
         do {
             let created = try await store.createNotebook(id: id, title: displayTitle, cover: spec,
-                                                         defaults: PageDefaults(template: template, paperColor: paperColor, pageSize: pageSize),
+                                                         defaults: {
+                                                             var paper = PageDefaults(template: template, paperColor: paperColor, pageSize: pageSize)
+                                                             paper.spacing = UserDefaults.standard.defaultSpacing
+                                                             return paper
+                                                         }(),
                                                          folder: folder, startsWithBoard: paper == nil && starter?.startsWithBoard(template: template) == true,
                                                          paper: paper)
             if useForQuickNote {

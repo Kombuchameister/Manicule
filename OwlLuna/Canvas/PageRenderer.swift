@@ -76,9 +76,9 @@ enum PageRenderer {
         switch page.background {
         case .template where page.isBoard:
             drawBoardPaper(page.template ?? .blank, color: page.paperColor, origin: page.cut ?? .zero, scale: size.width / max(page.size.width, 1), in: ctx,
-                           night: night)
+                           night: night, spacing: page.spacingFactor)
         case .template:
-            drawTemplate(page.template ?? .blank, color: page.paperColor, in: ctx, size: size, night: night)
+            drawTemplate(page.template ?? .blank, color: page.paperColor, in: ctx, size: size, night: night, spacing: page.spacingFactor)
             if let day = page.day {
                 PageMasthead.draw(day: day, template: page.template ?? .blank, paper: page.paperColor, in: ctx, size: size, night: night)
             }

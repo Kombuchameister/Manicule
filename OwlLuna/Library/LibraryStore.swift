@@ -130,13 +130,10 @@ final class LibraryStore {
 
     /// A notebook with the default paper from Settings, dated rather than named, created without the sheet.
     func createQuickNote(folder: FolderRecord?) async throws -> UUID {
-        let template = defaults.defaultTemplate
-        let color = defaults.defaultPaperColor
-        let size = defaults.defaultPageSize
         let paper = defaults.string(forKey: SettingsKey.defaultPaper).flatMap { PaperShelf.paper($0, in: root) }
         let id = UUID()
         return try await createNotebook(id: id, title: String(localized: "Note \(Date.now.formatted(date: .abbreviated, time: .shortened))"),
-                                        cover: .defaultCloth(for: id), defaults: PageDefaults(template: template, paperColor: color, pageSize: size),
+                                        cover: .defaultCloth(for: id), defaults: defaults.defaultPageDefaults,
                                         folder: folder, paper: paper)
     }
 

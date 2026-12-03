@@ -1392,6 +1392,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// Writing anywhere puts a selected picture down.
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+        // Erasing during a squeeze makes it a hold, never a quick squeeze that undoes.
+        squeezeHold?.touched = true
         let canvas = (canvasView as? PageCanvasView)?.owner
         for canvas in canvas?.both ?? [] { canvas.tileChecks = 0 }
         if session.selection != nil { select(nil) }
@@ -4176,8 +4178,48 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        let action = GestureAction.setting(SettingsKey.pencilSqueeze, default: GestureAction.squeezeDefault)
+        if action == .holdToErase || squeezeHold != nil { return holdSqueeze(squeeze.phase) }
         guard squeeze.phase == .ended else { return }
-        perform(.setting(SettingsKey.pencilSqueeze), preferred: UIPencilInteraction.preferredSqueezeAction, at: squeeze.hoverPose?.location)
+        perform(action, preferred: UIPencilInteraction.preferredSqueezeAction, at: squeeze.hoverPose?.location)
+    }
+
+    /// A squeeze held for the eraser: the tool to go back to, when it started, and whether the Pencil touched the page.
+    private struct SqueezeHold {
+        var started: CFTimeInterval
+        var restore: ToolChoice?
+        var touched = false
+    }
+
+    /// Shorter than this, a squeeze is a quick squeeze, which undoes; longer, it was held to erase.
+    static let quickSqueeze: CFTimeInterval = 0.35
+    private var squeezeHold: SqueezeHold?
+
+    /// Hold to erase, as Notability does: the eraser while the squeeze lasts, then the tool before it again. A quick
+    /// squeeze that touched nothing is Undo, as the bar's button is.
+    private func holdSqueeze(_ phase: UIPencilInteraction.Phase) {
+        switch phase {
+        case .began:
+            guard canTakeSqueeze else { return }
+            let toolbox = Toolbox.shared
+            squeezeHold = SqueezeHold(started: CACurrentMediaTime(), restore: toolbox.choice == .eraser ? nil : toolbox.choice)
+            if toolbox.choice != .eraser { toolbox.take(.eraser) }
+        case .ended, .cancelled:
+            guard let hold = squeezeHold else { return }
+            squeezeHold = nil
+            if let restore = hold.restore, Toolbox.shared.choice == .eraser { Toolbox.shared.take(restore) }
+            if phase == .ended, !hold.touched, CACurrentMediaTime() - hold.started < Self.quickSqueeze, canTakeSqueeze {
+                undoProxy.undo()
+            }
+        default:
+            break
+        }
+    }
+
+    /// Where a squeeze may change the tool or undo: the pages in hand for writing, with nothing over them.
+    private var canTakeSqueeze: Bool {
+        guard view.window != nil, session.isActivePane(), !isModalShowing, textView == nil, !document.isReadOnly else { return false }
+        return session.mode == .writing || session.mode == .focus
     }
 
     @objc private func scriptedSqueeze(_ gesture: UITapGestureRecognizer) {
@@ -4216,7 +4258,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             case .showColorPalette, .showInkAttributes, .showContextualPalette: toggleDish(at: point)
             default: break
             }
-        case .eraser:
+        case .eraser, .holdToErase:
             if writing { toolbox.switchEraser() }
         case .undo:
             if writing || mode == .selecting { undoProxy.undo() }

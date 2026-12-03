@@ -113,3 +113,42 @@ enum PageSize: String, Codable, CaseIterable, Identifiable {
         }
     }
 }
+
+/// How far apart a template's lines, squares or dots are. Standard is the template's own spacing; the others scale it,
+/// named for the squares they give Grid paper on an A4 page.
+enum PatternSpacing: String, Codable, CaseIterable, Identifiable {
+    case extraNarrow, narrow, standard, wide
+
+    var id: String { rawValue }
+
+    /// A Grid square at Standard on an A4 page, in millimetres: 26 of the renderer's 800 units across 210 mm.
+    static let standardMillimetres: CGFloat = 26 * 210 / 800
+
+    /// What the template's own gap is multiplied by.
+    var factor: CGFloat {
+        switch self {
+        case .extraNarrow: 4 / Self.standardMillimetres
+        case .narrow: 5 / Self.standardMillimetres
+        case .standard: 1
+        case .wide: 9 / Self.standardMillimetres
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .extraNarrow: String(localized: "Extra Narrow")
+        case .narrow: String(localized: "Narrow")
+        case .standard: String(localized: "Standard")
+        case .wide: String(localized: "Wide")
+        }
+    }
+
+    /// The size of a Grid square on A4, for a picker's caption.
+    var squareOnA4: String { "\(Int((factor * Self.standardMillimetres).rounded())) mm" }
+}
+
+extension PaperTemplate {
+    /// Templates whose spacing can be changed: the even rulings, squares and dots. The others have boxes and margins
+    /// laid out around their own gaps.
+    var hasSpacing: Bool { [.grid, .dotted, .narrowRuled, .wideRuled, .engineering, .isometric].contains(self) }
+}

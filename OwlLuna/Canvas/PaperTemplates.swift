@@ -65,8 +65,9 @@ extension PageRenderer {
     /// A whiteboard's rules have no margins and never end: the same gaps as a Letter page, drawn only inside the clip.
     /// `origin` is where the piece being drawn sits on its board, so the rules stay under the ink they were under.
     /// Zoomed far out, every second or fourth rule is left out rather than run together.
-    static func drawBoardPaper(_ template: PaperTemplate, color: PaperColor, origin: CGPoint, scale: CGFloat, in ctx: CGContext, night: Bool = false) {
-        let gap = template.boardGap
+    static func drawBoardPaper(_ template: PaperTemplate, color: PaperColor, origin: CGPoint, scale: CGFloat, in ctx: CGContext, night: Bool = false,
+                               spacing: CGFloat = 1) {
+        let gap = template.boardGap * spacing
         let unit = Whiteboard.unit * scale, clip = ctx.boundingBoxOfClipPath
         guard gap > 0, unit > 0, !clip.isNull, !clip.isInfinite else { return }
         let pixels = abs(ctx.ctm.a) + abs(ctx.ctm.b)
@@ -105,8 +106,11 @@ extension PageRenderer {
     }
 
     /// Rules scale with the page width (v1's 800-unit grid); only rules inside the clip are drawn.
-    static func drawTemplate(_ template: PaperTemplate, color: PaperColor, in ctx: CGContext, size: CGSize, night: Bool = false) {
+    /// `spacing` scales the gaps of the templates that have one (`PaperTemplate.hasSpacing`).
+    static func drawTemplate(_ template: PaperTemplate, color: PaperColor, in ctx: CGContext, size: CGSize, night: Bool = false,
+                             spacing: CGFloat = 1) {
         let unit = size.width / 800
+        let spacing = template.hasSpacing ? spacing : 1
         let ink = TemplateInk.for(color, night: night)
         let rules = TemplateRules(ctx: ctx, size: size)
         let width = size.width, height = size.height
@@ -117,20 +121,20 @@ extension PageRenderer {
         case .blank:
             break
         case .narrowRuled, .wideRuled:
-            rules.hLines(rules.steps(from: 120 * unit, by: template.lineGap * unit) { $0 < height - 20 * unit }, from: 0, to: width)
+            rules.hLines(rules.steps(from: 120 * unit, by: template.lineGap * unit * spacing) { $0 < height - 20 * unit }, from: 0, to: width)
             rules.stroke(ink.line)
             rules.vLines([104 * unit], from: 0, to: height)
             rules.stroke(ink.accent)
         case .grid:
-            let spacing = 26 * unit
-            rules.vLines(rules.steps(from: spacing, by: spacing) { $0 < width }, from: 0, to: height)
-            rules.hLines(rules.steps(from: spacing, by: spacing) { $0 < height }, from: 0, to: width)
+            let gap = 26 * unit * spacing
+            rules.vLines(rules.steps(from: gap, by: gap) { $0 < width }, from: 0, to: height)
+            rules.hLines(rules.steps(from: gap, by: gap) { $0 < height }, from: 0, to: width)
             rules.stroke(ink.line.withAlphaComponent(ink.grid))
         case .dotted:
-            let spacing = 26 * unit
+            let gap = 26 * unit * spacing
             ctx.setFillColor(ink.line.withAlphaComponent(ink.dots).cgColor)
-            rules.dotGrid(xs: rules.steps(from: spacing, by: spacing) { $0 < width },
-                          ys: rules.steps(from: spacing, by: spacing) { $0 < height }, radius: max(0.8, 1.6 * unit))
+            rules.dotGrid(xs: rules.steps(from: gap, by: gap) { $0 < width },
+                          ys: rules.steps(from: gap, by: gap) { $0 < height }, radius: max(0.8, 1.6 * unit))
         case .cornell:
             let summaryTop = height * 0.8
             let cueRight = 240 * unit
@@ -148,12 +152,12 @@ extension PageRenderer {
             rules.hLines(tops.flatMap { top in (0..<5).map { top + CGFloat($0) * staffGap } }, from: 60 * unit, to: width - 60 * unit)
             rules.stroke(ink.strong)
         case .engineering:
-            drawEngineering(rules, ink: ink, unit: unit)
+            drawEngineering(rules, ink: ink, unit: unit, spacing: spacing)
         case .isometric:
-            let spacing = 24.25 * unit
-            rules.vLines(rules.multiples(of: spacing, below: width), from: 0, to: height)
-            rules.diagonalFamily(angle: .pi / 6, spacing: spacing)
-            rules.diagonalFamily(angle: -.pi / 6, spacing: spacing)
+            let gap = 24.25 * unit * spacing
+            rules.vLines(rules.multiples(of: gap, below: width), from: 0, to: height)
+            rules.diagonalFamily(angle: .pi / 6, spacing: gap)
+            rules.diagonalFamily(angle: -.pi / 6, spacing: gap)
             rules.stroke(ink.line.withAlphaComponent(ink.grid))
         case .checklist:
             let ys = rules.steps(from: 120 * unit, by: template.lineGap * unit) { $0 < height - 20 * unit }
@@ -177,10 +181,12 @@ extension PageRenderer {
         ctx.restoreGState()
     }
 
-    private static func drawEngineering(_ rules: TemplateRules, ink: TemplateInk, unit: CGFloat) {
-        let step = 18 * unit, left = 40 * unit, top = 80 * unit
+    private static func drawEngineering(_ rules: TemplateRules, ink: TemplateInk, unit: CGFloat, spacing: CGFloat) {
+        let step = 18 * unit * spacing, left = 40 * unit, top = 80 * unit
         let rows = max(1, Int((rules.size.height - 40 * unit - top) / step))
-        let xs = (0...40).map { left + CGFloat($0) * step }, ys = (0...rows).map { top + CGFloat($0) * step }
+        // 40 columns at Standard, as many as fit between the same margins at other spacings.
+        let columns = max(1, Int(((rules.size.width - 2 * left) / step + 0.001).rounded(.down)))
+        let xs = (0...columns).map { left + CGFloat($0) * step }, ys = (0...rows).map { top + CGFloat($0) * step }
         let right = xs[xs.count - 1], bottom = ys[ys.count - 1]
         func isMajor(_ index: Int, of count: Int) -> Bool { index % 5 == 0 || index == count - 1 }
         rules.vLines(xs.indices.filter { !isMajor($0, of: xs.count) }.map { xs[$0] }, from: top, to: bottom)

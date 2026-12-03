@@ -484,6 +484,7 @@ final class NotebookDocument {
             page.paperColor = anchor.paperColor
             page.background = anchor.background
             page.paperID = anchor.paperID
+            page.spacing = anchor.spacing
         }
         if let template {
             page.background = .template(template)
@@ -510,6 +511,13 @@ final class NotebookDocument {
             $0.paperColor = color
             $0.paperID = nil
         }
+    }
+
+    /// How far apart a page's lines, squares or dots are, as one undo step. New pages after it follow it, and so do
+    /// new notebooks' first pages through the notebook's defaults.
+    func setSpacing(_ spacing: PatternSpacing, forPage pageID: UUID) {
+        guard let index = index(of: pageID), manifest.pages[index].spacing != spacing else { return }
+        updatePage(pageID, actionName: String(localized: "Change Spacing")) { $0.spacing = spacing }
     }
 
     /// The user's own paper on a page, which keeps its width, as one undo step.

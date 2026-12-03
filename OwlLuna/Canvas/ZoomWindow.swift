@@ -33,7 +33,7 @@ struct ZoomWindow: Equatable {
     /// The gap between the lines of ruled, squared and dotted paper; half the window's height on anything else.
     static func lineHeight(for page: NotebookPage, windowHeight: CGFloat) -> CGFloat {
         let gap = page.template?.lineGap ?? 0
-        return gap > 0 ? gap * page.sheetSize.width / 800 : windowHeight * 0.5
+        return gap > 0 ? gap * page.spacingFactor * page.sheetSize.width / 800 : windowHeight * 0.5
     }
 
     private func clamped(_ origin: CGPoint) -> CGPoint {

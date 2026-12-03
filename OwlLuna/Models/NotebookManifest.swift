@@ -113,6 +113,15 @@ extension NotebookPage {
         guard let paperID, background.assetFile != nil else { return nil }
         return NotebookPaper(id: paperID, background: background, size: size)
     }
+
+    /// How far apart the template's lines are. Standard isn't written, so older pages and older builds read the same.
+    var spacing: PatternSpacing {
+        get { extra["spacing"]?.stringValue.flatMap(PatternSpacing.init(rawValue:)) ?? .standard }
+        set { extra["spacing"] = newValue == .standard ? nil : .string(newValue.rawValue) }
+    }
+
+    /// The factor the renderer scales the template's gaps by: 1 for templates without an even spacing.
+    var spacingFactor: CGFloat { template?.hasSpacing == true ? spacing.factor : 1 }
 }
 
 struct PageDefaults: Sendable, Hashable {
@@ -141,7 +150,18 @@ struct PageDefaults: Sendable, Hashable {
     var paperColor: PaperColor { PaperColor(rawValue: paperColorRaw) ?? .white }
     var pageSize: PageSize { PageSize(rawValue: pageSizeRaw) ?? .letter }
 
-    func newPage() -> NotebookPage { paper?.page() ?? .template(template, color: paperColor, size: pageSize) }
+    func newPage() -> NotebookPage {
+        if let page = paper?.page() { return page }
+        var page = NotebookPage.template(template, color: paperColor, size: pageSize)
+        page.spacing = spacing
+        return page
+    }
+
+    /// The spacing new pages' templates are ruled at.
+    var spacing: PatternSpacing {
+        get { extra["spacing"]?.stringValue.flatMap(PatternSpacing.init(rawValue:)) ?? .standard }
+        set { extra["spacing"] = newValue == .standard ? nil : .string(newValue.rawValue) }
+    }
 }
 
 extension PageDefaults {

@@ -6,9 +6,10 @@ struct OwlLunaSettingsView: View {
     @Environment(WritingActivity.self) private var activity
     @Environment(AppModel.self) private var app: AppModel?
     @AppStorage(SettingsKey.drawingInput) private var drawingInput: DrawingInput = .initial
-    @AppStorage(SettingsKey.defaultTemplate) private var template: PaperTemplate = .narrowRuled
+    @AppStorage(SettingsKey.defaultTemplate) private var template: PaperTemplate = .grid
     @AppStorage(SettingsKey.defaultPaperColor) private var color: PaperColor = .white
-    @AppStorage(SettingsKey.defaultPageSize) private var size: PageSize = .letter
+    @AppStorage(SettingsKey.defaultPageSize) private var size: PageSize = .a4
+    @AppStorage(SettingsKey.defaultSpacing) private var spacing: PatternSpacing = .narrow
     @AppStorage(SettingsKey.defaultPaper) private var ownPaper = ""
     @State private var ownPaperName: String?
     @AppStorage(SettingsKey.darkPaper) private var darkPaper = true
@@ -20,7 +21,7 @@ struct OwlLunaSettingsView: View {
     @AppStorage(SettingsKey.scribbleErases) private var scribbleErases = false
     @AppStorage(SettingsKey.circleSelects) private var circleSelects = true
     @AppStorage(SettingsKey.pencilDoubleTap) private var pencilDoubleTap: GestureAction = .system
-    @AppStorage(SettingsKey.pencilSqueeze) private var pencilSqueeze: GestureAction = .system
+    @AppStorage(SettingsKey.pencilSqueeze) private var pencilSqueeze: GestureAction = GestureAction.squeezeDefault
     @AppStorage(SettingsKey.fingerDoubleTap) private var fingerDoubleTap = FingerTap.doubleTap.initial
     @AppStorage(SettingsKey.twoFingerTap) private var twoFingerTap = FingerTap.twoFingers.initial
     @AppStorage(SettingsKey.threeFingerTap) private var threeFingerTap = FingerTap.threeFingers.initial
@@ -206,7 +207,7 @@ struct OwlLunaSettingsView: View {
                 }
                 .accessibilityIdentifier("settings.pencil.doubleTap")
                 SettingsChoiceRow(title: "Squeeze", value: pencilSqueeze.displayName, selection: $pencilSqueeze) {
-                    ForEach(GestureAction.pencilChoices) { Text($0.displayName).tag($0) }
+                    ForEach(GestureAction.squeezeChoices) { Text($0.displayName).tag($0) }
                 }
                 .accessibilityIdentifier("settings.pencil.squeeze")
             }
@@ -258,6 +259,10 @@ struct OwlLunaSettingsView: View {
             SettingsChoiceRow(title: "Page Size", value: size.displayName, selection: $size) {
                 ForEach(PageSize.allCases) { Text($0.displayName).tag($0) }
             }
+            SettingsChoiceRow(title: "Spacing", value: "\(spacing.displayName) (\(spacing.squareOnA4))", selection: $spacing) {
+                ForEach(PatternSpacing.allCases) { Text("\($0.displayName) (\($0.squareOnA4))").tag($0) }
+            }
+            .accessibilityIdentifier("settings.paper.spacing")
         }
     }
 
