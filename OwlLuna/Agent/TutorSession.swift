@@ -27,6 +27,17 @@ final class TutorSession: AudioSessionUser {
     private struct Frame {
         let pageID: UUID
         let rect: CGRect
+        /// The share of the picture's height taken by the strip across its top that names the page. The tutor's coordinates
+        /// run over the whole picture, strip included, so they are mapped past it.
+        var strip: CGFloat = 0
+
+        func point(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: rect.minX + x / 1000 * rect.width, y: rect.minY + (y / 1000 - strip) / (1 - strip) * rect.height)
+        }
+
+        func size(_ width: Double, _ height: Double) -> CGSize {
+            CGSize(width: width / 1000 * rect.width, height: height / 1000 / (1 - strip) * rect.height)
+        }
     }
 
     private(set) var state = State.off
@@ -452,34 +463,48 @@ final class TutorSession: AudioSessionUser {
         let ink = await document.ink(page.id)
         let marks = layer.marks(on: page.id)
         let assets = document.package.assetsDirectory
-        let key = pictureKey(page: page, rect: rect, ink: ink)
-        let jpeg = await Task.detached(priority: .userInitiated) {
-            Self.render(page: page, rect: rect, ink: ink, marks: marks, assets: assets)
+        let number = (document.pages.firstIndex { $0.id == page.id } ?? 0) + 1
+        let boxed = focus?.pageID == page.id && focus?.rect == rect
+        let label = "Page \(number) of \(document.pages.count)" + (boxed ? " · boxed area" : "")
+        let key = pictureKey(page: page, rect: rect, ink: ink) + "|" + label
+        let shot = await Task.detached(priority: .userInitiated) {
+            Self.render(page: page, rect: rect, ink: ink, marks: marks, assets: assets, label: label)
         }.value
-        guard let jpeg else { return nil }
-        return (jpeg, Frame(pageID: page.id, rect: rect), key)
+        guard let shot else { return nil }
+        return (shot.jpeg, Frame(pageID: page.id, rect: rect, strip: shot.strip), key)
     }
 
     /// The part of the page looked at with the tutor's own marks on it, its long side at most 1024 pixels; a small boxed area
-    /// is enlarged up to three times so its writing stays legible.
-    nonisolated private static func render(page: NotebookPage, rect: CGRect, ink: PKDrawing, marks: [AgentMark], assets: URL) -> Data? {
+    /// is enlarged up to three times so its writing stays legible. A strip across the top names the page, like "Page 2 of 5",
+    /// so the tutor can tell the pictures of different pages apart; it comes back with the share of the height it takes.
+    nonisolated private static func render(page: NotebookPage, rect: CGRect, ink: PKDrawing, marks: [AgentMark], assets: URL,
+                                           label: String) -> (jpeg: Data, strip: CGFloat)? {
         guard rect.width > 0, rect.height > 0 else { return nil }
         let fit = min(1024 / max(rect.width, rect.height), 3)
         let whole = PageRenderer.image(of: page, ink: ink, assets: assets, width: page.size.width * fit)
-        let size = CGSize(width: (rect.width * fit).rounded(), height: (rect.height * fit).rounded())
+        let band: CGFloat = 30
+        let content = CGSize(width: (rect.width * fit).rounded(), height: (rect.height * fit).rounded())
+        let size = CGSize(width: content.width, height: content.height + band)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
             let ctx = context.cgContext
+            ctx.setFillColor(UIColor(white: 0.9, alpha: 1).cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: band))
+            (label as NSString).draw(at: CGPoint(x: 10, y: 6), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 16, weight: .semibold), .foregroundColor: UIColor.black,
+            ])
             ctx.setFillColor(UIColor.white.cgColor)
-            ctx.fill(CGRect(origin: .zero, size: size))
+            ctx.fill(CGRect(x: 0, y: band, width: size.width, height: content.height))
+            ctx.translateBy(x: 0, y: band)
             ctx.scaleBy(x: fit, y: fit)
             ctx.translateBy(x: -rect.minX, y: -rect.minY)
             whole.draw(in: CGRect(origin: .zero, size: page.size))
             for mark in marks { mark.draw(in: ctx, onDark: false) }
         }
-        return image.jpegData(compressionQuality: 0.75)
+        guard let jpeg = image.jpegData(compressionQuality: 0.75) else { return nil }
+        return (jpeg, band / size.height)
     }
 
     private func watchChanged() {
@@ -530,11 +555,11 @@ final class TutorSession: AudioSessionUser {
         let page = frame.pageID
         func point(_ x: String, _ y: String) -> CGPoint? {
             guard let px = args[x]?.doubleValue, let py = args[y]?.doubleValue else { return nil }
-            return CGPoint(x: frame.rect.minX + px / 1000 * frame.rect.width, y: frame.rect.minY + py / 1000 * frame.rect.height)
+            return frame.point(px, py)
         }
         func box() -> CGRect? {
             guard let origin = point("x", "y"), let w = args["width"]?.doubleValue, let h = args["height"]?.doubleValue else { return nil }
-            return CGRect(x: origin.x, y: origin.y, width: w / 1000 * frame.rect.width, height: h / 1000 * frame.rect.height)
+            return CGRect(origin: origin, size: frame.size(w, h))
         }
         let shape: AgentMark.Shape?
         switch tool {
@@ -564,7 +589,7 @@ final class TutorSession: AudioSessionUser {
         case .path:
             let numbers = args["points"]?.arrayValue?.compactMap(\.doubleValue) ?? []
             let points = stride(from: 0, to: numbers.count - 1, by: 2).map {
-                CGPoint(x: frame.rect.minX + numbers[$0] / 1000 * frame.rect.width, y: frame.rect.minY + numbers[$0 + 1] / 1000 * frame.rect.height)
+                frame.point(numbers[$0], numbers[$0 + 1])
             }
             guard points.count > 1 else { return Self.badArguments }
             shape = .path(points)
@@ -612,6 +637,20 @@ final class TutorSession: AudioSessionUser {
         TutorLog.write("Audio self-test: queued \(stats.buffersQueued), played \(stats.buffersPlayed), drained \(drained) time(s), mic chunks \(stats.chunksSent), seconds left \(audio.secondsLeft), rebuilds \(stats.rebuilds), input \(stats.inputFormat), echo cancellation \(stats.voiceProcessing).")
         audio.stop()
         AudioSessionOwner.shared.releaseConversation(by: self)
+    }
+
+    /// Saves the picture the tutor would get now, as TutorPicture.jpg beside the log, and checks that a point read off the
+    /// picture maps back to the same point on the page.
+    func demoPicture() async {
+        guard let shot = await picture(), let folder = TutorLog.url?.deletingLastPathComponent() else { return }
+        try? shot.jpeg.write(to: folder.appendingPathComponent("TutorPicture.jpg"))
+        let frame = shot.frame, page = CGPoint(x: frame.rect.midX, y: frame.rect.minY + frame.rect.height * 0.25)
+        let size = UIImage(data: shot.jpeg)?.size ?? .zero
+        let fit = size.width / frame.rect.width, band = frame.strip * size.height
+        let x = Double((page.x - frame.rect.minX) * fit / size.width * 1000)
+        let y = Double((band + (page.y - frame.rect.minY) * fit) / size.height * 1000)
+        let back = frame.point(x, y)
+        TutorLog.write("Picture \(Int(size.width))×\(Int(size.height)), strip \(String(format: "%.3f", frame.strip)); page point \(page) → picture (\(Int(x)), \(Int(y))) → page \(back).")
     }
 
     /// Puts one of each kind of mark on the page showing, to look at the layer without a connection.
@@ -1046,8 +1085,11 @@ final class TutorSession: AudioSessionUser {
     static let commonInstructions = """
     What you see: still pictures of the part of the page on screen, not video. You get one when the session starts, when the user \
     starts talking, sometimes while they write, and whenever you call look_at_page. Call look_at_page whenever the page may have \
-    changed since your last picture and you need it. Your own red marks appear in the pictures. When the user boxes part of the \
-    page, the pictures show only that area, enlarged, and what they ask is about it.
+    changed since your last picture and you need it. Your own red marks appear in the pictures. A grey strip across the top of \
+    each picture names its page, like "Page 2 of 5"; use it to tell pictures of different pages apart and to refer to earlier \
+    ones. You can write and draw only on the page of the latest picture. When the user boxes part of the page, new pictures \
+    show only that area, enlarged, and the strip says "boxed area"; what they ask is about it, though earlier pictures still \
+    count as context.
 
     Your panel: the user reads you in a panel beside the page. Put every result, formula and derivation there with show_math, in TeX \
     between dollar signs, $$…$$ for displayed equations, one step per line, the final result last. Never read a long formula aloud; \
@@ -1062,8 +1104,8 @@ final class TutorSession: AudioSessionUser {
     anything longer or several steps, "right" when they want it side by side. With below, right or continue you may give x and y \
     as a point on the writing you mean; without them it is about the boxed area if there is one, else the user's latest line. \
     The app finds free space there and never covers their writing; the answer tells you where it went, so say so if it differs \
-    from what they asked. Coordinates run from 0 to 1000 across the width and down the height of the latest picture, from its top \
-    left corner. Circle, highlight, point or draw arrows sparingly.
+    from what they asked. Coordinates run from 0 to 1000 across the width and down the height of the latest picture, strip \
+    included, from its top left corner. Circle, highlight, point or draw arrows sparingly.
 
     Tools: call show_math, write_math or write_text before you talk about the result, and don't repeat what you said before a \
     tool call after it.

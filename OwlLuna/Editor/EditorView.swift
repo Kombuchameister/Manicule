@@ -611,6 +611,10 @@ fileprivate struct EditorContent: View {
                 try? await Task.sleep(for: .seconds(2))
                 await session.tutor.demoPlacement()
             }
+            if LaunchOptions.arguments.contains("-tutorDemoPicture") {
+                try? await Task.sleep(for: .seconds(2))
+                await session.tutor.demoPicture()
+            }
             if LaunchOptions.arguments.contains("-tutorAudioTest") {
                 try? await Task.sleep(for: .seconds(1))
                 await session.tutor.audioSelfTest()

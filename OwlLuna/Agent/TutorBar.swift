@@ -209,7 +209,7 @@ struct AssistantPanel: View {
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.hairline))
             .accessibilityHidden(true)
-            Text("The assistant looks only at this area.")
+            Text("New pictures show only this area.")
                 .font(.footnote)
                 .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
