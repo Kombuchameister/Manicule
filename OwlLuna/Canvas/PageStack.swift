@@ -623,6 +623,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let paperColorRaw: String
         let size: CGSize
         let day: String?
+        let spacing: CGFloat
 
         init(_ page: NotebookPage) {
             id = page.id
@@ -630,6 +631,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             paperColorRaw = page.paperColorRaw
             size = page.size
             day = page.day
+            spacing = page.spacingFactor
         }
     }
 

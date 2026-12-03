@@ -17,6 +17,7 @@ struct NewNotebookView: View {
     @State private var paper: CustomPaper?
     @State private var paperColor: PaperColor
     @State private var pageSize: PageSize
+    @State private var spacing: PatternSpacing
     @State private var useForQuickNote = false
     @State private var starter: NotebookStarter?
     @State private var id = UUID()
@@ -40,6 +41,7 @@ struct NewNotebookView: View {
         _template = State(initialValue: defaults.defaultTemplate)
         _paperColor = State(initialValue: defaults.defaultPaperColor)
         _pageSize = State(initialValue: defaults.defaultPageSize)
+        _spacing = State(initialValue: defaults.defaultSpacing)
     }
 
     private static let coverWidth: CGFloat = 120
@@ -56,7 +58,7 @@ struct NewNotebookView: View {
     }
 
     private var previewPage: URL {
-        FileManager.default.temporaryDirectory.appending(path: "cover-preview-\(paper?.id ?? template.rawValue)-\(paperColor.rawValue)-\(pageSize.rawValue).png")
+        FileManager.default.temporaryDirectory.appending(path: "cover-preview-\(paper?.id ?? template.rawValue)-\(paperColor.rawValue)-\(pageSize.rawValue)-\(spacing.rawValue).png")
     }
 
     private var request: CoverRequest {
@@ -112,7 +114,11 @@ struct NewNotebookView: View {
     private var preview: some View {
         VStack(spacing: Space.x3) {
             let coverWidth = Self.coverWidth
-            let page = paper?.preview ?? NotebookPage.template(template, color: paperColor, size: pageSize)
+            let page = paper?.preview ?? {
+                var page = NotebookPage.template(template, color: paperColor, size: pageSize)
+                page.spacing = spacing
+                return page
+            }()
             let assets = paper?.url.deletingLastPathComponent() ?? FileManager.default.temporaryDirectory
             let aspect = page.size.width / max(page.size.height, 1)
             HStack(alignment: .bottom, spacing: 0) {
@@ -166,6 +172,15 @@ struct NewNotebookView: View {
             PaperColorChips(selection: $paperColor)
                 .disabled(paper != nil)
                 .opacity(paper != nil ? 0.45 : 1)
+            if paper == nil, template.hasSpacing {
+                Picker("Spacing", selection: $spacing) {
+                    ForEach(PatternSpacing.allCases) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("newNotebook.spacing")
+                Text("Grid squares of \(spacing.squareOnA4) on an A4 page.")
+                    .metaStyle(.footnote)
+            }
             if withPageOptions { pageOptions }
         }
     }
@@ -235,7 +250,7 @@ struct NewNotebookView: View {
             let created = try await store.createNotebook(id: id, title: displayTitle, cover: spec,
                                                          defaults: {
                                                              var paper = PageDefaults(template: template, paperColor: paperColor, pageSize: pageSize)
-                                                             paper.spacing = UserDefaults.standard.defaultSpacing
+                                                             paper.spacing = spacing
                                                              return paper
                                                          }(),
                                                          folder: folder, startsWithBoard: paper == nil && starter?.startsWithBoard(template: template) == true,
@@ -245,6 +260,7 @@ struct NewNotebookView: View {
                 defaults.set(template.rawValue, forKey: SettingsKey.defaultTemplate)
                 defaults.set(paperColor.rawValue, forKey: SettingsKey.defaultPaperColor)
                 defaults.set(pageSize.rawValue, forKey: SettingsKey.defaultPageSize)
+                defaults.set(spacing.rawValue, forKey: SettingsKey.defaultSpacing)
                 defaults.set(paper?.id, forKey: SettingsKey.defaultPaper)
             }
             dismiss()

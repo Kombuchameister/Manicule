@@ -104,6 +104,7 @@ final class PageEndPull: UIView {
         var night: Bool
         var rtl: Bool
         var width: CGFloat
+        var spacing: CGFloat = 1
     }
 
     private var paperKey: PaperKey?
@@ -343,7 +344,7 @@ final class PageEndPull: UIView {
         let pixelLimit: CGFloat = 6_000_000
         if width * pageHeight * density * density > pixelLimit { density = (pixelLimit / (width * pageHeight)).squareRoot() }
         let key = PaperKey(background: page.background, color: page.effectivePaperColor, size: page.size, scale: scale, density: density,
-                           night: page.turnsDark(night), rtl: isRightToLeft, width: width)
+                           night: page.turnsDark(night), rtl: isRightToLeft, width: width, spacing: page.spacingFactor)
         guard key != paperKey else { return }
         var sameSheet = key
         sameSheet.width = paperKey?.width ?? width

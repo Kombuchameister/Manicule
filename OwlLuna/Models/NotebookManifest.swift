@@ -79,12 +79,14 @@ struct NotebookPage: Sendable, Hashable, Identifiable {
         case .unknown(let raw): "u:" + ((try? raw.serialized(pretty: false)).map { String(decoding: $0, as: UTF8.self) } ?? "")
         }
         let dayKey = day.map { "|d:\($0)" } ?? ""
+        // Only a spacing other than standard joins the key, so older thumbnails keep their names.
+        let spacingKey = spacingFactor == 1 ? "" : "|s:\(spacing.rawValue)"
         let itemsKey = extra["items"].flatMap { try? $0.serialized(pretty: false) }.map { "|i:" + String(decoding: $0, as: UTF8.self) } ?? ""
         // Builds before text styles drew these boxes plainly and cached that under the same key.
         let styled = extra["items"]?.arrayValue?.contains { item in
             item["kind"]?.stringValue == "text" && ["face", "italic", "underline", "list", "highlight"].contains { item[$0] != nil }
         } == true
-        let hash = fnv1a("\(backgroundKey)|\(paperColorRaw)|\(Int(size.width))x\(Int(size.height))\(dayKey)\(itemsKey)\(styled ? "|styled" : "")")
+        let hash = fnv1a("\(backgroundKey)|\(paperColorRaw)|\(Int(size.width))x\(Int(size.height))\(dayKey)\(spacingKey)\(itemsKey)\(styled ? "|styled" : "")")
         return String(hash, radix: 16).prefix(8).description
     }
 }

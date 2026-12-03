@@ -69,6 +69,8 @@ struct PaperDrawer: View {
     private var previewSize: CGSize { changing?.shownSize ?? pageSize?.points ?? newPageSize }
     private var isBoard: Bool { changing?.isBoard ?? false }
 
+    private static let controlsID = "paper.controls"
+
     private var hint: String {
         switch mode {
         case .add(let index): String(localized: "Adds a page after page \(index + 1)")
@@ -81,7 +83,7 @@ struct PaperDrawer: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.x5) {
-                        controls
+                        controls.id(Self.controlsID)
                         Divider().overlay(Color.hairline)
                         PaperGallery(template: Binding(get: { selectedTemplate }, set: { template = $0 }), color: selectedColor,
                                      pageSize: previewSize, hint: { _ in hint }, onPick: pick, only: isBoard ? Whiteboard.templates : nil,
@@ -90,7 +92,12 @@ struct PaperDrawer: View {
                     .padding(Space.x5)
                 }
                 .accessibilityIdentifier("paper.drawer")
-                .onAppear { if let selectedPaper { proxy.scrollTo(selectedPaper) } else { proxy.scrollTo(selectedTemplate) } }
+                // Paper with a spacing opens at the top, where its spacing is chosen; other paper opens at its tile.
+                .onAppear {
+                    if let selectedPaper { proxy.scrollTo(selectedPaper) }
+                    else if offersSpacing { proxy.scrollTo(Self.controlsID, anchor: .top) }
+                    else { proxy.scrollTo(selectedTemplate) }
+                }
             }
             .background(Color.surface)
             .navigationTitle("Paper")
