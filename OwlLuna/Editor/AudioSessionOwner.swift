@@ -10,13 +10,15 @@ protocol AudioSessionUser: AnyObject {
 /// The audio session every window shares: one recording at a time, never switched away from it, let go once nothing records or plays.
 @MainActor
 final class AudioSessionOwner {
-    enum Use: Equatable, Sendable { case idle, playback, recording }
+    enum Use: Equatable, Sendable { case idle, playback, recording, conversation }
 
     static let shared = AudioSessionOwner()
 
     private struct Holder { weak var user: (any AudioSessionUser)? }
 
     private var recorder = Holder()
+    /// The tutor, talking and listening at once.
+    private var talker = Holder()
     private var players: [ObjectIdentifier: Holder] = [:]
     private var applied = Use.idle
     private var lastChange: Task<Void, Error>?
@@ -27,6 +29,7 @@ final class AudioSessionOwner {
     }
 
     var use: Use {
+        if talker.user != nil { return .conversation }
         if recorder.user != nil { return .recording }
         return players.values.contains { $0.user != nil } ? .playback : .idle
     }
@@ -37,6 +40,7 @@ final class AudioSessionOwner {
     /// False while another notebook is recording.
     func claimRecording(for user: any AudioSessionUser) async throws -> Bool {
         if let other = recorder.user, other !== user { return false }
+        if talker.user != nil { return false }
         recorder = Holder(user: user)
         let change = change(force: true)
         for other in players.values.compactMap(\.user) where other !== user { other.giveWayToRecording() }
@@ -55,9 +59,31 @@ final class AudioSessionOwner {
         change()
     }
 
+    /// False while a notebook is recording. Whatever plays stops for the conversation.
+    func claimConversation(for user: any AudioSessionUser) async throws -> Bool {
+        if recorder.user != nil { return false }
+        if let other = talker.user, other !== user { other.giveWayToRecording() }
+        talker = Holder(user: user)
+        for other in players.values.compactMap(\.user) where other !== user { other.giveWayToRecording() }
+        do {
+            try await change(force: true)?.value
+        } catch {
+            releaseConversation(by: user)
+            throw error
+        }
+        return true
+    }
+
+    func releaseConversation(by user: AnyObject) {
+        guard talker.user === user else { return }
+        talker = Holder()
+        change()
+    }
+
     /// False while another notebook is recording: the sound would go into that recording.
     func claimPlayback(for user: any AudioSessionUser) async throws -> Bool {
         if let other = recorder.user, other !== user { return false }
+        if talker.user != nil { return false }
         players[ObjectIdentifier(user)] = Holder(user: user)
         do {
             try await change(force: use == .playback)?.value
@@ -103,6 +129,9 @@ final class AudioSessionOwner {
         switch use {
         case .recording:
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setActive(true)
+        case .conversation:
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try session.setActive(true)
         case .playback:
             try session.setCategory(.playback)

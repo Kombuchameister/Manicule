@@ -759,6 +759,7 @@ final class PageSlotView: UIView {
     var card: BoardCardView?
     weak var canvas: PageCanvasView?
     var findView: FindHighlightView?
+    var agentView: AgentMarksView?
     private(set) var itemViews: [UUID: PageItemView] = [:]
 
     /// Pictures, stickers, text and links sit above the paper and below the canvas, back to front. Study tape sits

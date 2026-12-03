@@ -310,6 +310,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         shapePan.maximumNumberOfTouches = 1
         shapePan.delegate = self
         NotificationCenter.default.addObserver(self, selector: #selector(toolChanged), name: Toolbox.didChange, object: toolbox)
+        NotificationCenter.default.addObserver(self, selector: #selector(agentMarksDidChange), name: AgentLayer.didChange, object: session.agentLayer)
         setDrawingPolicy(session.drawingInput.policy)
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (self: Self, _) in
             self.updatePageEdges()
@@ -658,6 +659,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             if let canvas = slot.canvas { place(canvas, in: slot) }
             slot.layoutItems(scale: bakedScale)
             showFind(in: slot)
+            showAgentMarks(in: slot)
         }
         showSelection()
         inkLasso?.scale = bakedScale
@@ -985,6 +987,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             syncItems(in: slot)
         }
         showFind(in: slot)
+        showAgentMarks(in: slot)
         return slot
     }
 
@@ -3455,6 +3458,30 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             for slot in slots.values { showFind(in: slot) }
         }
         lockDidChange()
+    }
+
+    // MARK: Tutor's marks
+
+    @objc private func agentMarksDidChange() {
+        for slot in slots.values { showAgentMarks(in: slot) }
+    }
+
+    /// The tutor's red-pen layer, above the ink and the find marks.
+    private func showAgentMarks(in slot: PageSlotView) {
+        let layer = session.agentLayer
+        let marks = slot.card == nil ? layer.marks(on: slot.page.id) : []
+        let pointer = layer.pointer?.pageID == slot.page.id && slot.card == nil ? layer.pointer?.point : nil
+        guard !marks.isEmpty || pointer != nil else {
+            slot.agentView?.removeFromSuperview()
+            slot.agentView = nil
+            return
+        }
+        let view = slot.agentView ?? AgentMarksView()
+        if view.superview !== slot { slot.addSubview(view) }
+        slot.bringSubviewToFront(view)
+        view.frame = slot.bounds
+        view.show(marks, pointer: pointer, scale: bakedScale, onDark: slot.page.isDark(night: night))
+        slot.agentView = view
     }
 
     /// Marks every match on the pages that are showing, and brings the one being shown into view when it changes.

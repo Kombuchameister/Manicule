@@ -260,6 +260,13 @@ fileprivate struct EditorContent: View {
     }
 
     /// The tray floats over the pages along the edge chosen for it, unless the system's own bar holds the tools.
+    /// While a session is on, it failed, or the tutor's marks wait to be kept or dismissed.
+    private var showsTutorBar: Bool {
+        guard !isCovered, session.mode != .presenting else { return false }
+        if case .failed = session.tutor.state { return true }
+        return session.tutor.isActive || !session.agentLayer.isEmpty
+    }
+
     private var showsTray: Bool { session.showsToolTray && !isCovered && !inStrip && session.mode != .presenting && session.mode != .replaying }
 
     /// Room the bars and banners across the top leave for a tray along the top.
@@ -368,6 +375,15 @@ fileprivate struct EditorContent: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .bottom) {
+                if showsTutorBar {
+                    TutorBar(tutor: session.tutor, layer: session.agentLayer)
+                        .padding(.horizontal, Space.x5)
+                        .padding(.bottom, showsTray && trayEdge == .bottom ? ToolTray.height + ToolTray.gap * 2 : Space.x5)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: showsTutorBar)
             .overlay(alignment: trayEdge.alignment) {
                 // The tray keeps its place when a keyboard comes up; it is put away while a text box is typed in.
                 if showsTray {
@@ -567,7 +583,18 @@ fileprivate struct EditorContent: View {
         .onReceive(Publishers.Merge3(NotificationCenter.default.publisher(for: .NSUndoManagerDidCloseUndoGroup),
                                      NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange),
                                      NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange))) { _ in session.refreshUndoState() }
+        // A session can't go on in the background: iOS takes the microphone away.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in session.tutor.stop() }
+        .task {
+            #if DEBUG
+            if LaunchOptions.arguments.contains("-tutorDemo") {
+                try? await Task.sleep(for: .seconds(2))
+                session.tutor.showDemoMarks()
+            }
+            #endif
+        }
         .onDisappear {
+            session.tutor.stop()
             session.recorder.shutdown()
             disconnectSession()
         }
@@ -716,6 +743,7 @@ fileprivate struct EditorContent: View {
                     if PhotoCamera.isAvailable { cameraButton }
                     recordButton
                     recordingsButton
+                    if !Device.isMac { TutorButton(tutor: session.tutor) }
                     toolsButton
                     AnyView(exportMenu)
                     AnyView(moreMenu)

@@ -94,6 +94,9 @@ final class EditorSession {
     let document: NotebookDocument
     let recorder: NotebookRecorder
     let finder: NotebookFinder
+    /// What the tutor has drawn, over the pages, until it is kept or dismissed.
+    let agentLayer = AgentLayer()
+    @ObservationIgnored private(set) lazy var tutor = TutorSession(editor: self)
     var currentPage: Int
     /// Whether the tools are out. The tray itself also waits on the mode, see `showsToolTray`.
     var showsTools = true
