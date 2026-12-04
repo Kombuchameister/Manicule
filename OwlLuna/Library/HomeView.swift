@@ -17,7 +17,6 @@ struct HomeView: View {
     let onImportPDF: () -> Void
     let onScan: () -> Void
 
-    @Environment(LibraryStore.self) private var store
     @Environment(AppModel.self) private var app: AppModel?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -78,8 +77,8 @@ struct HomeView: View {
             }
         }
         .overlay(alignment: .top) { if let sync = app?.sync, sync.isEnabled { SyncThread(sync: sync) } }
-        .onChange(of: notebooks.map(\.id), initial: true) { chat.update(notebooks: notebooks) }
-        .task(id: store.searchVersion) {
+        // The library comes in after Home is first drawn, and its notes are read again as notebooks change.
+        .task(id: notebooks.map { "\($0.id)\($0.edited?.timeIntervalSinceReferenceDate ?? 0)" }.joined()) {
             guard AIFeatures.areAvailable else { return }
             chat.update(notebooks: notebooks)
             await chat.load()
@@ -198,14 +197,26 @@ struct HomeAction: Identifiable {
     let run: () -> Void
 }
 
-/// The cards along the top of Home, as many to a row as fit, the first in the cobalt cloth of a primary button.
-private struct HomeActions: View {
+/// The cards along the top of Home, the first in the cobalt cloth of a primary button: one row where they fit, else rows
+/// as even as can be, so no card is left on its own.
+struct HomeActions: View {
     let actions: [HomeAction]
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var width: CGFloat = 0
+
+    /// How many cards to a row in `width`, each at least `minimum` wide.
+    static func columns(for count: Int, width: CGFloat, minimum: CGFloat) -> Int {
+        guard count > 0 else { return 1 }
+        let fit = max(1, min(count, Int((width + Space.x3) / (minimum + Space.x3))))
+        let rows = (count + fit - 1) / fit
+        return (count + rows - 1) / rows
+    }
 
     var body: some View {
         let minimum: CGFloat = dynamicTypeSize.isAccessibilitySize ? 220 : 128
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: Space.x3)], alignment: .leading, spacing: Space.x3) {
+        let columns = Self.columns(for: actions.count, width: width, minimum: minimum)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.x3, alignment: .top), count: columns),
+                  alignment: .leading, spacing: Space.x3) {
             ForEach(actions) { action in
                 Button(action: action.run) {
                     VStack(alignment: .leading, spacing: Space.x3) {
@@ -227,6 +238,7 @@ private struct HomeActions: View {
                 .accessibilityIdentifier("home.action.\(action.id)")
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 

@@ -42,6 +42,22 @@ struct NotePassage: Sendable, Hashable, Identifiable {
     }
 }
 
+/// Resumes a continuation the first time it is asked to, of however many.
+private final class ResumeOnce: @unchecked Sendable {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private let lock = NSLock()
+
+    init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+
+    func resume() {
+        lock.lock()
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume()
+    }
+}
+
 /// Finds the passages that bear on a question: each word of the question is weighed by how rare it is across the notes
 /// (BM25), with plural and -ing endings taken off, so the pages that use the question's own words come first.
 enum NotesRetrieval {
@@ -57,8 +73,10 @@ enum NotesRetrieval {
     /// read, or has changed since, is read here first: handwriting, typed text and pictures, a PDF page's own text, and
     /// what Vision reads off a scanned PDF page or a photo. With `readsUnread` off, or where recognition fails, a page
     /// still gives its typed text and its PDF text.
-    static func passages(in notebooks: [Notebook], root: StorageRoot, readsUnread: Bool = true,
-                         reading: @escaping Reading = { _, _ in }, indexed: Indexed = { _, _ in }) async -> [NotePassage] {
+    /// Reading waits at most `readingLimit` before the passages are given; what isn't read by then goes on being read
+    /// in the background, for the next question, and gives its PDF and typed text meanwhile.
+    static func passages(in notebooks: [Notebook], root: StorageRoot, readsUnread: Bool = true, readingLimit: Duration = .seconds(15),
+                         reading: @escaping Reading = { _, _ in }, indexed: @escaping Indexed = { _, _ in }) async -> [NotePassage] {
         struct Found { let notebook: Notebook; let package: NotebookPackage; let manifest: NotebookManifest; var texts: [UUID: String]; var unread: [NotebookPage] }
         var found: [Found] = []
         for notebook in notebooks {
@@ -73,20 +91,33 @@ enum NotesRetrieval {
             }
             found.append(Found(notebook: notebook, package: package, manifest: manifest, texts: texts, unread: unread))
         }
-        if readsUnread {
-            let total = found.reduce(0) { $0 + $1.unread.count }
-            var done = 0
-            if total > 0 { await reading(0, total) }
-            for index in found.indices where !found[index].unread.isEmpty {
-                if Task.isCancelled { return [] }
-                let item = found[index], before = done, count = item.unread.count
-                let text = await recognise(HandwritingIndexer.Job(package: item.package, pages: item.unread)) { fraction in
-                    await reading(before + Int((fraction * Double(count)).rounded(.down)), total)
+        let total = found.reduce(0) { $0 + $1.unread.count }
+        if readsUnread, total > 0 {
+            let jobs = found.filter { !$0.unread.isEmpty }
+                .map { (notebook: $0.notebook.id, job: HandwritingIndexer.Job(package: $0.package, pages: $0.unread)) }
+            await reading(0, total)
+            // Recognition runs at utility priority, apart from this task: awaited from a higher priority it would be a
+            // priority inversion, and it goes on past the limit.
+            let work = Task.detached(priority: .utility) {
+                var done = 0
+                for item in jobs {
+                    if Task.isCancelled { break }
+                    let before = done, count = item.job.pages.count
+                    let text = await HandwritingIndexer.shared.index(item.job) { fraction in
+                        await reading(before + Int((fraction * Double(count)).rounded(.down)), total)
+                    }
+                    done += count
+                    await reading(done, total)
+                    await indexed(item.notebook, text)
                 }
-                done += item.unread.count
-                await reading(done, total)
-                await indexed(item.notebook.id, text)
-                for page in item.unread { found[index].texts[page.id] = await item.package.readText(page.id) }
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let once = ResumeOnce(continuation)
+                Task.detached(priority: .utility) { await work.value; once.resume() }
+                Task.detached { try? await Task.sleep(for: readingLimit); once.resume() }
+            }
+            for index in found.indices {
+                for page in found[index].unread { found[index].texts[page.id] = await found[index].package.readText(page.id) }
             }
         }
 
@@ -128,16 +159,6 @@ enum NotesRetrieval {
         }
         if !page.typedText.isEmpty { parts.append(page.typedText) }
         return parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Recognition runs at utility priority. Awaited from a higher one it is a priority inversion, so it answers a
-    /// continuation instead, as the library's own reading does.
-    private static func recognise(_ job: HandwritingIndexer.Job, progress: @escaping @Sendable (Double) async -> Void) async -> String {
-        await withCheckedContinuation { continuation in
-            Task.detached(priority: .utility) {
-                continuation.resume(returning: await HandwritingIndexer.shared.index(job, progress: progress))
-            }
-        }
     }
 
     static let stopWords: Set<String> = [
@@ -260,6 +281,8 @@ final class NotesChat {
         var model = ""
         /// How hard the model was asked to reason, such as "low reasoning", where it reasons.
         var reasoning: String?
+        /// Pages not yet read when the answer was asked for, which it couldn't use.
+        var unread = 0
 
         /// The sources the answer cites, or the first few if it cites none.
         var shownSources: [(number: Int, passage: NotePassage)] {
@@ -289,6 +312,8 @@ final class NotesChat {
     private(set) var passageCount = 0
     /// Pages being read before the notes can be asked about, and how many of them are done.
     private(set) var reading: (done: Int, total: Int)?
+    /// Pages that weren't read in time for the last reading of the notes, and are being read in the background.
+    private(set) var stillReading = 0
     var provider: AIProvider = AISettings.chatProvider
 
     @ObservationIgnored private var notebooks: [NotesRetrieval.Notebook]
@@ -332,16 +357,22 @@ final class NotesChat {
         guard passages == nil || Date.now.timeIntervalSince(readAt) > Self.freshness else { return }
         let task = Task { [notebooks, root, onIndexed] in
             isReading = true
+            stillReading = 0
             let read = await NotesRetrieval.passages(in: notebooks, root: root, reading: { done, total in
-                await MainActor.run { self.reading = done < total ? (done, total) : nil }
+                await MainActor.run {
+                    // After the limit the reading goes on in the background, for the next question.
+                    if self.isReading { self.reading = (done, total) } else { self.stillReading = total - done }
+                }
             }, indexed: { id, text in
                 await MainActor.run { onIndexed?(id, text) }
             })
             if !Task.isCancelled {
                 passages = read
                 passageCount = read.count
-                readAt = .now
+                // Read again at the next question while pages are left, so what has been read since is used.
+                readAt = reading.map { $0.done < $0.total } == true ? .distantPast : .now
             }
+            stillReading = reading.map { $0.total - $0.done } ?? 0
             reading = nil
             isReading = false
         }
@@ -365,6 +396,7 @@ final class NotesChat {
             let sources = NotesRetrieval.best(all, for: question + " " + earlier, budget: self.budget)
             let client = AIClient(self.provider)
             self.turns[index].sources = sources
+            self.turns[index].unread = self.stillReading
             self.turns[index].model = client.label
             self.turns[index].reasoning = client.reasoning
             do {

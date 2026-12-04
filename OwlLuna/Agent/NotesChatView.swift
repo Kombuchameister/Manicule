@@ -127,6 +127,9 @@ struct NotesChatThread: View {
                 ProgressView().controlSize(.small)
                 Text("Reading your notes…").font(.footnote).foregroundStyle(Color.textSecondary)
             }
+        } else if chat.stillReading > 0 {
+            Text("\(chat.passageCount) pages and recordings with words in them so far; \(chat.stillReading) more pages are being read.")
+                .font(.footnote).foregroundStyle(Color.textSecondary)
         } else if chat.passageCount == 0 {
             Text("Nothing in these notes has words to read yet.")
                 .font(.footnote).foregroundStyle(Color.textSecondary)
@@ -155,6 +158,10 @@ struct NotesChatThread: View {
                         Button { UIPasteboard.general.string = answer } label: { Label("Copy", systemImage: "doc.on.doc") }
                     }
                 sources(turn)
+                if turn.unread > 0 {
+                    Text("\(turn.unread) pages weren't read yet for this answer. They're being read now; ask again in a little while to include them.")
+                        .font(.footnote).foregroundStyle(Color.textSecondary)
+                }
             } else if let failure = turn.failure {
                 ModelLine(model: turn.model, reasoning: turn.reasoning)
                 Label(failure, systemImage: "exclamationmark.triangle")

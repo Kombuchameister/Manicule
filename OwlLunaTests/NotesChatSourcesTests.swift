@@ -47,11 +47,11 @@ final class NotesChatSourcesTests: XCTestCase {
 
     /// Read as the chat reads, from a utility task as the library's reading runs, so a test's higher priority isn't inverted.
     private func passages(_ notebooks: [NotesRetrieval.Notebook], root: StorageRoot, readsUnread: Bool = true,
-                          indexed: NotesRetrieval.Indexed? = nil) async -> [NotePassage] {
+                          limit: Duration = .seconds(60), indexed: NotesRetrieval.Indexed? = nil) async -> [NotePassage] {
         await withCheckedContinuation { continuation in
             Task.detached(priority: .utility) {
                 continuation.resume(returning: await NotesRetrieval.passages(in: notebooks, root: root, readsUnread: readsUnread,
-                                                                             indexed: indexed ?? { _, _ in }))
+                                                                             readingLimit: limit, indexed: indexed ?? { _, _ in }))
             }
         }
     }
@@ -89,6 +89,16 @@ final class NotesChatSourcesTests: XCTestCase {
         XCTAssertTrue(found.first?.text.contains("Quantum circuits") == true, "taken straight from the PDF page")
         let saved = await package.readText(pages[0].id)
         XCTAssertNil(saved, "nothing is written when nothing was recognised")
+    }
+
+    func testPagesNotReadInTimeGiveTheirPDFTextAndAreReadOnInTheBackground() async throws {
+        let root = temporaryRoot(self)
+        let (package, pages) = try await importedNotebook(try textPDF(), title: "Lectures", root: root)
+        let found = await passages([(id: package.id, title: "Lectures", edited: nil)], root: root, limit: .zero)
+        XCTAssertTrue(found.first?.text.contains("Quantum circuits") == true, "the PDF's own text, without waiting for the reading")
+        for _ in 0..<200 where await package.readText(pages[0].id) == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let saved = await package.readText(pages[0].id)
+        XCTAssertEqual(saved?.hasPrefix(HandwritingIndexer.header(for: pages[0])), true, "and the page is read on, for the next question")
     }
 
     func testAScannedPDFWithNoTextOfItsOwnIsReadByVision() async throws {
@@ -173,6 +183,15 @@ final class NotesChatSourcesTests: XCTestCase {
         XCTAssertEqual(AIClient.label(.chatGPT, model: "gpt-5.2-codex"), "ChatGPT Plan · gpt-5.2-codex")
         XCTAssertEqual(AIClient.label(.gemini, model: "models/gemini-3-flash"), "Gemini · gemini-3-flash")
         XCTAssertEqual(AIClient.label(.onDevice, model: ""), "On This iPad")
+    }
+
+    func testHomesCardsShareTheirRowsEvenly() {
+        XCTAssertEqual(HomeActions.columns(for: 7, width: 1000, minimum: 128), 7, "one row where they fit")
+        XCTAssertEqual(HomeActions.columns(for: 7, width: 800, minimum: 128), 4, "four and three, not five and two")
+        XCTAssertEqual(HomeActions.columns(for: 6, width: 800, minimum: 128), 3, "three and three, not five and one")
+        XCTAssertEqual(HomeActions.columns(for: 6, width: 450, minimum: 128), 3)
+        XCTAssertEqual(HomeActions.columns(for: 7, width: 300, minimum: 128), 2)
+        XCTAssertEqual(HomeActions.columns(for: 7, width: 0, minimum: 128), 1, "before it is measured")
     }
 
     private func pdfFile(of page: NotebookPage) -> String? {
