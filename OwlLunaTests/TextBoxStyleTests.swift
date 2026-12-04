@@ -469,8 +469,11 @@ final class TextBoxStyleTests: XCTestCase {
             box.face = face
             box.isItalic = true
             let font = box.font()
+            // A Mac build has no descriptor matrix to read the lean from, so this is checked on the iPad only.
+            #if !targetEnvironment(macCatalyst)
             XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.traitItalic) || !font.fontDescriptor.matrix.isIdentity,
                           "\(face) has an italic of its own or leans")
+            #endif
             box.isItalic = false
             let regular = drawn(box).dark(in: CGRect(x: 0, y: 0, width: width, height: 30))
             box.isBold = true
