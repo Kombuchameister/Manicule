@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// Where the assistant's panel sits: floating over the page, or in a column of its own beside it.
+enum AssistantDock: String, CaseIterable {
+    case floating, leading, trailing
+
+    static let key = "assistant.panel.dock"
+    /// The share of the editor's width the column takes, between the page and it.
+    static let shareKey = "assistant.panel.dockShare"
+    /// Narrowest the column gets, wide enough for the row of session controls, and narrowest the page beside it gets.
+    static let minWidth: CGFloat = 390
+    static let minPageWidth: CGFloat = 360
+    /// The editor needs this much width before the panel can stand beside the page; narrower, it floats.
+    static let minRoom: CGFloat = minWidth + minPageWidth
+
+    var isDocked: Bool { self != .floating }
+}
+
 /// The assistant's panel, floating over the page: the conversation, with the maths it shows set as formulas, and its controls.
 /// Dragged by its title bar, resized by its top left or bottom right corner, folded down to a strip; it stays inside the frame; where it was and how big stay for next time.
 struct AssistantPanel: View {
@@ -8,6 +24,8 @@ struct AssistantPanel: View {
     /// The room it may float in, and the edges kept clear for the tool tray.
     let area: CGSize
     let clear: EdgeInsets
+    /// In a column beside the page, filling it: not moved, resized or folded here; the divider beside it sets its width.
+    var docked = false
 
     /// Its top left corner as a share of the room; below zero means not placed yet (it then starts low and centred).
     @AppStorage("assistant.panel.left") private var left = -1.0
@@ -15,6 +33,7 @@ struct AssistantPanel: View {
     @AppStorage("assistant.panel.width") private var storedWidth = 460.0
     @AppStorage("assistant.panel.height") private var storedHeight = 360.0
     @AppStorage("assistant.panel.folded") private var folded = false
+    @AppStorage(AssistantDock.key) private var dock = AssistantDock.floating
     /// What a drag is doing to it, and how far it has gone.
     @State private var drag: (kind: DragKind, by: CGSize)?
     @State private var showsSettings = false
@@ -27,10 +46,38 @@ struct AssistantPanel: View {
     private static let headerHeight: CGFloat = 52
 
     var body: some View {
+        if docked { dockedBody } else { floatingBody }
+    }
+
+    /// The panel as a column beside the page, from the bar down to the screen's bottom edge.
+    private var dockedBody: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color.surface.ignoresSafeArea(.container, edges: .bottom))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text("Assistant"))
+            .accessibilityIdentifier("assistant.panel")
+    }
+
+    private var floatingBody: some View {
         let rect = liveRect
+        return content
+        .frame(width: rect.width, height: rect.height, alignment: .top)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.hairline))
+        .overlay(alignment: .bottomTrailing) { if !folded { grip(.bottomRight) } }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
+        .position(x: rect.midX, y: rect.midY)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Assistant"))
+        .accessibilityIdentifier("assistant.panel")
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             header
-            if !folded {
+            if docked || !folded {
                 Divider()
                 controls
                 if let focus = tutor.focus {
@@ -44,16 +91,6 @@ struct AssistantPanel: View {
                 }
             }
         }
-        .frame(width: rect.width, height: rect.height, alignment: .top)
-        .background(Color.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.hairline))
-        .overlay(alignment: .bottomTrailing) { if !folded { grip(.bottomRight) } }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-        .position(x: rect.midX, y: rect.midY)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text("Assistant"))
-        .accessibilityIdentifier("assistant.panel")
     }
 
     // MARK: Size and place
@@ -130,11 +167,13 @@ struct AssistantPanel: View {
 
     private var header: some View {
         HStack(spacing: Space.x2) {
-            grip(.topLeft)
-                .padding(.leading, -Space.x2)
+            if !docked {
+                grip(.topLeft)
+                    .padding(.leading, -Space.x2)
+            }
             status
             Spacer(minLength: Space.x2)
-            if folded {
+            if folded, !docked {
                 if tutor.isActive {
                     iconButton("stop.fill", label: "End Session", tint: .white, fill: Color(uiColor: AgentMark.ink)) { tutor.stop() }
                 } else {
@@ -151,8 +190,11 @@ struct AssistantPanel: View {
                     .frame(idealWidth: 420, idealHeight: 560)
                     .presentationCompactAdaptation(.sheet)
                 }
-            iconButton(folded ? "chevron.up" : "chevron.down", label: folded ? "Expand" : "Fold") {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { folded.toggle() }
+            layoutMenu
+            if !docked {
+                iconButton(folded ? "chevron.up" : "chevron.down", label: folded ? "Expand" : "Fold") {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { folded.toggle() }
+                }
             }
             iconButton("xmark", label: tutor.isActive ? "End Session and Close" : "Close") { tutor.closePanel() }
                 .accessibilityIdentifier("assistant.close")
@@ -160,9 +202,38 @@ struct AssistantPanel: View {
         .padding(.horizontal, Space.x3)
         .frame(height: Self.headerHeight)
         .contentShape(Rectangle())
-        .gesture(dragGesture(.move))
-        .accessibilityAction(named: Text("Move to the Top")) { top = 0 }
-        .accessibilityAction(named: Text("Move to the Bottom")) { top = 1 }
+        .gesture(dragGesture(.move), isEnabled: !docked)
+        .accessibilityAction(named: Text("Move to the Top")) { if !docked { top = 0 } }
+        .accessibilityAction(named: Text("Move to the Bottom")) { if !docked { top = 1 } }
+    }
+
+    /// Floating over the page, or beside it on the left or the right.
+    private var layoutMenu: some View {
+        Menu {
+            Picker(selection: Binding(get: { dock }, set: { new in
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { dock = new }
+            })) {
+                Label("Floating", systemImage: "macwindow.on.rectangle").tag(AssistantDock.floating)
+                Label("Beside the Page, on the Left", systemImage: "rectangle.lefthalf.inset.filled").tag(AssistantDock.leading)
+                Label("Beside the Page, on the Right", systemImage: "rectangle.righthalf.inset.filled").tag(AssistantDock.trailing)
+            } label: {
+                Text("Layout")
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: dock == .trailing ? "rectangle.righthalf.inset.filled"
+                  : dock == .leading ? "rectangle.lefthalf.inset.filled" : "rectangle.split.2x1")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(docked ? Color(uiColor: AgentMark.ink) : Color.ink)
+                .frame(width: 36, height: 36)
+                .background(Color.ink.opacity(docked ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .help(Text("Layout"))
+        .accessibilityLabel(Text("Assistant Layout"))
+        .accessibilityIdentifier("assistant.layout")
     }
 
     /// Starting and ending, and what the assistant gets to see and hear.
@@ -390,7 +461,7 @@ struct AssistantPanel: View {
             Button { tutor.dismissMarks() } label: { Label("Dismiss", systemImage: "xmark").fixedSize() }
                 .buttonStyle(.owlLuna(.secondary, compact: true))
                 .accessibilityLabel(Text("Dismiss the Assistant's Marks"))
-                .padding(.trailing, 26)
+                .padding(.trailing, docked ? 0 : 26)
         }
         .labelStyle(.titleAndIcon)
         .padding(.horizontal, Space.x3)
