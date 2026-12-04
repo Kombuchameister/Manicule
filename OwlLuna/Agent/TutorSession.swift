@@ -379,6 +379,14 @@ final class TutorSession: AudioSessionUser {
         case .closed(let reason):
             TutorLog.write("Connection closed: \(reason ?? "by the app").")
             guard isActive else { return }
+            if !setupDone, thinks, let reason, reason.localizedCaseInsensitiveContains("not supported"), reconnects < 3 {
+                // Gemini won't think harder with these tools: carry on without it rather than stop.
+                TutorLog.write("Think Harder was refused; carrying on without it.")
+                UserDefaults.standard.set(false, forKey: TutorSettings.thinksKey)
+                thinksHarder = false
+                append(String(localized: "Gemini can't think harder in this session, so Think Harder is off."), by: .note)
+                return reconnect()
+            }
             if replyOpen {
                 // The rest of the reply is lost with the connection; say so rather than leave it hanging.
                 replyOpen = false
@@ -1316,10 +1324,11 @@ final class TutorSession: AudioSessionUser {
             var declaration: [String: JSONValue] = [
                 "name": .string(tool.rawValue),
                 "description": .string(about),
-                // Every tool answers at once. Blocking keeps the model's turn going after the answer; a non-blocking tool's
-                // answer started a second turn, in which the model said again what it had just said.
-                "behavior": .string("BLOCKING"),
             ]
+            // Every tool answers at once. Blocking keeps the model's turn going after the answer; a non-blocking tool's
+            // answer started a second turn, in which the model said again what it had just said. Gemini refuses a
+            // thinking connection whose tools say so, so then it is left to Gemini's default.
+            if !thinks { declaration["behavior"] = .string("BLOCKING") }
             if !properties.isEmpty {
                 declaration["parameters"] = .object(["type": .string("OBJECT"), "properties": .object(properties),
                                                      "required": .array(required.map { .string($0) })])
