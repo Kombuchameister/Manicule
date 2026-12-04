@@ -132,6 +132,11 @@ fileprivate struct EditorContent: View {
     @State private var tagging: TagTarget?
     @AppStorage(SettingsKey.whiteboardTipSeen) private var boardTipSeen = false
     @AppStorage(SettingsKey.leftHanded) private var leftHanded = false
+    @AppStorage(AssistantDock.key) private var assistantDock = AssistantDock.floating
+    @AppStorage(AssistantDock.shareKey) private var assistantShare = 0.4
+    /// The column's width while its divider is being dragged.
+    @State private var assistantDrag: CGFloat?
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var highlightColor = HighlightColor.last
     @State private var findText = ""
     @FocusState private var findFocused: Bool
@@ -202,10 +207,14 @@ fileprivate struct EditorContent: View {
     private var layout: some View {
         NavigationStack {
             HStack(spacing: 0) {
+                if docksAssistant, assistantDock == .leading { AnyView(assistantColumn) }
                 if side == .leading { AnyView(sidePanels) }
                 pageStack
                 if side == .trailing { AnyView(sidePanels) }
+                if docksAssistant, assistantDock == .trailing { AnyView(assistantColumn) }
             }
+            .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: docksAssistant)
+            .animation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion), value: assistantDock)
             .background {
                 Color.desk.ignoresSafeArea()
                 TopBandReader { topBand = $0 }
@@ -267,6 +276,69 @@ fileprivate struct EditorContent: View {
         return session.tutor.isPanelOpen || session.tutor.isActive
     }
 
+    /// The assistant in a column of its own beside the page, when asked for and the pane has room for both.
+    private var docksAssistant: Bool {
+        showsTutorBar && assistantDock.isDocked && paneWidth >= AssistantDock.minRoom
+    }
+
+    private static let assistantDividerWidth: CGFloat = 14
+
+    /// The column's width: its share of the pane, or where the divider is being dragged, leaving the page room either way.
+    private var assistantWidth: CGFloat {
+        let width = assistantDrag ?? assistantShare * paneWidth
+        return min(max(width, AssistantDock.minWidth), max(paneWidth - AssistantDock.minPageWidth - Self.assistantDividerWidth, AssistantDock.minWidth))
+    }
+
+    /// The width the page and what floats over it get.
+    private var pageRoom: CGFloat { paneWidth - (docksAssistant ? assistantWidth + Self.assistantDividerWidth : 0) }
+
+    private var assistantColumn: some View {
+        let onLeading = assistantDock == .leading
+        return HStack(spacing: 0) {
+            if !onLeading { assistantDivider }
+            AssistantPanel(tutor: session.tutor, layer: session.agentLayer, area: .zero, clear: EdgeInsets(), docked: true)
+                .frame(width: assistantWidth)
+            if onLeading { assistantDivider }
+        }
+        .transition(.move(edge: onLeading ? .leading : .trailing))
+    }
+
+    /// The border between the assistant and the page: dragged sideways, it shares the width between them.
+    private var assistantDivider: some View {
+        // Dragging toward the page widens the column; which way that is depends on its side and the writing direction.
+        let towardPage: CGFloat = (assistantDock == .leading) == (layoutDirection == .leftToRight) ? 1 : -1
+        return ZStack {
+            Color.desk
+            Rectangle().fill(Color.hairline).frame(width: 1)
+            Capsule()
+                .fill(assistantDrag == nil ? Color.textSecondary.opacity(0.45) : Color(uiColor: AgentMark.ink))
+                .frame(width: 5, height: 48)
+        }
+        .frame(width: Self.assistantDividerWidth)
+        .ignoresSafeArea(.container, edges: .bottom)
+        .contentShape(Rectangle().inset(by: -8))
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = min(max(assistantShare * paneWidth, AssistantDock.minWidth), paneWidth - AssistantDock.minPageWidth)
+                    assistantDrag = start + value.translation.width * towardPage
+                }
+                .onEnded { _ in
+                    if paneWidth > 0 { assistantShare = Double(assistantWidth / paneWidth) }
+                    assistantDrag = nil
+                }
+        )
+        .accessibilityElement()
+        .accessibilityLabel(Text("Divider Between the Assistant and the Page"))
+        .accessibilityValue(Text("Assistant \(Int((assistantWidth / max(paneWidth, 1) * 100).rounded())) percent"))
+        .accessibilityAdjustableAction { direction in
+            let step = direction == .increment ? 0.05 : -0.05
+            assistantShare = Double(min(max((assistantShare + step) * paneWidth, AssistantDock.minWidth),
+                                        paneWidth - AssistantDock.minPageWidth) / max(paneWidth, 1))
+        }
+        .accessibilityIdentifier("assistant.divider")
+    }
+
     /// The edges the assistant's panel keeps off, so it never covers the tool tray.
     private var panelClearance: EdgeInsets {
         let tray = ToolTray.height + ToolTray.gap * 2
@@ -288,7 +360,7 @@ fileprivate struct EditorContent: View {
 
     private var tray: some View {
         let sideways = trayEdge.isVertical
-        let room = sideways ? trayArea.height - ToolTray.gap * 2 - Space.x5 * 2 : paneWidth
+        let room = sideways ? trayArea.height - ToolTray.gap * 2 - Space.x5 * 2 : pageRoom
         return ToolTray(session: session, room: room, edge: trayEdge, move: TrayMove(
             changed: { trayDrag = $0 },
             ended: { dropTray(on: TrayEdge.nearest(to: CGPoint(x: $0.x - trayArea.minX, y: $0.y - trayArea.minY), in: trayArea.size)) },
@@ -368,7 +440,7 @@ fileprivate struct EditorContent: View {
                 if session.mode == .presenting {
                     presentationBar
                 } else if session.mode == .replaying {
-                    ReplayBar(session: session, room: paneWidth - (showsTranscriptPanel ? 300 : 0),
+                    ReplayBar(session: session, room: pageRoom - (showsTranscriptPanel ? 300 : 0),
                               transcript: isCompact || session.replayLines.isEmpty ? nil : !hidesTranscript,
                               toggleTranscript: { withAnimation(Motion.adaptive(Motion.standard, reduceMotion: reduceMotion)) { hidesTranscript.toggle() } },
                               done: { enter(.writing) })
@@ -379,7 +451,7 @@ fileprivate struct EditorContent: View {
                     // The tray has an overlay of its own, on whichever edge it keeps to.
                     EmptyView()
                 } else if session.isEditingText, session.mode == .writing || session.mode == .focus, !isCovered, let box = session.selectedItem?.text {
-                    TypeStrip(session: session, box: box, room: paneWidth)
+                    TypeStrip(session: session, box: box, room: pageRoom)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -391,7 +463,9 @@ fileprivate struct EditorContent: View {
                                 AreaPicker(tutor: session.tutor)
                                     .transition(.opacity)
                             }
-                            AssistantPanel(tutor: session.tutor, layer: session.agentLayer, area: proxy.size, clear: panelClearance)
+                            if !docksAssistant {
+                                AssistantPanel(tutor: session.tutor, layer: session.agentLayer, area: proxy.size, clear: panelClearance)
+                            }
                         }
                     }
                     // Down to the screen's edge, past the home indicator's strip, so the panel can sit flush and leave the most page.
