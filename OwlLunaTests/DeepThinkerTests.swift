@@ -1,3 +1,4 @@
+import PencilKit
 import XCTest
 @testable import OwlLuna
 
@@ -76,6 +77,18 @@ final class DeepThinkerTests: XCTestCase {
     func testTheLiveModelIsToldToUseTheToolOnlyWhileThinkHarderIsOn() {
         XCTAssertTrue(TutorSession.instructions(for: .assistant, thinksHarder: true).contains("think_hard"))
         XCTAssertFalse(TutorSession.instructions(for: .assistant, thinksHarder: false).contains("think_hard"))
+    }
+
+    /// A Notability export flattens its handwriting into the PDF, so an imported page with no ink of its own still has
+    /// writing on it, and Show All Pages must send it.
+    func testShowAllPagesCountsImportedPDFPagesButNotBlankPaper() {
+        let size = CGSize(width: 600, height: 800)
+        let pdf = NotebookPage(background: .pdf(file: "import.pdf", index: 3), paperColor: .white, size: size)
+        let picture = NotebookPage(background: .image(file: "scan.jpg"), paperColor: .white, size: size)
+        let paper = NotebookPage.template(.grid, color: .white, size: .a4)
+        XCTAssertTrue(TutorSession.hasSomething(pdf, ink: PKDrawing()))
+        XCTAssertTrue(TutorSession.hasSomething(picture, ink: PKDrawing()))
+        XCTAssertFalse(TutorSession.hasSomething(paper, ink: PKDrawing()))
     }
 }
 

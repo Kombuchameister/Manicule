@@ -623,11 +623,11 @@ final class TutorSession: AudioSessionUser {
             await sendPicture(force: true)
             let more = skipped > 0 ? " \(skipped) later pages with writing were left out; ask the user to show them if needed." : ""
             awaitReply()
-            self.client?.sendText("(The user pressed Show All Pages. The last \(sent) pictures before the newest are every page of the notebook with something on it, in order, each labelled with its page number; blank pages were left out.\(more) The newest picture is what is on screen now, and tool coordinates refer to it. Take in the whole notebook, then briefly say what it covers, or answer what they just asked about it.)")
+            self.client?.sendText("(The user pressed Show All Pages. The last \(sent) pictures before the newest are every page of the notebook with something on it, in order, each labelled with its page number; blank paper pages were left out.\(more) The newest picture is what is on screen now, and tool coordinates refer to it. Take in the whole notebook, then briefly say what it covers, or answer what they just asked about it.)")
         }
     }
 
-    /// Every page with something on it, first to last, each whole and named "Page n of N", up to the limit; and how
+    /// Every page with something on it (ink, items, or an imported PDF or picture behind it), first to last, each whole and named "Page n of N", up to the limit; and how
     /// many more pages with writing were left out.
     private func notebookPictures() async -> (pages: [(label: String, jpeg: Data)], skipped: Int) {
         let assets = document.package.assetsDirectory
@@ -635,7 +635,7 @@ final class TutorSession: AudioSessionUser {
         var pages: [(label: String, jpeg: Data)] = [], skipped = 0
         for (index, page) in document.pages.enumerated() {
             let ink = await document.ink(page.id)
-            if ink.strokes.isEmpty, page.items.isEmpty { continue }
+            guard Self.hasSomething(page, ink: ink) else { continue }
             guard pages.count < Self.allPagesLimit else { skipped += 1; continue }
             let marks = layer.marks(on: page.id)
             let rect = CGRect(origin: .zero, size: page.size)
@@ -646,6 +646,12 @@ final class TutorSession: AudioSessionUser {
             if let shot { pages.append((label, shot.jpeg)) }
         }
         return (pages, skipped)
+    }
+
+    /// Whether a page is worth showing: it has ink or items, or it is a page of an imported PDF or picture, whose
+    /// writing may be part of the file itself (a Notability export flattens its handwriting into the PDF).
+    nonisolated static func hasSomething(_ page: NotebookPage, ink: PKDrawing) -> Bool {
+        !ink.strokes.isEmpty || !page.items.isEmpty || page.background.assetFile != nil
     }
 
     private func show(notice: String) {
