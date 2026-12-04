@@ -360,3 +360,90 @@ final class ShapeTapGuard: UIGestureRecognizer {
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
+
+/// What a picked closed shape can be turned into from its card. The new shape fills the same box, at the same turn.
+enum ShapeChoice: String, CaseIterable, Identifiable, Sendable {
+    case rectangle, ellipse, triangle, star, diamond, hexagon
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .rectangle: "square"
+        case .ellipse: "circle"
+        case .triangle: "triangle"
+        case .star: "star"
+        case .diamond: "diamond"
+        case .hexagon: "hexagon"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .rectangle: String(localized: "Rectangle")
+        case .ellipse: String(localized: "Ellipse")
+        case .triangle: String(localized: "Triangle")
+        case .star: String(localized: "Star")
+        case .diamond: String(localized: "Diamond")
+        case .hexagon: String(localized: "Hexagon")
+        }
+    }
+
+    var recordKind: ShapeRecord.Kind { self == .ellipse ? .ellipse : .polygon }
+
+    /// The style a shape reads as, if it is one of these; any other closed figure is shown with none chosen.
+    init?(_ shape: SnappedShape) {
+        switch shape {
+        case .ellipse: self = .ellipse
+        case .polygon(let corners):
+            switch corners.count {
+            case 3: self = .triangle
+            case 4: self = ShapeObjects.isRectangle(corners) ? .rectangle : .diamond
+            case 6: self = .hexagon
+            case 10: self = .star
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+
+    /// The shape in a box of `size` about `center`, turned by `turn`.
+    func shape(center: CGPoint, size: CGSize, turn: CGFloat) -> SnappedShape {
+        let w = max(size.width, 4) / 2, h = max(size.height, 4) / 2
+        if self == .ellipse { return .ellipse(center: center, radii: CGSize(width: w, height: h), rotation: turn) }
+        let local: [CGPoint] = switch self {
+        case .rectangle: [CGPoint(x: -w, y: -h), CGPoint(x: w, y: -h), CGPoint(x: w, y: h), CGPoint(x: -w, y: h)]
+        case .triangle: [CGPoint(x: 0, y: -h), CGPoint(x: w, y: h), CGPoint(x: -w, y: h)]
+        case .diamond: [CGPoint(x: 0, y: -h), CGPoint(x: w, y: 0), CGPoint(x: 0, y: h), CGPoint(x: -w, y: 0)]
+        case .hexagon: [CGPoint(x: -w, y: 0), CGPoint(x: -w / 2, y: -h), CGPoint(x: w / 2, y: -h),
+                        CGPoint(x: w, y: 0), CGPoint(x: w / 2, y: h), CGPoint(x: -w / 2, y: h)]
+        case .star:
+            // Five points, the top one upright, with the inner corners where a regular star has them.
+            (0..<10).map { index in
+                let angle = -CGFloat.pi / 2 + CGFloat(index) * .pi / 5, reach: CGFloat = index.isMultiple(of: 2) ? 1 : 0.382
+                // A regular star reaches from -1 to cos 36° up and down: it is stretched to fill the box.
+                return CGPoint(x: cos(angle) * reach * w / cos(.pi / 10), y: (sin(angle) * reach + 0.0955) * h * 2 / 1.809)
+            }
+        case .ellipse: []
+        }
+        let spin = CGAffineTransform(rotationAngle: turn)
+        return .polygon(local.map { $0.applying(spin) }.map { CGPoint(x: $0.x + center.x, y: $0.y + center.y) })
+    }
+}
+
+extension ShapeObjects {
+    /// The box a shape fills, measured along its own turn: its middle, its size, and the turn.
+    static func box(of shape: SnappedShape) -> (center: CGPoint, size: CGSize, turn: CGFloat) {
+        if case .ellipse(let center, let radii, let rotation) = shape {
+            return (center, CGSize(width: radii.width * 2, height: radii.height * 2), rotation)
+        }
+        let points = grips(of: shape), turn = self.turn(of: shape)
+        guard !points.isEmpty else { return (.zero, .zero, 0) }
+        let back = CGAffineTransform(rotationAngle: -turn)
+        let local = points.map { $0.applying(back) }
+        let xs = local.map(\.x), ys = local.map(\.y)
+        let minX = xs.min()!, maxX = xs.max()!, minY = ys.min()!, maxY = ys.max()!
+        let middle = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2).applying(CGAffineTransform(rotationAngle: turn))
+        return (middle, CGSize(width: maxX - minX, height: maxY - minY), turn)
+    }
+}

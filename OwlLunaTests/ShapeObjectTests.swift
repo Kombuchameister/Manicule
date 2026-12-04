@@ -221,4 +221,26 @@ final class ShapeObjectTests: XCTestCase {
         XCTAssertTrue(controller.pickShape(at: try onFirstPage(controller, CGPoint(x: 165, y: 300))))
         XCTAssertEqual(session.inkSelectionCount, 4, "every stroke of the figure, and not the writing under it")
     }
+
+    func testAShapeTurnedIntoAnotherFillsTheSameBoxAndReadsAsItsNewStyle() throws {
+        let turned = ShapeChoice.rectangle.shape(center: CGPoint(x: 200, y: 160), size: CGSize(width: 200, height: 120), turn: 0.3)
+        let box = ShapeObjects.box(of: turned)
+        assertClose(box.center, CGPoint(x: 200, y: 160))
+        XCTAssertEqual(box.size.width, 200, accuracy: 0.01)
+        XCTAssertEqual(box.size.height, 120, accuracy: 0.01)
+        XCTAssertEqual(box.turn, 0.3, accuracy: 0.001)
+        let original = ShapeSnap.stroke(rectangle, tool: pen, startingNear: .zero)
+        for style in ShapeChoice.allCases {
+            let shape = style.shape(center: CGPoint(x: 200, y: 160), size: CGSize(width: 200, height: 120), turn: 0)
+            XCTAssertEqual(ShapeChoice(shape), style, "\(style) reads back as itself")
+            let stroke = try XCTUnwrap(ShapeObjects.stroke(original, reshapedAs: shape))
+            XCTAssertEqual(stroke.path.creationDate, original.path.creationDate, "still the same stroke to its record")
+            XCTAssertEqual(ShapeObjects.kind(of: stroke), style.recordKind, "\(style)")
+            let read = try XCTUnwrap(ShapeObjects.shape(of: stroke, kind: style.recordKind))
+            XCTAssertEqual(ShapeChoice(read), style)
+            let filled = ShapeObjects.box(of: read)
+            XCTAssertEqual(filled.size.width, 200, accuracy: 0.5, "\(style) fills the box's width")
+            XCTAssertEqual(filled.size.height, 120, accuracy: 0.5, "\(style) fills the box's height")
+        }
+    }
 }
