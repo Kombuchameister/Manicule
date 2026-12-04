@@ -123,7 +123,7 @@ final class TutorSession: AudioSessionUser {
     }
 
     @ObservationIgnored private unowned let editor: EditorSession
-    @ObservationIgnored private var client: GeminiLiveClient?
+    @ObservationIgnored private var client: (any LiveVoiceClient)?
     @ObservationIgnored private var audio: TutorAudio?
     @ObservationIgnored private var frame: Frame?
     @ObservationIgnored private var sentKey: String?
@@ -246,7 +246,7 @@ final class TutorSession: AudioSessionUser {
 
     func start() async {
         guard !isActive else { return }
-        guard let key = TutorKey.read() else { return fail(TutorError.noKey.localizedDescription) }
+        if case .failure(let problem) = TutorSettings.makeLiveClient() { return fail(problem.localizedDescription) }
         guard await AVAudioApplicationPermission.request() else { return fail(TutorError.microphoneDenied.localizedDescription) }
         state = .connecting
         do {
@@ -267,7 +267,7 @@ final class TutorSession: AudioSessionUser {
         reconnects = 0
         sentKey = nil
         frame = nil
-        connect(key: key)
+        connect()
     }
 
     func stop() {
@@ -323,11 +323,20 @@ final class TutorSession: AudioSessionUser {
         state = .failed(message)
     }
 
-    private func connect(key: String) {
+    private func connect() {
         thinks = TutorSettings.thinksHarder
-        TutorLog.write("Connecting to \(TutorSettings.model), voice \(TutorSettings.voice), \(thinks ? "Think Harder on" : "Think Harder off")\(resumeHandle == nil ? "" : ", resuming").")
+        // Only Gemini keeps a conversation to resume; another provider starts a new one from the transcript.
+        if !TutorSettings.liveProvider.resumes, resumeHandle != nil {
+            resumeHandle = nil
+            if lines.contains(where: { $0.speaker != .note }) { carryOver = true }
+        }
+        TutorLog.write("Connecting to \(TutorSettings.liveProvider.title), \(TutorSettings.liveModel), voice \(TutorSettings.liveVoice), \(thinks ? "Think Harder on" : "Think Harder off")\(resumeHandle == nil ? "" : ", resuming").")
         setupDone = false
-        let client = GeminiLiveClient(apiKey: key)
+        let client: any LiveVoiceClient
+        switch TutorSettings.makeLiveClient() {
+        case .success(let made): client = made
+        case .failure(let problem): return fail(problem.localizedDescription)
+        }
         client.onEvent = { [weak self] event in self?.handle(event) }
         self.client = client
         client.connect(setup: setup())
@@ -457,8 +466,12 @@ final class TutorSession: AudioSessionUser {
                 reconnect()
             } else if resumeHandle != nil, reconnects < 2 {
                 reconnect()
+            } else if !TutorSettings.liveProvider.resumes, setupDone, reconnects < 2 {
+                // A provider that can't resume carries on in a new conversation, told what was said.
+                if lines.contains(where: { $0.speaker != .note }) { carryOver = true }
+                reconnect()
             } else {
-                fail(reason ?? String(localized: "The connection to Gemini closed."))
+                fail(reason ?? String(localized: "The connection to \(TutorSettings.liveProvider.title) closed."))
             }
         }
     }
@@ -503,11 +516,11 @@ final class TutorSession: AudioSessionUser {
 
     /// A connection lasts about ten minutes; the session carries on over a new one from where it was.
     private func reconnect() {
-        guard isActive, let key = TutorKey.read() else { return }
+        guard isActive else { return }
         reconnects += 1
         client?.onEvent = nil
         client?.close()
-        connect(key: key)
+        connect()
     }
 
     private func startAudio() {
@@ -799,6 +812,8 @@ final class TutorSession: AudioSessionUser {
                 try await DeepThinker.answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen)
             case .gemini:
                 try await DeepThinker(apiKey: TutorKey.read() ?? "").answer(question: question, context: context, pictures: pictures, seen: seen)
+            case .chatModel:
+                try await DeepThinker.answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen)
             }
             TutorLog.write("\(model) answered in \(Int(Date.now.timeIntervalSince(started))) s, \(text.count) characters; it goes \(onPage ? "on the page" : "in the panel").")
             let gist = String(text.prefix(1_200))
@@ -837,6 +852,19 @@ final class TutorSession: AudioSessionUser {
             return await thinkHard(question, context: args["context"]?.stringValue ?? "", wholeNotebook: args["pages"]?.stringValue == "notebook",
                                    onPage: args["deliver"]?.stringValue == "page")
         }
+        if tool == .plot {
+            let functions = args["functions"]?.arrayValue?.compactMap(\.stringValue).filter { (try? MathExpression($0)) != nil } ?? []
+            guard !functions.isEmpty else {
+                return .object(["error": .string("None of the functions could be read. Write each as a function of x, like x^2 - 4, 2sin(3x) or e^(-x).")])
+            }
+            guard !document.isReadOnly else { return .object(["error": .string("This notebook can't be changed.")]) }
+            var graph = FunctionGraph(expressions: functions, xMin: args["x_min"]?.doubleValue ?? -5, xMax: args["x_max"]?.doubleValue ?? 5)
+            graph.yMin = args["y_min"]?.doubleValue
+            graph.yMax = args["y_max"]?.doubleValue
+            editor.addGraph(graph)
+            append("(\(tool.spoken))", by: .note)
+            return .string("The graph of \(functions.joined(separator: ", ")) is on the page, in the middle of what the user sees. It is theirs to move, resize or edit; don't draw it again.")
+        }
         if tool == .show {
             guard let text = args["text"]?.stringValue, !text.isEmpty else { return Self.badArguments }
             append(Self.delimited(text), by: .shown)
@@ -855,7 +883,7 @@ final class TutorSession: AudioSessionUser {
         }
         let shape: AgentMark.Shape?
         switch tool {
-        case .look, .thinkHard:
+        case .look, .thinkHard, .plot:
             shape = nil
         case .show:
             shape = nil
@@ -1419,6 +1447,7 @@ final class TutorSession: AudioSessionUser {
         case erase = "erase_mark"
         case clear = "clear_marks"
         case thinkHard = "think_hard"
+        case plot = "plot_graph"
 
         var spoken: String {
             switch self {
@@ -1437,16 +1466,17 @@ final class TutorSession: AudioSessionUser {
             case .erase: "erased a mark"
             case .clear: "cleared its marks"
             case .thinkHard: "thought it through"
+            case .plot: "drew a graph"
             }
         }
     }
 
     private func setup() -> JSONValue {
         let setup: [String: JSONValue] = [
-            "model": .string(TutorSettings.model),
+            "model": .string(TutorSettings.liveModel),
             "generationConfig": .object([
                 "responseModalities": .array([.string("AUDIO")]),
-                "speechConfig": .object(["voiceConfig": .object(["prebuiltVoiceConfig": .object(["voiceName": .string(TutorSettings.voice)])])]),
+                "speechConfig": .object(["voiceConfig": .object(["prebuiltVoiceConfig": .object(["voiceName": .string(TutorSettings.liveVoice)])])]),
                 // The live model stays quick: set to think, it stops calling its tools. Think Harder is the think_hard tool.
                 "thinkingConfig": .object(["thinkingLevel": .string("MINIMAL")]),
             ]),
@@ -1554,6 +1584,12 @@ final class TutorSession: AudioSessionUser {
                     ["x": number("0 to 1000 across."), "y": number("0 to 1000 down.")], required: ["x", "y"]),
             declare(.erase, "Erase one of your marks by its id.", ["id": .object(["type": .string("STRING")])], required: ["id"]),
             declare(.clear, "Erase all of your marks."),
+            declare(.plot, "Put a graph of one or more functions of x on the page, when the user asks for a graph, plot or sketch of a function. It is a real graph the user keeps, moves and edits, not a red mark.",
+                    ["functions": .object(["type": .string("ARRAY"), "items": .object(["type": .string("STRING")]),
+                                           "description": .string("Each a function of x in calculator form: x^2 - 4, 2sin(3x), sqrt(x), |x|, e^(-x), ln(x); a name is allowed, as in g(x) = x - 2.")]),
+                     "x_min": number("Optional. Left end of x; -5 by default."), "x_max": number("Optional. Right end of x; 5 by default."),
+                     "y_min": number("Optional. Bottom of y; fitted to the curves by default."), "y_max": number("Optional. Top of y.")],
+                    required: ["functions"]),
         ] + (thinks ? [
             declare(.thinkHard, "Hand a question to a stronger model that thinks it through at length. Takes up to a minute or two. The app puts its full answer where deliver says, by itself: you get back only a short summary, and you don't show or write the answer again.",
                     ["question": .object(["type": .string("STRING"), "description": .string("The question, complete and self-contained, as the user means it.")]),

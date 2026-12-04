@@ -245,6 +245,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
         case link(PageLink)
         /// Covers what is under it, ink included, until it is tapped.
         case tape(TapeColor)
+        /// A graph of functions of x.
+        case graph(FunctionGraph)
         /// Made by a newer version; kept as read and not drawn.
         case unknown
     }
@@ -290,6 +292,11 @@ struct PageItem: Sendable, Hashable, Identifiable {
 
     var tape: TapeColor? {
         if case .tape(let color) = content { return color }
+        return nil
+    }
+
+    var graph: FunctionGraph? {
+        if case .graph(let graph) = content { return graph }
         return nil
     }
 
@@ -425,6 +432,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
             }
         case ("tape", _, _):
             content = object["tint"]?.stringValue.flatMap(TapeColor.init(rawValue:)).map(Content.tape) ?? .unknown
+        case ("graph", _, _):
+            content = FunctionGraph(object: object).map(Content.graph) ?? .unknown
         default: content = .unknown
         }
         raw = object
@@ -479,6 +488,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
         case .tape(let color):
             object["kind"] = .string("tape")
             object["tint"] = .string(color.rawValue)
+        case .graph(let graph):
+            graph.write(into: &object)
         case .unknown:
             break
         }

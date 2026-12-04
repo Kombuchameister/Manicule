@@ -139,6 +139,9 @@ final class PageItemView: UIView {
             accessibilityValue = isLifted ? String(localized: "Lifted") : String(localized: "Covering")
             accessibilityTraits = .button
             accessibilityHint = String(localized: "Lifts the tape or puts it back. Touch and hold to move or resize.")
+        case .graph(let graph):
+            accessibilityLabel = graph.spoken
+            accessibilityHint = String(localized: "Touch and hold to move or resize. Select it to edit the functions.")
         case .unknown:
             isAccessibilityElement = false
         }
@@ -169,6 +172,8 @@ final class PageItemView: UIView {
             PageLinkArt.draw(title: linkTitle, kind: link.kind, resolved: linkResolved, in: ctx, rect: rect)
         case .tape(let color):
             TapeArt.draw(color, lifted: isLifted, in: ctx, rect: rect)
+        case .graph(let graph):
+            GraphArt.draw(graph, in: ctx, rect: rect, onDark: onDark)
         case .image, .unknown:
             break
         }

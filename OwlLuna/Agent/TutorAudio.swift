@@ -328,13 +328,16 @@ final class TutorAudio: @unchecked Sendable {
 enum TutorError: LocalizedError {
     case noMicrophone
     case noKey
+    case noServer
     case microphoneDenied
     case engineStopped
 
     var errorDescription: String? {
         switch self {
         case .noMicrophone: String(localized: "No microphone is available.")
-        case .noKey: String(localized: "Add your Gemini API key in Settings → Tutor.")
+        case .noKey: TutorSettings.liveProvider == .gemini ? String(localized: "Add your Gemini API key in Settings → Assistant.")
+                                                           : String(localized: "Add the API key for \(TutorSettings.liveProvider.title) in Settings → Assistant.")
+        case .noServer: String(localized: "Set the live voice server's address and model in Settings → Assistant.")
         case .microphoneDenied: String(localized: "The tutor needs the microphone. Allow it in the Settings app.")
         case .engineStopped: String(localized: "The audio engine stopped right after starting.")
         }

@@ -5,6 +5,10 @@ import SwiftUI
 struct TutorSettingsSection: View {
     @AppStorage(TutorSettings.styleKey) private var style = TutorSettings.Style.assistant
     @AppStorage(TutorSettings.voiceKey) private var voice = TutorSettings.defaultVoice
+    @AppStorage(TutorSettings.liveProviderKey) private var liveProvider = LiveVoiceProvider.gemini
+    @AppStorage(TutorSettings.realtimeVoiceKey) private var realtimeVoice = ""
+    @AppStorage(TutorSettings.liveModelKey) private var liveModel = ""
+    @AppStorage(TutorSettings.liveURLKey) private var liveURL = ""
     @AppStorage(TutorSettings.thinksKey) private var thinksHarder = false
     @AppStorage(TutorSettings.thinkerKey) private var thinker = TutorSettings.Thinker.gemini
     @State private var chatGPT = ChatGPTAuth.saved
@@ -19,7 +23,7 @@ struct TutorSettingsSection: View {
     @FocusState private var keyFocused: Bool
 
     var body: some View {
-        SettingsSection("Assistant", note: "The assistant talks with you about the page on screen, using Google's Gemini 4 Live. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger model that thinks them through, which can take a minute or two: a Gemini model on the same key, or the model Codex offers on your ChatGPT Plus or Pro plan, counted against that plan's limits.") {
+        SettingsSection("Assistant", note: "The assistant talks with you about the page on screen, using Google's Gemini 4 Live, OpenAI's Realtime API, or another server that speaks the Realtime protocol, such as xAI's Grok voice at wss://api.x.ai/v1/realtime. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger model that thinks them through, which can take a minute or two: a Gemini model on the same key, or the model Codex offers on your ChatGPT Plus or Pro plan, counted against that plan's limits.") {
             VStack(alignment: .leading, spacing: Space.x2) {
                 Text(hasKey ? "Gemini API Key: saved" : "Gemini API Key")
                 HStack(spacing: Space.x2) {
@@ -52,8 +56,26 @@ struct TutorSettingsSection: View {
             SettingsChoiceRow(title: "Style", value: style.title, selection: $style) {
                 ForEach(TutorSettings.Style.allCases) { Text($0.title).tag($0) }
             }
-            SettingsChoiceRow(title: "Voice", value: voice, selection: $voice) {
-                ForEach(TutorSettings.voices, id: \.self) { Text($0).tag($0) }
+            SettingsChoiceRow(title: "Live Voice", value: liveProvider.title, selection: $liveProvider) {
+                ForEach(LiveVoiceProvider.allCases) { Text($0.title).tag($0) }
+            }
+            if liveProvider == .gemini {
+                SettingsChoiceRow(title: "Voice", value: voice, selection: $voice) {
+                    ForEach(TutorSettings.voices, id: \.self) { Text($0).tag($0) }
+                }
+            } else {
+                if liveProvider == .openAI {
+                    KeyRow(title: "OpenAI API Key", account: nil, provider: .openAI)
+                } else {
+                    SettingsTextRow(title: "Realtime Server Address", prompt: "wss://api.x.ai/v1/realtime", text: $liveURL,
+                                    identifier: "settings.tutor.live.url")
+                    KeyRow(title: "Realtime Server Key", account: TutorSettings.liveKeyAccount)
+                }
+                SettingsTextRow(title: "Realtime Model", prompt: liveProvider.defaultModel.isEmpty ? "grok-voice, gpt-realtime, …" : liveProvider.defaultModel,
+                                text: $liveModel, identifier: "settings.tutor.live.model")
+                SettingsChoiceRow(title: "Voice", value: TutorSettings.liveVoice, selection: $realtimeVoice) {
+                    ForEach(liveProvider.voices, id: \.self) { Text($0).tag($0) }
+                }
             }
             Toggle("Think Harder", isOn: $thinksHarder)
                 .accessibilityIdentifier("settings.tutor.thinks")
