@@ -1087,6 +1087,19 @@ private final class MathSetter {
     }
 
     private func scripts(_ base: MathNode, sub: [MathNode]?, sup: [MathNode]?, _ style: MathStyle) -> (box: MathBox, kind: MathKind?) {
+        if let sup, !sup.isEmpty, sup.allSatisfy(\.isPrime), !takesLimits(base, style) {
+            // A prime glyph is drawn raised already: set as a superscript it went up twice and came apart from its letter.
+            // It follows the letter at the letter's size instead, as in print.
+            var (box, kind) = sub == nil ? atom(base, style) : scripts(base, sub: sub, sup: nil, style)
+            let primes = list(sup, style)
+            box.add(primes, x: box.width + max(box.italic, 0))
+            box.width += max(box.italic, 0) + primes.width
+            box.italic = 0
+            box.accent = nil
+            box.single = false
+            box.isOperator = false
+            return (box, kind)
+        }
         let (nucleus, kind) = atom(base, style)
         let over = sup.map { list($0, style.sup) }, under = sub.map { list($0, style.sub) }
         if takesLimits(base, style) { return (limits(nucleus, over: over, under: under, style), kind) }

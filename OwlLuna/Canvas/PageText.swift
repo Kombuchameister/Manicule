@@ -169,6 +169,19 @@ extension TextBox {
             manager.addTextContainer(container)
             storage.addLayoutManager(manager)
         }
+
+        /// The height the lines take, as the layout manager sets them.
+        var height: CGFloat {
+            manager.ensureLayout(for: container)
+            return manager.usedRect(for: container).height
+        }
+
+        /// Draws the words, with `origin` the box's top left, in the current UIKit context.
+        func draw(at origin: CGPoint) {
+            let glyphs = manager.glyphRange(for: container)
+            manager.drawBackground(forGlyphRange: glyphs, at: origin)
+            manager.drawGlyphs(forGlyphRange: glyphs, at: origin)
+        }
     }
 
     /// A list's lines start with their marker and a tab across to the indent the rest of the line keeps to, each tab joined
@@ -193,7 +206,7 @@ extension TextBox {
             words[.paragraphStyle] = paragraph
             let text = NSMutableAttributedString(string: string, attributes: words)
             if words.count > 3 { Self.plainNewlines(in: text) }
-            return Typeset(text: text, font: font, formulas: setsMath ? Self.setMath(in: text, font: font, room: width) : [])
+            return Typeset(text: text, font: font, formulas: setsMath ? Self.setMath(in: text, font: font, room: width, centresDisplays: true) : [])
         }
         let lines = (string as NSString).components(separatedBy: "\n"), numbers = Self.numbers(of: lines)
         let side = Self.checkSide(font), gap = font.pointSize * 0.4
@@ -248,7 +261,9 @@ extension TextBox {
     }
 
     /// Stands each formula in for an attachment its size and shows `\$` as `$`; one that can't be set stays as typed.
-    private static func setMath(in text: NSMutableAttributedString, font: UIFont, room: CGFloat?) -> [Formula] {
+    /// With `centresDisplays`, a `$$…$$` on a line of its own (save for punctuation after it) is centred, with a little room
+    /// above and below, as a displayed equation is in print.
+    private static func setMath(in text: NSMutableAttributedString, font: UIFont, room: CGFloat?, centresDisplays: Bool = false) -> [Formula] {
         let runs = MathRun.find(in: text.string as NSString)
         guard !runs.isEmpty else { return [] }
         let size = MathFormula.size(beside: font)
@@ -259,7 +274,8 @@ extension TextBox {
                 text.replaceCharacters(in: range, with: "$")
             } else if let math = MathFormula(run.source, size: size, display: run.display, textFont: font) {
                 var look = text.attributes(at: range.location, effectiveRange: nil)
-                let fit = room.map { min(1, max($0, 1) / math.width) } ?? 1
+                // A displayed equation leaves room for the full stop or comma that usually follows it.
+                let fit = room.map { min(1, max($0 - (run.display ? font.pointSize * 0.6 : 0), 1) / math.width) } ?? 1
                 let stand = NSTextAttachment()
                 stand.image = UIImage()
                 stand.bounds = CGRect(x: 0, y: -math.descent * fit, width: math.width * fit, height: (math.ascent + math.descent) * fit)
@@ -267,12 +283,28 @@ extension TextBox {
                 look[.underlineStyle] = nil
                 text.replaceCharacters(in: range, with: NSAttributedString(string: "\u{FFFC}", attributes: look))
                 formulas.append(Formula(location: range.location, math: math, fit: fit, color: look[.foregroundColor] as? UIColor ?? .black))
+                if centresDisplays, run.display { centre(at: range.location, in: text, font: font) }
             } else {
                 continue
             }
             shift += range.length - 1
         }
         return formulas
+    }
+
+    /// Centres the paragraph holding the formula at `location` when the formula is all there is on it besides punctuation.
+    private static func centre(at location: Int, in text: NSMutableAttributedString, font: UIFont) {
+        let string = text.string as NSString
+        let paragraph = string.paragraphRange(for: NSRange(location: location, length: 1))
+        let rest = string.substring(with: paragraph).replacingOccurrences(of: "\u{FFFC}", with: "", options: [], range: nil)
+        guard rest.unicodeScalars.allSatisfy({ CharacterSet.whitespacesAndNewlines.contains($0) || ".,;:".unicodeScalars.contains($0) }),
+              string.substring(with: paragraph).filter({ $0 == "\u{FFFC}" }).count == 1,
+              let style = (text.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+        else { return }
+        style.alignment = .center
+        style.paragraphSpacingBefore = font.pointSize * 0.3
+        style.paragraphSpacing = font.pointSize * 0.3
+        text.addAttribute(.paragraphStyle, value: style, range: paragraph)
     }
 
     /// The returns between lines are neither underlined nor washed.
@@ -335,9 +367,12 @@ extension TextBox {
     /// An empty box, or one ending in a return, is as tall as the line the caret sits on; `typed`, as the editor holds it.
     func height(width: CGFloat, typed: Bool = false) -> CGFloat {
         let measured = string.isEmpty || string.hasSuffix("\n") ? string + " " : string
-        let bounds = typeset(measured, color: .black, typed: typed, width: width).text
-            .boundingRect(with: CGSize(width: max(width, 1), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        return max(bounds.height, font().lineHeight).rounded(.up)
+        let set = typeset(measured, color: .black, typed: typed, width: width)
+        // Formulas are placed by a layout manager, so a box with them is measured and drawn by the same one.
+        let height = set.formulas.isEmpty
+            ? set.text.boundingRect(with: CGSize(width: max(width, 1), height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height
+            : Layout(set.text, width: width).height
+        return max(height, font().lineHeight).rounded(.up)
     }
 
     /// The width its longest line wants, for a box that hasn't been given one.
@@ -353,11 +388,18 @@ extension TextBox {
         guard !string.isEmpty else { return }
         let color = tint.color(onDark: onDark)
         let set = typeset(string, color: color, highlight: highlight?.color(onDark: onDark), scale: scale, markersOnly: markersOnly, width: rect.width)
+        // Words and formulas are laid out once, by one layout manager: drawn as a string, the words were laid out apart from
+        // where the formulas were placed, and the two drifted apart down a long paragraph.
+        let shared = set.formulas.isEmpty ? nil : Layout(set.text, width: rect.width)
         UIGraphicsPushContext(ctx)
-        set.text.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        if let shared {
+            shared.draw(at: rect.origin)
+        } else {
+            set.text.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        }
         UIGraphicsPopContext()
         guard !set.checks.isEmpty || !set.formulas.isEmpty else { return }
-        let layout = Layout(set.text, width: rect.width)
+        let layout = shared ?? Layout(set.text, width: rect.width)
         for check in checkboxes(set, width: rect.width, layout: layout) {
             Self.drawCheckbox(check.box.offsetBy(dx: rect.minX, dy: rect.minY), ticked: checked.contains(check.line), color: color, in: ctx)
         }

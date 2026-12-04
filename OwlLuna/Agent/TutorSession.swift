@@ -74,6 +74,8 @@ final class TutorSession: AudioSessionUser {
     /// How long a request may go without a reply before the panel stops saying the assistant is on it.
     private static let replyWait: Duration = .seconds(45)
     private(set) var lines: [Line] = []
+    /// How many of the lines are in the log already.
+    private var loggedLines = 0
     var isMuted = false { didSet { audio?.isMuted = isMuted } }
     /// Sends a new picture whenever the writing on the page settles, so the tutor can follow along.
     var watchesWriting = false { didSet { if watchesWriting != oldValue { watchChanged() } } }
@@ -257,6 +259,7 @@ final class TutorSession: AudioSessionUser {
         resumingEarlier = canResume && resumeHandle != nil && endedAt.map { Date.now.timeIntervalSince($0) < Self.resumeWindow } == true
         if !resumingEarlier {
             lines = []
+            loggedLines = 0
             startedAt = .now
             resumeHandle = nil
         }
@@ -299,6 +302,7 @@ final class TutorSession: AudioSessionUser {
         guard !isActive else { return }
         acknowledgeFailure()
         lines = []
+        loggedLines = 0
         resumeHandle = nil
         startedAt = nil
         canResume = false
@@ -395,6 +399,7 @@ final class TutorSession: AudioSessionUser {
             audio?.flush()
             state = .listening
         case .turnComplete(let more):
+            logExchange()
             TutorLog.write("Turn complete: \(audioThisTurn) pieces of voice\(audio.map { ", engine stats: mic chunks \($0.currentStats.chunksSent), queued \($0.currentStats.buffersQueued), played \($0.currentStats.buffersPlayed)" } ?? "").")
             audioThisTurn = 0
             replyOpen = false
@@ -455,6 +460,15 @@ final class TutorSession: AudioSessionUser {
             } else {
                 fail(reason ?? String(localized: "The connection to Gemini closed."))
             }
+        }
+    }
+
+    /// What the user and the assistant said in the turn just ended, for the log, so a session can be read back later.
+    private func logExchange() {
+        let fresh = lines[min(loggedLines, lines.count)...]
+        loggedLines = lines.count
+        for line in fresh where line.speaker == .student || line.speaker == .tutor {
+            TutorLog.write("\(line.speaker == .student ? "User" : "Assistant") said: \(line.text.prefix(400))")
         }
     }
 
@@ -761,8 +775,10 @@ final class TutorSession: AudioSessionUser {
         if work != .none { work = .none }
     }
 
-    /// Asks the thinking model, with the page as the user sees it, and gives its answer back to the live model.
-    private func thinkHard(_ question: String, context: String, wholeNotebook: Bool) async -> JSONValue {
+    /// Asks the thinking model, with the page as the user sees it, and puts its answer in the panel or on the page itself.
+    /// The live model used to copy the answer out with show_math or write_text, and often put it in the panel when the user
+    /// had asked for the page; it gets back only the start of the answer, to say what was found.
+    private func thinkHard(_ question: String, context: String, wholeNotebook: Bool, onPage: Bool) async -> JSONValue {
         let started = Date.now
         var pictures: [Data] = []
         var seen = ""
@@ -784,12 +800,29 @@ final class TutorSession: AudioSessionUser {
             case .gemini:
                 try await DeepThinker(apiKey: TutorKey.read() ?? "").answer(question: question, context: context, pictures: pictures, seen: seen)
             }
-            TutorLog.write("\(model) answered in \(Int(Date.now.timeIntervalSince(started))) s, \(text.count) characters.")
-            return .object(["answer": .string(text)])
+            TutorLog.write("\(model) answered in \(Int(Date.now.timeIntervalSince(started))) s, \(text.count) characters; it goes \(onPage ? "on the page" : "in the panel").")
+            let gist = String(text.prefix(1_200))
+            if onPage, let written = await writeOnPage(text) {
+                return .object(["delivered": .string("Written on the page, \(written). Don't write or show it again; say in a sentence or two what it found."),
+                                "answer_start": .string(gist)])
+            }
+            append(Self.delimited(text), by: .shown)
+            return .object(["delivered": .string(onPage ? "It couldn't go on the page, so it is in the panel; say so." : "Shown in the panel. Don't show it again; say in a sentence or two what it found."),
+                            "answer_start": .string(gist)])
         } catch {
             TutorLog.write("Thinking harder failed after \(Int(Date.now.timeIntervalSince(started))) s: \(error.localizedDescription)")
             return .object(["error": .string("The thinking model couldn't answer: \(error.localizedDescription). Answer as well as you can yourself, and say so.")])
         }
+    }
+
+    /// Writes a long answer on the page showing, below the latest writing, about as wide as the page shows; nil with no page.
+    private func writeOnPage(_ text: String) async -> String? {
+        if frame == nil { await sendPicture(force: true) }
+        guard let frame else { return nil }
+        let placed = await placeText(text, math: false, place: "below", at: nil, width: 900, size: nil, frame: frame)
+        layer.add(placed.shape, on: frame.pageID)
+        append("(\(Tool.write.spoken))", by: .note)
+        return placed.landed
     }
 
     private func run(_ call: GeminiLiveClient.Call) async -> JSONValue {
@@ -801,7 +834,8 @@ final class TutorSession: AudioSessionUser {
         }
         if tool == .thinkHard {
             guard let question = args["question"]?.stringValue, !question.isEmpty else { return Self.badArguments }
-            return await thinkHard(question, context: args["context"]?.stringValue ?? "", wholeNotebook: args["pages"]?.stringValue == "notebook")
+            return await thinkHard(question, context: args["context"]?.stringValue ?? "", wholeNotebook: args["pages"]?.stringValue == "notebook",
+                                   onPage: args["deliver"]?.stringValue == "page")
         }
         if tool == .show {
             guard let text = args["text"]?.stringValue, !text.isEmpty else { return Self.badArguments }
@@ -1521,12 +1555,14 @@ final class TutorSession: AudioSessionUser {
             declare(.erase, "Erase one of your marks by its id.", ["id": .object(["type": .string("STRING")])], required: ["id"]),
             declare(.clear, "Erase all of your marks."),
         ] + (thinks ? [
-            declare(.thinkHard, "Hand a question to a stronger model that thinks it through at length, and get back its full answer in TeX. Takes up to a minute or two. Use it for any derivation, proof, calculation or explanation that needs care, then put the answer in the panel or on the page as the user wants.",
+            declare(.thinkHard, "Hand a question to a stronger model that thinks it through at length. Takes up to a minute or two. The app puts its full answer where deliver says, by itself: you get back only a short summary, and you don't show or write the answer again.",
                     ["question": .object(["type": .string("STRING"), "description": .string("The question, complete and self-contained, as the user means it.")]),
+                     "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
+                                         "description": .string("Where the answer goes: page when the user asked for it in the note, on the page, written down or written out; panel otherwise.")]),
                      "context": .object(["type": .string("STRING"), "description": .string("Optional. What from the conversation or the page the answer depends on: notation, conventions, what the user has written, what was said before.")]),
                      "pages": .object(["type": .string("STRING"), "enum": .array([.string("screen"), .string("notebook")]),
                                        "description": .string("Optional. screen (the default) sends the part of the page on screen; notebook sends every page with writing as well, for a question that depends on other pages or the notes as a whole.")])],
-                    required: ["question"]),
+                    required: ["question", "deliver"]),
         ] : [])
     }
 
@@ -1541,10 +1577,10 @@ final class TutorSession: AudioSessionUser {
     think it through, then call think_hard straight away with the full question and the context it needs. Give pages \
     "notebook" when the answer depends on other pages, earlier work or the user's notes as a whole, or when you aren't sure; \
     leave it out for a question about what is on screen. Don't say you are \
-    working on something without calling it. When the answer comes back, put it in the panel with show_math, or on the page \
-    with write_text if the user asked for it there, copying the answer as it is, layout included, without shortening it or \
-    running it together; then say in a sentence or two what it found. If think_hard fails, say so in a few words and answer \
-    yourself.
+    working on something without calling it. Set deliver to "page" whenever the user wants the answer in the note, on the \
+    page, written down or written out; otherwise "panel". The app puts the whole answer there itself, so don't call \
+    show_math or write_text with it afterwards: when it comes back, say in a sentence or two what it found and where it is. \
+    If think_hard fails, say so in a few words and answer yourself.
     """
 
     /// The default: a colleague for a working physicist, who answers rather than teaches.
@@ -1577,7 +1613,9 @@ final class TutorSession: AudioSessionUser {
     between dollar signs, $$…$$ for displayed equations, one step per line, the final result last. Never read a long formula aloud; \
     say briefly what you found and show it. For aligned steps use $$\\begin{aligned} … \\end{aligned}$$ with double dollar signs.
 
-    The page: write or draw on the page only when the user asks for it there. Your marks go on a red layer the user keeps, \
+    The page: write or draw on the page only when the user asks for it there. "In the note", "on the page", "write it \
+    down", "write it out" and the like all mean the page: then use write_text or write_math instead of show_math, not as \
+    well, and keep doing so for what follows until they say otherwise. Your marks go on a red layer the user keeps, \
     dismisses or drags elsewhere. Use write_math for a formula (TeX without dollar signs) and write_text for words. Say where with \
     place: "below" puts it on its own line under the writing it is about; "right" puts it beside that writing, to its right, \
     top-aligned, like a derivation next to a system of equations; "continue" carries on the user's own line right after its end, \
