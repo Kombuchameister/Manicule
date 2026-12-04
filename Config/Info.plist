@@ -21,16 +21,16 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.owais.OwlLuna</string>
+			<string>com.freyphilipp.Manicule</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>owlluna</string>
+				<string>manicule</string>
 			</array>
 		</dict>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>OwlLunaAppGroup</key>
+	<key>ManiculeAppGroup</key>
 	<string>$(APP_GROUP)</string>
 	<key>UIBackgroundModes</key>
 	<array>
@@ -49,14 +49,14 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>OwlLuna backup</string>
+			<string>Manicule backup</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.owais.owlluna.backup</string>
+			<string>com.freyphilipp.manicule.backup</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
-					<string>owllunabackup</string>
+					<string>maniculebackup</string>
 					<string>scribebackup</string>
 				</array>
 			</dict>
@@ -68,14 +68,14 @@
 				<string>public.composite-content</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>OwlLuna notebook</string>
+			<string>Manicule notebook</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.owais.owlluna.notebook</string>
+			<string>com.freyphilipp.manicule.notebook</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
 				<array>
-					<string>owlluna</string>
+					<string>manicule</string>
 				</array>
 			</dict>
 		</dict>
@@ -85,9 +85,9 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>OwlLuna notebook</string>
+			<string>Manicule notebook</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.owais.owlluna.notebook-reference</string>
+			<string>com.freyphilipp.manicule.notebook-reference</string>
 		</dict>
 		<dict>
 			<key>UTTypeConformsTo</key>
@@ -95,9 +95,9 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>OwlLuna page</string>
+			<string>Manicule page</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.owais.owlluna.page-reference</string>
+			<string>com.freyphilipp.manicule.page-reference</string>
 		</dict>
 		<dict>
 			<key>UTTypeConformsTo</key>
@@ -105,29 +105,9 @@
 				<string>public.data</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>OwlLuna tab</string>
+			<string>Manicule tab</string>
 			<key>UTTypeIdentifier</key>
-			<string>com.owais.owlluna.tab-reference</string>
-		</dict>
-	</array>
-	<key>UTImportedTypeDeclarations</key>
-	<array>
-		<dict>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-			</array>
-			<key>UTTypeDescription</key>
-			<string>OwlLuna backup</string>
-			<key>UTTypeIdentifier</key>
-			<string>com.owais.swiftscribe.backup</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>scribebackup</string>
-				</array>
-			</dict>
+			<string>com.freyphilipp.manicule.tab-reference</string>
 		</dict>
 	</array>
 </dict>

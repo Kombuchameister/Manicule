@@ -1,11 +1,11 @@
 name: Feature request
-description: Ask for something OwlLuna doesn't do yet.
+description: Ask for something Manicule doesn't do yet.
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the idea. Look through the [existing issues](https://github.com/owaisazmal/OwlLuna/issues) first, in case someone has asked already.
+        Thanks for the idea. Look through the [existing issues](https://github.com/Kombuchameister/NotetakingApp/issues) first, in case someone has asked already.
 
         **Issues are public.** Leave out anything private, such as a page from your notebook.
 
@@ -21,6 +21,6 @@ body:
     id: today
     attributes:
       label: How do you do it today?
-      description: In OwlLuna, in another app or on paper, and what gets in the way. If you can't do it at all yet, say so.
+      description: In Manicule, in another app or on paper, and what gets in the way. If you can't do it at all yet, say so.
     validations:
       required: true

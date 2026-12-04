@@ -1,21 +1,29 @@
-# OwlLuna
+# Manicule
 
-[![CI](https://github.com/owaisazmal/OwlLuna/actions/workflows/ci.yml/badge.svg)](https://github.com/owaisazmal/OwlLuna/actions/workflows/ci.yml)
+[![CI](https://github.com/Kombuchameister/NotetakingApp/actions/workflows/ci.yml/badge.svg)](https://github.com/Kombuchameister/NotetakingApp/actions/workflows/ci.yml)
 
 **A free, open-source handwritten notes app for iPad, iPhone and Mac. No subscriptions, no ads, no tracking.**
 
-OwlLuna is built only on Apple frameworks (SwiftUI, PencilKit, PDFKit, Vision, SwiftData). Your notes stay on your device, with a copy in your own private iCloud storage if you turn sync on.
+Manicule is built only on Apple frameworks (SwiftUI, PencilKit, PDFKit, Vision, SwiftData), with no third-party packages. Your notes stay on your device, with a copy in your own private iCloud storage if you turn sync on. The one exception is the assistant: if you connect an AI provider, what you ask it about goes to that provider (see [Privacy](#privacy)).
 
-## Try the beta
+## Where it comes from
 
-OwlLuna is in a free TestFlight beta. No Mac is needed.
+Manicule began as a fork of [OwlLuna](https://github.com/owaisazmal/OwlLuna) by Owais Khan, and has grown its own way since: a live assistant that reads along and answers beside your notes, Ask Your Notes, handwritten maths to TeX, function graphs and more. OwlLuna's MIT license and copyright notice come with it, in [LICENSE](LICENSE) and in the app's Settings › About › Acknowledgements.
 
-1. On an iPad with iPadOS 18 or later, install TestFlight from the App Store.
-2. Open <https://testflight.apple.com/join/68jmH6R7> on that iPad. TestFlight offers to install OwlLuna.
+A manicule is the little pointing hand ☞ readers once drew in the margins of books: *look here, this matters*.
 
-The App Store version comes later. To build it yourself, see [Getting started](#getting-started).
+To build it yourself, see [Getting started](#getting-started).
 
 ## Features
+
+### Assistant
+
+On iPad and iPhone (not in the Mac build):
+
+- A live assistant that reads along as you write and answers beside your notes, by voice or in a panel. Its answers sit on a layer of their own that you keep or dismiss.
+- Ask Your Notes: questions answered from your notebooks, naming the model that answered.
+- Handwritten maths to TeX.
+- Bring your own provider in Settings: Gemini, a ChatGPT plan, the OpenAI API, Claude (Anthropic) or any OpenAI-compatible service. Keys are kept in the device's keychain.
 
 ### Writing
 
@@ -96,7 +104,11 @@ The App Store version comes later. To build it yourself, see [Getting started](#
 
 ## Privacy
 
-OwlLuna has no accounts and no analytics. Handwriting, speech and printed text are read on the device. Transcription runs only when you ask, and only if the device can do it without a server. Translation and study guides also run on the device. The calendar is read only for today's events, and the camera only while you scan.
+Manicule has no accounts and no analytics.
+
+The assistant is the only part of the app that sends your notes anywhere, and only once you connect an AI provider in Settings. What a feature works with (the text of your pages, a picture of the page or area you point it at, or your voice in a live session) then goes straight from your device to that provider, under the provider's own terms. Nothing passes through a server of this project, because there isn't one. With the on-device model (On This iPad), or with no provider set up, nothing is sent.
+
+Everything else happens on the device. Handwriting, speech and printed text are read there. Transcription runs only when you ask, and only if the device can do it without a server. Translation and study guides also run on the device. The calendar is read only for today's events, and the camera only while you scan.
 
 On a device that has never synced, iCloud sync copies nothing until you allow it in Settings › iCloud. With it on, your library goes to the app's private container in your own iCloud. The writing history (`Library/activity.json`) is never synced, though your backups include it; Settings › Writing History turns it off or clears it.
 
@@ -105,11 +117,11 @@ The widgets read a small snapshot the app writes to its shared container on the 
 ## Getting started
 
 ```bash
-git clone https://github.com/owaisazmal/OwlLuna.git
+git clone https://github.com/Kombuchameister/NotetakingApp.git
 ```
 
 ```bash
-open OwlLuna/OwlLuna.xcodeproj
+cd NotetakingApp && open Manicule.xcodeproj
 ```
 
 To run on your iPad, copy the signing settings, which git ignores:
@@ -118,16 +130,17 @@ To run on your iPad, copy the signing settings, which git ignores:
 cp Config/Signing.local.xcconfig.example Config/Signing.local.xcconfig
 ```
 
-Set your team ID and a bundle ID prefix you own. The bundle IDs, App Group and iCloud container follow the prefix (`<prefix>.OwlLuna`, `group.<prefix>.OwlLuna`, `iCloud.<prefix>.OwlLuna`); set `APP_GROUP` or `ICLOUD_CONTAINER` if yours differ. Set the team there, not in Signing & Capabilities, which writes it into the project. A free developer account can't sign the iCloud capability: uncomment `APP_ENTITLEMENTS` and `MAC_APP_ENTITLEMENTS` in the same file and the app runs with sync shown as unavailable.
+Set your team ID and a bundle ID prefix you own. The bundle IDs, App Group and iCloud container follow the prefix (`<prefix>.Manicule`, `group.<prefix>.Manicule`, `iCloud.<prefix>.Manicule`); set `APP_GROUP` or `ICLOUD_CONTAINER` if yours differ. Set the team there, not in Signing & Capabilities, which writes it into the project. A free developer account can't sign the iCloud capability: uncomment `APP_ENTITLEMENTS` and `MAC_APP_ENTITLEMENTS` in the same file and the app runs with sync shown as unavailable.
 
 Pick your iPad and run. Only the Apple Pencil draws at first; **⋯ › Draw With › Pencil and Finger** lets a finger draw too.
 
-Run the unit tests (`OwlLunaTests`) from Xcode's Test navigator. ⌘U also runs the UI tests, which are much slower.
+Run the unit tests (`ManiculeTests`) from Xcode's Test navigator. ⌘U also runs the UI tests, which are much slower.
 
 ## Architecture
 
 ```
-OwlLuna/
+Manicule/
+├── Agent/        The assistant: AI providers, live sessions, Ask Your Notes, ChatGPT sign-in
 ├── App/          Entry point, launch, shortcuts, test-only seeds and probes
 ├── Launch/       The launch splash
 ├── Models/       Manifest types, pages, covers, paper, tools
@@ -140,26 +153,22 @@ OwlLuna/
 ├── Services/     Export, backup, iCloud sync, recognition, scanning, locks, Spotlight
 ├── Settings/     Settings and acknowledgements
 └── Resources/    Fonts and their licences, privacy manifest, string catalogs
-OwlLunaWidgets/   Widgets and Control Center buttons
+ManiculeWidgets/   Widgets and Control Center buttons
 Shared/           Code shared by the app and the widgets: the app icon art, the widget snapshot, control actions
 ```
 
 The main decisions, with measurements, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The visual system is in [docs/DESIGN.md](docs/DESIGN.md). The steps for checking features on a real iPad or Mac are in [docs/DEVICE-CHECKS.md](docs/DEVICE-CHECKS.md).
 
-- **One package per notebook.** Each notebook is `Library/<id>.owlluna/`: a `manifest.json`, one ink file per page, plus assets, thumbnails and recognised text. Saves write only changed pages, atomically, with the manifest last, off the main thread. Files that can't be read are set aside as `.corrupt`, never overwritten.
+- **One package per notebook.** Each notebook is `Library/<id>.manicule/`: a `manifest.json`, one ink file per page, plus assets, thumbnails and recognised text. Saves write only changed pages, atomically, with the manifest last, off the main thread. Files that can't be read are set aside as `.corrupt`, never overwritten.
 - **One canvas per visible page.** Pages sit in a UIKit scroll view and only the visible pages ±1 have a `PKCanvasView`, so cost follows what's on screen, not the notebook's size.
 - **One undo history.** Strokes and page changes register against the document, not the views, so undo survives canvases being recycled.
 - **One document per notebook.** Every window shares it. Closing waits for recordings, imports and the last save, and a failed save keeps the editor open.
 - **The index is a cache.** SwiftData indexes the library for sorting and search, and can always be rebuilt from the manifests.
 
-## Website
-
-The site, with its Privacy Policy and Support page, is in [`website/`](website/README.md) and is published at <https://owaisazmal.github.io/OwlLuna/>.
-
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Bugs and feature requests go in [GitHub Issues](https://github.com/owaisazmal/OwlLuna/issues). Questions, ideas and anything else go in [GitHub Discussions](https://github.com/owaisazmal/OwlLuna/discussions). Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Bugs and feature requests go in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues). Questions, ideas and anything else go in [GitHub Discussions](https://github.com/Kombuchameister/NotetakingApp/discussions). Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE), as OwlLuna's is. Keep both copyright lines in any copy.

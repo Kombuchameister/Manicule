@@ -1,4 +1,4 @@
-# Notes (OwlLuna fork)
+# Manicule (a fork of OwlLuna)
 
 ## iOS Simulator: one per branch, booted as rarely as possible
 
@@ -25,7 +25,7 @@ from 50 to 10 in four minutes.
   when the task is finished and no more simulator runs are coming, when the user is done for the day, or when the
   user asks. Say in your report that it is still booted, and its name.
 - **At most two simulators booted on the Mac at once**, counting every session's. If two are up, use the Mac, or wait.
-- **Terminate the app before running tests** on your simulator (`xcrun simctl terminate <udid> com.freyphilipp.OwlLuna`),
+- **Terminate the app before running tests** on your simulator (`xcrun simctl terminate <udid> com.freyphilipp.Manicule`),
   or the test host fails to launch.
 - Installing on the iPad (`~/AppDeploy/deploy.sh now notes`) needs no simulator. It does a full Release build in its
   own folder (a couple of minutes on a quiet Mac), so don't run it at the same time as a simulator test run. The
@@ -33,14 +33,14 @@ from 50 to 10 in four minutes.
 
 ## Tests: run them on the Mac first, no simulator
 
-Unit tests run as a native Mac (Catalyst) app through the `OwlLunaUnitTests` scheme, which leaves out the UI tests.
+Unit tests run as a native Mac (Catalyst) app through the `ManiculeUnitTests` scheme, which leaves out the UI tests.
 No simulator boots, so a targeted run takes under a minute, build included, and leaves nothing behind:
 
-    xcodebuild test -project OwlLuna.xcodeproj -scheme OwlLunaUnitTests \
+    xcodebuild test -project Manicule.xcodeproj -scheme ManiculeUnitTests \
       -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath build/mac -allowProvisioningUpdates \
       -parallel-testing-enabled NO -test-timeouts-enabled YES \
       -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 180 \
-      -only-testing:OwlLunaTests/<Class>
+      -only-testing:ManiculeTests/<Class>
 
 Use this for anything that isn't about touch, Pencil or iPad-only layout. Boot a simulator only for what the Mac
 can't show, such as UI tests and Pencil behaviour. `-allowProvisioningUpdates` is needed because the AppDeploy job
@@ -67,8 +67,8 @@ all, and the next runs hung and were killed in turn, which made it worse.
 - **Never wrap `xcodebuild test` in `timeout`** or kill it. Let xcodebuild end a hanging test itself, so it cleans up:
   `-test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 180`.
 - **Parallel testing off, every time** (`-parallel-testing-enabled NO`): no clones to leave behind.
-- **Run only the test classes the change touches** (`-only-testing:OwlLunaTests/<Class>`). Don't run the whole of
-  OwlLunaTests as a routine check. Some tests hang on a simulator:
+- **Run only the test classes the change touches** (`-only-testing:ManiculeTests/<Class>`). Don't run the whole of
+  ManiculeTests as a routine check. Some tests hang on a simulator:
   `StudyGuideTests.testTheModelOnThisMachineWritesAboutNotes` (waits on the on-device model),
   `ParityTests.testFitWidthAndFitPageEnlargeASmallerPage` (fails on its tool-tray check), and at times
   `InkRestyleCanvasTests.testATrialIsSettledWhenItsInkIsLetGoOrWorkedOn`. If you do run the whole suite, skip those

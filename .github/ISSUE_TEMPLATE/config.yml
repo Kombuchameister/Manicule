@@ -1,9 +1,9 @@
 # Blank issues stay on for what neither form fits, such as a correction to a translation.
 blank_issues_enabled: true
 contact_links:
-  - name: Support and common questions
-    url: https://owaisazmal.github.io/OwlLuna/support/
-    about: Answers about getting started, your notes and iCloud, privacy and troubleshooting.
+  - name: Getting started and privacy
+    url: https://github.com/Kombuchameister/NotetakingApp#readme
+    about: How to build the app, what it keeps on your device, and what it sends to an AI provider.
   - name: Questions and ideas
-    url: https://github.com/owaisazmal/OwlLuna/discussions
-    about: Ask how something works, talk an idea over, or show how you use OwlLuna.
+    url: https://github.com/Kombuchameister/NotetakingApp/discussions
+    about: Ask how something works, talk an idea over, or show how you use Manicule.

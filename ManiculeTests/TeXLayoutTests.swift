@@ -1,0 +1,113 @@
+import XCTest
+import UIKit
+@testable import Manicule
+
+/// Words and formulas set together, as the assistant writes a long answer: formulas sit on the words' baseline, and a
+/// displayed equation stands on its own line, centred, clear of the lines around it.
+@MainActor
+final class TeXLayoutTests: XCTestCase {
+    static let exposition = """
+    Projective Representations in Quantum Theory
+
+    1. Quantum states are rays. The vectors $|\\psi\\rangle$ and $e^{i\\theta}|\\psi\\rangle$ describe the same pure state. A continuous group connected to the identity, such as $SO(3)$, acts by unitaries. On vectors the group law takes the form
+    $$U(g)U(h)=\\omega(g,h)U(gh),\\qquad \\omega(g,h)\\in U(1).$$
+
+    2. Rephasing the representatives by $U'(g)=a(g)U(g)$ leaves the ray action unchanged and gives
+    $$\\omega'(g,h)=\\frac{a(g)a(h)}{a(gh)}\\,\\omega(g,h).$$
+    Thus the invariant is the multiplier class $[\\omega]$, not the particular phase function.
+
+    3. Because $-I$ covers the identity rotation, it acts as a scalar; because $(-I)^2=I$, that scalar is a sign:
+    $$D(-I)=\\pm I_{\\mathcal H}.$$
+    The plus sign lets $D$ descend to an ordinary representation of $SO(3)$. In the spin-$j$ representation, $J_z$ has eigenvalues $\\hbar m$ for $m=-j,-j+1,\\dots,j$, and $e^{-2\\pi i m}=(-1)^{2j}$ for every $m$. Hence
+    $$D^{(j)}(-I)=e^{-2\\pi i J_z/\\hbar}=(-1)^{2j}I_{\\mathcal H_j}.$$
+    """
+
+    private func image(_ box: TextBox, width: CGFloat) -> UIImage {
+        let height = box.height(width: width)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: width + 20, height: height + 20), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: width + 20, height: height + 20))
+            UIColor.systemBlue.withAlphaComponent(0.3).setStroke()
+            context.stroke(CGRect(x: 10, y: 10, width: width, height: height))
+            box.draw(in: context.cgContext, rect: CGRect(x: 10, y: 10, width: width, height: height), onDark: false)
+        }
+    }
+
+    /// Rows with ink in them, at scale 1, within columns `xs`.
+    private func inkedRows(_ box: TextBox, width: CGFloat, xs: Range<Int>? = nil) -> [Int] {
+        let height = box.height(width: width)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height + 40), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height + 40))
+            box.draw(in: context.cgContext, rect: CGRect(x: 0, y: 0, width: width, height: height), onDark: false)
+        }
+        guard let cg = image.cgImage, let data = cg.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return [] }
+        let columns = xs ?? 0..<cg.width
+        return (0..<cg.height).filter { y in
+            columns.contains { x in
+                let pixel = bytes + y * cg.bytesPerRow + x * cg.bitsPerPixel / 8
+                return Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2]) < 600
+            }
+        }
+    }
+
+    /// Saves pictures of the exposition, at the panel's size and the page's, to look at.
+    func testPicturesOfALongAnswer() throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TEX_PICTURES"] ?? NSTemporaryDirectory())
+        let panel = TextBox(string: TutorSession.delimited(Self.exposition), fontSize: 18)
+        try image(panel, width: 380).pngData()?.write(to: folder.appendingPathComponent("tex-panel.png"))
+        let page = AgentMark.box(TutorSession.delimited(Self.exposition), size: 18)
+        try image(page, width: 760).pngData()?.write(to: folder.appendingPathComponent("tex-page.png"))
+        print("TeX pictures in \(folder.path)")
+    }
+
+    /// A one-letter formula with no descent sits on the words' baseline: its foot level with an x's.
+    func testAFormulaSitsOnTheBaseline() {
+        let words = TextBox(string: "xx xx", fontSize: 20), mixed = TextBox(string: "xx $x$", fontSize: 20)
+        let plain = inkedRows(words, width: 300), set = inkedRows(mixed, width: 300)
+        XCTAssertFalse(plain.isEmpty)
+        XCTAssertEqual(Double(set.last ?? 0), Double(plain.last ?? 0), accuracy: 1.5, "the formula's x stands on the line")
+    }
+
+    /// Later lines of a long paragraph keep their formulas on the line: the words and the formulas are laid out once.
+    func testFormulasStayOnTheirLinesDownAParagraph() {
+        let line = "word $x$ word $y$ word $z$ word "
+        let box = TextBox(string: String(repeating: line, count: 12), fontSize: 18)
+        let width: CGFloat = 260
+        // Every row of ink belongs to a band of rows; bands are lines. Formulas drawn off their line make extra bands
+        // or join two lines into one.
+        let rows = inkedRows(box, width: width)
+        var bands: [ClosedRange<Int>] = []
+        for row in rows {
+            if let last = bands.last, row <= last.upperBound + 1 { bands[bands.count - 1] = last.lowerBound...row } else { bands.append(row...row) }
+        }
+        let tallest = bands.map { $0.count }.max() ?? 0
+        XCTAssertLessThanOrEqual(tallest, Int(UIFont.systemFont(ofSize: 18).lineHeight * 1.2), "no line runs into the next")
+    }
+
+    /// A prime stays beside its letter, no higher than the letter's own top would put it.
+    func testAPrimeIsNotRaisedTwice() throws {
+        let font = UIFont.systemFont(ofSize: 18)
+        let plain = try XCTUnwrap(MathFormula("U(g)", size: 18, display: false, textFont: font))
+        let primed = try XCTUnwrap(MathFormula("U'(g)", size: 18, display: false, textFont: font))
+        XCTAssertLessThanOrEqual(primed.ascent, plain.ascent * 1.1, "the prime isn't set as a superscript of a raised glyph")
+    }
+
+    /// A displayed equation on a line of its own is centred in the box.
+    func testADisplayedEquationIsCentred() {
+        let box = TextBox(string: "Words to the left edge\n$$a=b$$", fontSize: 18)
+        let width: CGFloat = 400
+        let all = inkedRows(box, width: width)
+        let lower = all.filter { $0 > (all.first ?? 0) + Int(UIFont.systemFont(ofSize: 18).lineHeight) + 2 }
+        XCTAssertFalse(lower.isEmpty)
+        // Ink in the left third of the second line means it wasn't centred.
+        let left = inkedRows(box, width: width, xs: 0..<120).filter { lower.contains($0) }
+        XCTAssertTrue(left.isEmpty, "the displayed equation is centred, not at the left edge")
+    }
+}

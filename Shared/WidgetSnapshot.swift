@@ -22,10 +22,10 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
     static let coverFile = "widget-cover.png"
     private static let snapshotFile = "widget.json"
 
-    /// The App Group named in Config/Signing.xcconfig, which the build writes into Info.plist as `OwlLunaAppGroup`.
+    /// The App Group named in Config/Signing.xcconfig, which the build writes into Info.plist as `ManiculeAppGroup`.
     static func appGroup(in bundle: Bundle) -> String? {
-        guard let group = bundle.object(forInfoDictionaryKey: "OwlLunaAppGroup") as? String, !group.isEmpty, !group.contains("$(") else {
-            Logger(category: "widgets").fault("OwlLunaAppGroup is missing from \(bundle.bundleIdentifier ?? "this bundle", privacy: .public)'s Info.plist, so the app and its widgets share nothing")
+        guard let group = bundle.object(forInfoDictionaryKey: "ManiculeAppGroup") as? String, !group.isEmpty, !group.contains("$(") else {
+            Logger(category: "widgets").fault("ManiculeAppGroup is missing from \(bundle.bundleIdentifier ?? "this bundle", privacy: .public)'s Info.plist, so the app and its widgets share nothing")
             return nil
         }
         return group

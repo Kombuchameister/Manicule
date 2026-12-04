@@ -60,9 +60,9 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement: the repository
-owner, [@owaisazmal](https://github.com/owaisazmal). To report privately, choose
+owner, [@Kombuchameister](https://github.com/Kombuchameister). To report privately, choose
 **Report a vulnerability** under this repository's
-[Security](https://github.com/owaisazmal/OwlLuna/security) tab; only the owner
+[Security](https://github.com/Kombuchameister/NotetakingApp/security) tab; only the owner
 can read what you send there.
 All complaints will be reviewed and investigated promptly and fairly.
 

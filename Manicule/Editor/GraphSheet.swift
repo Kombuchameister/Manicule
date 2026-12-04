@@ -1,0 +1,184 @@
+import SwiftUI
+
+/// Makes or edits a graph: the functions, each in its colour, the range of x, and y fitted or set, with the graph drawn
+/// as it will look on the page.
+struct GraphSheet: View {
+    let title: LocalizedStringKey
+    let done: (FunctionGraph) -> Void
+    @State private var graph: FunctionGraph
+    @State private var xMin: String
+    @State private var xMax: String
+    @State private var yMin: String
+    @State private var yMax: String
+    @State private var fitsY: Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @FocusState private var focused: UUID?
+
+    init(_ graph: FunctionGraph, title: LocalizedStringKey = "Graph", done: @escaping (FunctionGraph) -> Void) {
+        self.title = title
+        self.done = done
+        var start = graph
+        if start.curves.isEmpty { start.curves = [FunctionGraph.Curve(expression: "", tint: start.nextTint)] }
+        _graph = State(initialValue: start)
+        _xMin = State(initialValue: Self.text(graph.xMin))
+        _xMax = State(initialValue: Self.text(graph.xMax))
+        _yMin = State(initialValue: graph.yMin.map(Self.text) ?? "")
+        _yMax = State(initialValue: graph.yMax.map(Self.text) ?? "")
+        _fitsY = State(initialValue: graph.fixedYRange == nil)
+    }
+
+    private static func text(_ value: Double) -> String {
+        value.rounded() == value ? String(Int(value)) : String(value)
+    }
+
+    private static func number(_ text: String) -> Double? {
+        let trimmed = MathExpression.normalized(text).trimmingCharacters(in: .whitespaces)
+        if let value = Double(trimmed) { return value }
+        // "2pi", "-pi/2": anything that reads as a constant.
+        guard let expression = try? MathExpression(trimmed) else { return nil }
+        let value = expression(0)
+        return value.isFinite && expression(1) == value ? value : nil
+    }
+
+    /// The graph as the fields now set it.
+    private var shown: FunctionGraph {
+        var shown = graph
+        shown.curves = graph.curves.filter { !$0.expression.trimmingCharacters(in: .whitespaces).isEmpty }
+        shown.xMin = Self.number(xMin) ?? graph.xMin
+        shown.xMax = Self.number(xMax) ?? graph.xMax
+        shown.yMin = fitsY ? nil : Self.number(yMin)
+        shown.yMax = fitsY ? nil : Self.number(yMax)
+        return shown
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.x5) {
+                    Canvas { context, size in
+                        context.withCGContext { ctx in
+                            GraphArt.draw(shown, in: ctx, rect: CGRect(origin: .zero, size: size), onDark: scheme == .dark)
+                        }
+                    }
+                    .aspectRatio(4 / 3, contentMode: .fit)
+                    .frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement()
+                    .accessibilityLabel(Text(shown.spoken))
+                    .accessibilityIdentifier("graph.preview")
+
+                    VStack(alignment: .leading, spacing: Space.x3) {
+                        Text("Functions of x").font(.headline).foregroundStyle(Color.ink)
+                        ForEach($graph.curves) { $curve in curveRow($curve) }
+                        Button {
+                            let curve = FunctionGraph.Curve(expression: "", tint: graph.nextTint)
+                            graph.curves.append(curve)
+                            focused = curve.id
+                        } label: {
+                            Label("Add Function", systemImage: "plus")
+                        }
+                        .buttonStyle(.manicule(.secondary, compact: true))
+                        .disabled(graph.curves.count >= 6)
+                        .accessibilityIdentifier("graph.add")
+                        Text("Write them as you would on paper: x^2 - 4, 2sin(3x), sqrt(x), |x|, e^(-x), ln x, f(x) = 1/x.")
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: Space.x3) {
+                        Text("Range").font(.headline).foregroundStyle(Color.ink)
+                        rangeRow("x from", $xMin, "to", $xMax, identifier: "graph.x")
+                        Toggle("Fit y to the Curves", isOn: $fitsY)
+                            .accessibilityIdentifier("graph.fit")
+                        if !fitsY {
+                            rangeRow("y from", $yMin, "to", $yMax, identifier: "graph.y")
+                        }
+                        Toggle("Grid", isOn: $graph.showsGrid)
+                    }
+                }
+                .padding(Space.x5)
+            }
+            .background(Color.surface)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .barGround(.surface)
+            .toolbar {
+                CancelToolbarItem { dismiss() }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        done(shown)
+                        dismiss()
+                    }
+                    .buttonStyle(.manicule(.primary, inBar: true))
+                    .disabled(shown.plottable.isEmpty)
+                    .accessibilityIdentifier("graph.done")
+                }
+                .boardBackground()
+            }
+        }
+        .presentationDetents([.large])
+        .presentationBackground(Color.surface)
+    }
+
+    private func curveRow(_ curve: Binding<FunctionGraph.Curve>) -> some View {
+        let text = curve.wrappedValue.expression.trimmingCharacters(in: .whitespaces)
+        let problem: String? = text.isEmpty ? nil : {
+            do { _ = try MathExpression(text); return nil } catch let error as MathExpression.ParseError { return error.message } catch { return error.localizedDescription }
+        }()
+        return VStack(alignment: .leading, spacing: Space.x1) {
+            HStack(spacing: Space.x2) {
+                Menu {
+                    ForEach(TextBox.Tint.allCases) { tint in
+                        Button(tint.displayName) { curve.wrappedValue.tint = tint }
+                    }
+                } label: {
+                    Circle().fill(Color(uiColor: curve.wrappedValue.tint.color(onDark: scheme == .dark))).frame(width: 22, height: 22)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(Text("Colour"))
+                .accessibilityValue(Text(curve.wrappedValue.tint.displayName))
+                Text("y =").foregroundStyle(Color.textSecondary)
+                TextField("x^2 - 4", text: curve.expression)
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.asciiCapable)
+                    .focused($focused, equals: curve.wrappedValue.id)
+                    .maniculeField(focused: focused == curve.wrappedValue.id) { focused = curve.wrappedValue.id }
+                    .accessibilityIdentifier("graph.function")
+                if graph.curves.count > 1 {
+                    Button(role: .destructive) {
+                        graph.curves.removeAll { $0.id == curve.wrappedValue.id }
+                    } label: {
+                        Label("Remove", systemImage: "minus.circle").labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.plateIcon)
+                }
+            }
+            if let problem {
+                Text(problem).font(.footnote).foregroundStyle(Color.textSecondary).padding(.leading, 52)
+            }
+        }
+    }
+
+    private func rangeRow(_ from: LocalizedStringKey, _ low: Binding<String>, _ to: LocalizedStringKey, _ high: Binding<String>, identifier: String) -> some View {
+        HStack(spacing: Space.x2) {
+            Text(from)
+            TextField("", text: low)
+                .keyboardType(.numbersAndPunctuation)
+                .maniculeField()
+                .frame(maxWidth: 110)
+                .accessibilityLabel(Text(from))
+                .accessibilityIdentifier("\(identifier).min")
+            Text(to)
+            TextField("", text: high)
+                .keyboardType(.numbersAndPunctuation)
+                .maniculeField()
+                .frame(maxWidth: 110)
+                .accessibilityLabel(Text(to))
+                .accessibilityIdentifier("\(identifier).max")
+        }
+    }
+}

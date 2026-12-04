@@ -6,10 +6,6 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
-      - 'website/**'
-      - '.github/workflows/website.yml'
-      - '.github/workflows/release.yml'
-      - '.github/scripts/release-notes.py'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/dependabot.yml'
       - '.github/workflows/lint.yml'
@@ -19,10 +15,6 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
-      - 'website/**'
-      - '.github/workflows/website.yml'
-      - '.github/workflows/release.yml'
-      - '.github/scripts/release-notes.py'
       - '.github/ISSUE_TEMPLATE/**'
       - '.github/dependabot.yml'
       - '.github/workflows/lint.yml'
@@ -45,7 +37,7 @@ permissions:
   contents: read
 
 env:
-  # The Xcode the app is built and archived with; the image's default is 27.1. release.yml uses the same.
+  # The Xcode the app is built with; the image's default is 27.1.
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
@@ -66,8 +58,8 @@ jobs:
           set -o pipefail
           xcodebuild -version
           xcodebuild build-for-testing \
-            -project OwlLuna.xcodeproj \
-            -scheme OwlLuna \
+            -project Manicule.xcodeproj \
+            -scheme Manicule \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -showBuildTimingSummary \
@@ -148,14 +140,14 @@ jobs:
       - name: Unit tests
         timeout-minutes: 50
         run: |
-          python3 .github/scripts/run-tests.py Unit --select "-only-testing:OwlLunaTests" -- \
+          python3 .github/scripts/run-tests.py Unit --select "-only-testing:ManiculeTests" -- \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 600
 
       - name: UI smoke test
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         timeout-minutes: 30
         run: |
-          python3 .github/scripts/run-tests.py Smoke --beautify --select "-only-testing:OwlLunaUITests/SliceUITests/testVerticalSlice" -- \
+          python3 .github/scripts/run-tests.py Smoke --beautify --select "-only-testing:ManiculeUITests/SliceUITests/testVerticalSlice" -- \
             -retry-tests-on-failure -test-iterations 2 \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 600
 
@@ -187,8 +179,8 @@ jobs:
           set -o pipefail
           xcodebuild -version
           xcodebuild build \
-            -project OwlLuna.xcodeproj \
-            -scheme OwlLuna \
+            -project Manicule.xcodeproj \
+            -scheme Manicule \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO \
@@ -203,8 +195,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild build \
-            -project OwlLuna.xcodeproj \
-            -scheme OwlLuna \
+            -project Manicule.xcodeproj \
+            -scheme Manicule \
             -configuration Release \
             -destination 'generic/platform=macOS,variant=Mac Catalyst' \
             CODE_SIGNING_ALLOWED=NO \
@@ -272,21 +264,21 @@ jobs:
           # a rebooted simulator: a runner session that has gone slow waits a minute for the app to go idle on every step.
           - part: tests
             runs: |
-              -only-testing:OwlLunaUITests -skip-testing:OwlLunaUITests/AccessibilityAuditUITests
+              -only-testing:ManiculeUITests -skip-testing:ManiculeUITests/AccessibilityAuditUITests
             allowance: 900
             appearance: light
           # The simulator ignores XCUIDevice's appearance switch, so each part sets it before the tests start.
           - part: audits-light
             runs: |
-              -only-testing:OwlLunaUITests/AccessibilityAuditUITests/testAuditLight
-              -only-testing:OwlLunaUITests/AccessibilityAuditUITests/testAuditLightIncreaseContrast
-              -only-testing:OwlLunaUITests/AccessibilityAuditUITests/testAuditLargeText
+              -only-testing:ManiculeUITests/AccessibilityAuditUITests/testAuditLight
+              -only-testing:ManiculeUITests/AccessibilityAuditUITests/testAuditLightIncreaseContrast
+              -only-testing:ManiculeUITests/AccessibilityAuditUITests/testAuditLargeText
             allowance: 2700
             appearance: light
           - part: audits-dark
             runs: |
-              -only-testing:OwlLunaUITests/AccessibilityAuditUITests/testAuditDark
-              -only-testing:OwlLunaUITests/AccessibilityAuditUITests/testAuditDarkIncreaseContrast
+              -only-testing:ManiculeUITests/AccessibilityAuditUITests/testAuditDark
+              -only-testing:ManiculeUITests/AccessibilityAuditUITests/testAuditDarkIncreaseContrast
             allowance: 2700
             appearance: dark
     steps:
