@@ -153,6 +153,8 @@ final class EditorSession {
     var inkLook: InkLook?
     /// The card open on the page for ink, on what is caught or where bare paper was tapped. The canvas opens it.
     var inkMenu: InkMenu?
+    /// What the caught ink's card asked it to be turned into; the editor takes it up and opens the sheet for it.
+    var inkConversion: InkConversion?
     /// Whether the round loop that started the selection can still be kept as the circle it reads as.
     var canKeepHeldLoop = false
     /// The shape a tap picked up, while one is: what its card can offer for it. The canvas keeps it.
@@ -765,4 +767,14 @@ final class EditorSession {
         document.insertPages([.board(template: .dotted, color: paper.paperColor)], at: position, actionName: String(localized: "Add Whiteboard"))
         go(to: position)
     }
+}
+
+/// What caught handwriting can be turned into from its card's Convert menu.
+enum InkConversion: Equatable {
+    /// Typed text in a text box.
+    case text
+    /// Maths, read as TeX and typeset.
+    case math
+    /// A graph of the functions written.
+    case graph
 }

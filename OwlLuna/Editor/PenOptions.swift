@@ -224,6 +224,26 @@ struct StripKnob: View {
 }
 
 /// What the eraser takes, how wide it is when it takes part of a stroke, and whether it keeps to the highlighter.
+/// The lasso's options: drawn round the ink by hand, or dragged out as a box.
+struct LassoOptions: View {
+    let toolbox: Toolbox
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.x3) {
+            OwlLunaSegmentedPicker("Lasso", selection: Binding(get: { toolbox.lassoShape }, set: { toolbox.setLassoShape($0) }),
+                                   options: LassoShape.allCases) { Label($0.displayName, systemImage: $0.symbol) }
+                .accessibilityIdentifier("editor.tools.lasso.shape")
+            Text(toolbox.lassoShape == .boxed ? "Drag from one corner to the other to catch what's inside the box."
+                                               : "Draw round the ink to catch it. A straight drag catches what's in the box it spans.")
+                .font(.footnote)
+                .foregroundStyle(Color.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(Space.x4)
+        .frame(width: 344)
+    }
+}
+
 struct EraserOptions: View {
     let toolbox: Toolbox
     @Environment(\.colorScheme) private var scheme

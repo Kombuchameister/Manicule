@@ -33,6 +33,11 @@ enum InkLasso {
         return [first, CGPoint(x: last.x, y: first.y), last, CGPoint(x: first.x, y: last.y)]
     }
 
+    /// The closed rectangle a boxed lasso draws between two corners.
+    static func box(from corner: CGPoint, to point: CGPoint) -> [CGPoint] {
+        [corner, CGPoint(x: point.x, y: corner.y), point, CGPoint(x: corner.x, y: point.y), corner]
+    }
+
     /// The strokes with most of themselves inside the outline. `polygon` is in the page's own points.
     static func strokes(in drawing: PKDrawing, inside polygon: [CGPoint]) -> [Int] {
         guard polygon.count >= 3 else { return [] }
@@ -272,6 +277,8 @@ final class InkLassoOverlay: UIView {
     private let floating = UIView()
     private let grips = InkHandle.allCases.map { InkGrip(handle: $0) }
     private var path: [CGPoint] = []
+    /// Where a boxed lasso started; nil for a freeform one.
+    private var boxCorner: CGPoint?
     /// The box round what is caught, as it stands on the pages.
     private(set) var selectionBox: InkBox?
     private var lifted: [(view: UIImageView, rect: CGRect)] = []
@@ -370,12 +377,18 @@ final class InkLassoOverlay: UIView {
 
     // MARK: The lasso
 
-    func begin(at point: CGPoint) {
+    /// Begins a lasso at a point of the stack. A boxed one is the rectangle from there to wherever the drag has got.
+    func begin(at point: CGPoint, boxed: Bool = false) {
         path = [point]
+        boxCorner = boxed ? point : nil
         redraw()
     }
 
     func add(_ point: CGPoint) {
+        if let corner = boxCorner {
+            path = InkLasso.box(from: corner, to: point)
+            return redraw()
+        }
         if let last = path.last, hypot(point.x - last.x, point.y - last.y) * scale < 2 { return }
         path.append(point)
         redraw()
@@ -385,6 +398,7 @@ final class InkLassoOverlay: UIView {
     func end() -> [CGPoint] {
         defer {
             path = []
+            boxCorner = nil
             redraw()
         }
         return path

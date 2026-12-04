@@ -28,6 +28,18 @@ final class InkLassoTests: XCTestCase {
         XCTAssertEqual(InkLasso.strokes(in: drawing, inside: box), [2])
         XCTAssertEqual(InkLasso.outline(from: loop + [loop[0]]).count, 5, "a loop is used as drawn")
         XCTAssertTrue(InkLasso.outline(from: [CGPoint(x: 1, y: 1)]).isEmpty)
+
+        let boxed = InkLasso.box(from: CGPoint(x: 340, y: 420), to: CGPoint(x: 40, y: 380))
+        XCTAssertEqual(InkLasso.outline(from: boxed), boxed, "a boxed lasso is used as drawn, whichever way it was dragged")
+        XCTAssertEqual(InkLasso.strokes(in: drawing, inside: boxed), [2])
+    }
+
+    func testTheLassoShapeIsKept() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "InkLassoTests.\(UUID())"))
+        let toolbox = Toolbox(defaults: defaults)
+        XCTAssertEqual(toolbox.lassoShape, .freeform)
+        toolbox.setLassoShape(.boxed)
+        XCTAssertEqual(Toolbox(defaults: defaults).lassoShape, .boxed)
     }
 
     func testInkGivenBackWhereItWasKeepsWhereItLies() {

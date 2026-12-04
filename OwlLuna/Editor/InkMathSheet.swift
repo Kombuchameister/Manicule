@@ -5,6 +5,8 @@ import PencilKit
 /// onto the page in place of the ink, or to plot the functions it holds beside the ink.
 struct InkMathSheet: View {
     let ink: [PKDrawing]
+    /// Asked for as a graph: once read, functions are plotted straight away and the sheet closes.
+    var plotsAtOnce = false
     let replace: (String) -> Void
     let plot: ([String]) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -78,6 +80,13 @@ struct InkMathSheet: View {
                     .well(in: RoundedRectangle.plate, focused: editing)
                     .accessibilityLabel(Text("TeX"))
                     .accessibilityIdentifier("inkmath.editor")
+                if plotsAtOnce, functions.isEmpty {
+                    Text("There's no function of x here to plot. Write one like y = x^2 or f(x) = 2x + 1, or correct the TeX.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("inkmath.nothingToPlot")
+                }
                 if !functions.isEmpty {
                     Text(functions.count == 1 ? "Function to plot: \(functions[0])" : "Functions to plot: \(functions.joined(separator: ", "))")
                         .font(.footnote)
@@ -131,6 +140,10 @@ struct InkMathSheet: View {
             readLatex = reading.latex
             listed = reading.functions
             model = reading.model
+            if plotsAtOnce, !functions.isEmpty {
+                plot(functions)
+                return dismiss()
+            }
             phase = .ready
         } catch {
             problem = error.localizedDescription

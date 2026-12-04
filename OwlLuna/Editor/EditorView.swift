@@ -163,6 +163,8 @@ fileprivate struct EditorContent: View {
         let id = UUID()
         let ink: [PKDrawing]
         let beside: (pageID: UUID, bounds: CGRect)?
+        /// Asked for as a graph: plotted as soon as it is read, if it holds a function.
+        var plotsAtOnce = false
     }
 
     /// A graph being made, or the selected one being edited.
@@ -434,6 +436,8 @@ fileprivate struct EditorContent: View {
             }
             .overlay(alignment: .top) { banners.padding(.top, topTrayClearance) }
             .overlay(alignment: .top) {
+                // Every bar across the top keeps below a tray along the top, or the tray hides it.
+                Group {
                 if session.mode == .selecting || session.inkSelectionCount > 0 {
                     AnyView(inkBar)
                 } else if session.mode == .finding {
@@ -450,8 +454,9 @@ fileprivate struct EditorContent: View {
                         returnBar
                         if session.mode == .writing, session.openBoard != nil, !boardTipSeen { boardTip }
                     }
-                    .padding(.top, topTrayClearance)
                 }
+                }
+                .padding(.top, topTrayClearance)
             }
             .overlay(alignment: .bottom) {
                 if session.mode == .presenting {
@@ -541,6 +546,11 @@ fileprivate struct EditorContent: View {
     private func sheets<Content: View>(_ content: Content) -> some View {
         content
         .sheet(item: $editingNotes) { target in PresenterNotesSheet(document: document, pageID: target.id).presentationCornerRadius(Radius.sheet).appModels() }
+        .onChange(of: session.inkConversion) { _, kind in
+            guard let kind else { return }
+            session.inkConversion = nil
+            convertInk(kind)
+        }
         .sheet(item: $readingInk) { target in
             InkTextSheet(ink: target.ink) { text in
                 guard let placed = session.canvas?.replaceInkSelection(with: text) else { return }
@@ -552,7 +562,7 @@ fileprivate struct EditorContent: View {
             .appModels()
         }
         .sheet(item: $readingMath) { target in
-            InkMathSheet(ink: target.ink) { text in
+            InkMathSheet(ink: target.ink, plotsAtOnce: target.plotsAtOnce) { text in
                 guard let placed = session.canvas?.replaceInkSelection(with: text) else { return }
                 session.enter(.writing)
                 session.canvas?.select(placed)
@@ -1345,15 +1355,10 @@ fileprivate struct EditorContent: View {
                     .accessibilityIdentifier("editor.ink.keep")
             }
             if count > 0 {
-                arrangeButton("Turn into Text", "text.viewfinder") {
-                    if let ink = session.canvas?.selectedInk(), !ink.isEmpty { readingInk = InkToRead(ink: ink) }
-                }
+                arrangeButton("Turn into Text", "text.viewfinder") { convertInk(.text) }
                 .accessibilityIdentifier("editor.ink.text")
                 if AIFeatures.areAvailable {
-                    arrangeButton("Maths to TeX", "function") {
-                        guard let pieces = session.canvas?.selectedInkByPage(), let first = pieces.first else { return }
-                        readingMath = MathToRead(ink: pieces.map(\.ink), beside: (first.pageID, first.ink.bounds))
-                    }
+                    arrangeButton("Maths to TeX", "function") { convertInk(.math) }
                     .accessibilityIdentifier("editor.ink.math")
                 }
                 if flashcards.canChange(document.id) {
@@ -1383,6 +1388,17 @@ fileprivate struct EditorContent: View {
                 Button("Duplicate") { session.canvas?.duplicateInkSelection() }
                 Button("Delete") { session.canvas?.deleteInkSelection() }
             }
+        }
+    }
+
+    /// Opens the sheet that reads the caught ink as text, as maths, or as maths to plot.
+    private func convertInk(_ kind: InkConversion) {
+        switch kind {
+        case .text:
+            if let ink = session.canvas?.selectedInk(), !ink.isEmpty { readingInk = InkToRead(ink: ink) }
+        case .math, .graph:
+            guard AIFeatures.areAvailable, let pieces = session.canvas?.selectedInkByPage(), let first = pieces.first else { return }
+            readingMath = MathToRead(ink: pieces.map(\.ink), beside: (first.pageID, first.ink.bounds), plotsAtOnce: kind == .graph)
         }
     }
 
