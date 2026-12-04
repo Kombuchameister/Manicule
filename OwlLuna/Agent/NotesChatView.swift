@@ -215,7 +215,7 @@ struct NotesChatThread: View {
     }
 }
 
-/// Which model wrote an answer, such as "ChatGPT Plan · gpt-5.2-codex", and how hard it was asked to reason.
+/// Which model wrote an answer, such as "ChatGPT Plan · gpt-6-luna", and how hard it was asked to reason.
 struct ModelLine: View {
     let model: String
     let reasoning: String?

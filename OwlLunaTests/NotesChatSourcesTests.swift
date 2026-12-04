@@ -169,12 +169,45 @@ final class NotesChatSourcesTests: XCTestCase {
         XCTAssertEqual(said.model, "gpt-5.2-codex-2026-01", "the completed response names the release that answered")
         XCTAssertEqual(said.effort, "low")
         XCTAssertNil(DeepThinker.chatGPTModel(ofStream: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}").model)
-        let request = AIClient.chatGPTRequest(model: "gpt", system: "", messages: [AIMessage(role: .user, text: "Hi")])
-        XCTAssertEqual(request["reasoning"]?["effort"]?.stringValue, AIClient.chatGPTEffort)
+    }
+
+    func testAskYourNotesAndThinkHarderAskTheirPinnedModels() {
+        XCTAssertEqual(ChatGPTPin.notes, ChatGPTPin(model: "gpt-6-luna", effort: "medium"))
+        XCTAssertEqual(ChatGPTPin.thinkHarder, ChatGPTPin(model: "gpt-6.2-sol", effort: "high"))
+        let notes = AIClient.chatGPTRequest(.notes, system: "", messages: [AIMessage(role: .user, text: "Hi")])
+        XCTAssertEqual(notes["model"]?.stringValue, "gpt-6-luna")
+        XCTAssertEqual(notes["reasoning"]?["effort"]?.stringValue, "medium")
+        let harder = DeepThinker.chatGPTRequest(question: "Why?", context: "", pictures: [], seen: "")
+        XCTAssertEqual(harder["model"]?.stringValue, "gpt-6.2-sol")
+        XCTAssertEqual(harder["reasoning"]?["effort"]?.stringValue, "high")
+        // Maths to TeX goes through the same client as Ask Your Notes, so it asks the same model.
+        XCTAssertEqual(AIClient(.chatGPT).model, "gpt-6-luna")
+        XCTAssertEqual(AIClient(.chatGPT).label, "ChatGPT Plan · gpt-6-luna")
+    }
+
+    /// Codex's list as it read on 2026-12-04, cut down: Sol before Luna, a hidden model, and Luna without "ultra".
+    private let codexModels: [JSONValue] = [
+        .object(["slug": .string("gpt-6.2-sol"), "priority": .number(1), "visibility": .string("list"),
+                 "supported_reasoning_levels": .array(["low", "medium", "high", "xhigh", "max", "ultra"].map { .object(["effort": .string($0)]) })]),
+        .object(["slug": .string("gpt-reserve"), "priority": .number(4), "visibility": .string("hide")]),
+        .object(["slug": .string("gpt-6-luna"), "priority": .number(8), "visibility": .string("list"),
+                 "supported_reasoning_levels": .array(["low", "medium", "high", "xhigh", "max"].map { .object(["effort": .string($0)]) })]),
+    ]
+
+    func testAPinnedModelThePlanDoesntListFailsWithItsNameInsteadOfAnother() {
+        XCTAssertNil(ChatGPTPin.notes.problem(in: codexModels))
+        XCTAssertNil(ChatGPTPin.thinkHarder.problem(in: codexModels))
+        XCTAssertEqual(ChatGPTPin.notes.problem(in: codexModels.filter { $0["slug"]?.stringValue != "gpt-6-luna" }), "gpt-6-luna isn't among the models your ChatGPT plan offers, so it wasn't asked.")
+        XCTAssertNotNil(ChatGPTPin.thinkHarder.problem(in: []), "an empty list is not a reason to ask another model")
+        XCTAssertEqual(ChatGPTPin(model: "gpt-6-luna", effort: "ultra").problem(in: codexModels),
+                       "gpt-6-luna doesn't offer ultra reasoning on your ChatGPT plan, so it wasn't asked.")
+        XCTAssertEqual(ChatGPTPin.thinkHarder.refusal("Unsupported model", status: 400),
+                       "ChatGPT turned down gpt-6.2-sol at high reasoning: Unsupported model")
+        XCTAssertTrue(ChatGPTPin.notes.refusal("slow down", status: 429).contains("limit is reached for gpt-6-luna"))
     }
 
     func testEachProviderSaysHowHardItsModelReasons() {
-        XCTAssertEqual(AIClient(.chatGPT, model: "").reasoning, "low reasoning")
+        XCTAssertEqual(AIClient(.chatGPT, model: "").reasoning, "medium reasoning")
         XCTAssertEqual(AIClient(.gemini, model: "gemini-flash-latest").reasoning, "default thinking")
         XCTAssertEqual(AIClient(.openAI, model: "gpt-5").reasoning, "default reasoning")
         XCTAssertEqual(AIClient(.openAI, model: "o4-mini").reasoning, "default reasoning")

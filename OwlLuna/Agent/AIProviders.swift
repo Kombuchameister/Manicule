@@ -9,7 +9,7 @@ import FoundationModels
 enum AIProvider: String, CaseIterable, Identifiable, Sendable {
     /// Google's Gemini, on the same API key as the live assistant.
     case gemini
-    /// The model Codex offers on the user's ChatGPT Plus or Pro plan, after signing in.
+    /// A model from Codex's list on the user's ChatGPT Plus or Pro plan, after signing in: the one `ChatGPTPin` names.
     case chatGPT
     /// OpenAI's API, on an API key.
     case openAI
@@ -50,7 +50,8 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
         case .gemini: "gemini-flash-latest"
         case .openAI: "gpt-5"
         case .anthropic: "claude-sonnet-5-5"
-        case .custom, .chatGPT, .onDevice: ""
+        case .chatGPT: ChatGPTPin.notes.model
+        case .custom, .onDevice: ""
         }
     }
 
@@ -137,6 +138,8 @@ enum AISettings {
 
     /// The model set for a provider, or its default.
     static func model(for provider: AIProvider) -> String {
+        // A ChatGPT plan's model is pinned in the app, not set.
+        if provider == .chatGPT { return ChatGPTPin.notes.model }
         let set = UserDefaults.standard.string(forKey: modelKey(provider))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return set.isEmpty ? provider.defaultModel : set
     }
@@ -191,13 +194,10 @@ struct AIClient: Sendable {
         model.isEmpty ? provider.title : "\(provider.title) · \(model.replacingOccurrences(of: "models/", with: ""))"
     }
 
-    /// The reasoning asked of the model in Ask Your Notes and Math to TeX, as `AIAnswer.reasoning` gives it.
-    static let chatGPTEffort = "low"
-
     /// What the app sets, or leaves to the provider, for how hard the model reasons, before a reply says more.
     var reasoning: String? {
         switch provider {
-        case .chatGPT: String(localized: "\(Self.chatGPTEffort) reasoning")
+        case .chatGPT: String(localized: "\(ChatGPTPin.notes.effort) reasoning")
         // Neither is sent a level, so each thinks as its model does by default.
         case .gemini: String(localized: "default thinking")
         case .openAI: Self.reasons(model) ? String(localized: "default reasoning") : nil
@@ -276,7 +276,7 @@ struct AIClient: Sendable {
 
     // MARK: ChatGPT plan
 
-    static func chatGPTRequest(model: String, system: String, messages: [AIMessage]) -> JSONValue {
+    static func chatGPTRequest(_ pin: ChatGPTPin, system: String, messages: [AIMessage]) -> JSONValue {
         let input: [JSONValue] = messages.map { message in
             let kind = message.role == .user ? "input_text" : "output_text"
             let pictures: [JSONValue] = message.role == .user ? message.pictures.map {
@@ -286,43 +286,35 @@ struct AIClient: Sendable {
                             "content": .array(pictures + [.object(["type": .string(kind), "text": .string(message.text)])])])
         }
         return .object([
-            "model": .string(model),
+            "model": .string(pin.model),
             "instructions": .string(system),
             "input": .array(input),
-            "reasoning": .object(["effort": .string(chatGPTEffort)]),
+            "reasoning": .object(["effort": .string(pin.effort)]),
             "store": .bool(false),
             "stream": .bool(true),
         ])
     }
 
+    /// Asks the model pinned for Ask Your Notes and Maths to TeX, at its effort, once Codex's list shows the plan has it.
     private func chatGPT(system: String, messages: [AIMessage]) async throws -> AIAnswer? {
+        let pin = ChatGPTPin.notes
         let tokens = try await ChatGPTAuth.current()
         var headers = ["Authorization": "Bearer \(tokens.access)"]
         if let account = tokens.accountID, !account.isEmpty { headers["ChatGPT-Account-Id"] = account }
-        var chosen = model
-        if chosen.isEmpty {
-            var components = URLComponents(string: ChatGPTAuth.modelsEndpoint)!
-            components.queryItems = [URLQueryItem(name: "client_version", value: ChatGPTAuth.clientVersion)]
-            let list = try await Self.get(components.url!, headers: headers)
-            guard let first = DeepThinker.chooseChatGPT(from: list["models"]?.arrayValue ?? []) else {
-                throw AIFailure(message: String(localized: "ChatGPT offered no model for this plan."))
-            }
-            chosen = first
-        }
+        try await pin.check(headers: headers)
         var request = URLRequest(url: URL(string: ChatGPTAuth.responsesEndpoint)!, timeoutInterval: 180)
         request.httpMethod = "POST"
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONEncoder().encode(Self.chatGPTRequest(model: chosen, system: system, messages: messages))
+        request.httpBody = try JSONEncoder().encode(Self.chatGPTRequest(pin, system: system, messages: messages))
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw AIFailure(message: Self.problem(in: data, status: status)) }
+        guard status == 200 else { throw AIFailure(message: pin.refusal(Self.problem(in: data, status: 0), status: status)) }
         let stream = String(decoding: data, as: UTF8.self)
         let said = DeepThinker.chatGPTModel(ofStream: stream)
         return DeepThinker.chatGPTText(ofStream: stream).map {
-            AIAnswer(text: $0, model: said.model ?? chosen,
-                     reasoning: String(localized: "\(said.effort ?? Self.chatGPTEffort) reasoning"))
+            AIAnswer(text: $0, model: said.model ?? pin.model, reasoning: String(localized: "\(said.effort ?? pin.effort) reasoning"))
         }
     }
 
@@ -457,5 +449,49 @@ struct AIClient: Sendable {
     static func jsonObject(in text: String) -> JSONValue? {
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end else { return nil }
         return try? JSONDecoder().decode(JSONValue.self, from: Data(text[start...end].utf8))
+    }
+}
+
+/// What a ChatGPT plan is asked with, for each use: a model by its slug in Codex's list, and a reasoning effort. The
+/// model is never swapped for another: when the plan's list doesn't have it, or ChatGPT turns it down, the answer fails
+/// with the model's name.
+struct ChatGPTPin: Sendable, Hashable {
+    let model: String
+    let effort: String
+
+    /// Ask Your Notes, on Home and as Ask This Notebook…, and Maths to TeX.
+    static let notes = ChatGPTPin(model: "gpt-6-luna", effort: "medium")
+    /// Think Harder, when the live assistant hands it a problem.
+    static let thinkHarder = ChatGPTPin(model: "gpt-6.2-sol", effort: "high")
+
+    /// Why the plan whose Codex list is `models` can't be asked for this model at this effort, or nil when it can.
+    func problem(in models: [JSONValue]) -> String? {
+        guard let listed = models.first(where: { $0["slug"]?.stringValue == model }) else {
+            return String(localized: "\(model) isn't among the models your ChatGPT plan offers, so it wasn't asked.")
+        }
+        let efforts = (listed["supported_reasoning_levels"]?.arrayValue ?? []).compactMap { $0["effort"]?.stringValue ?? $0.stringValue }
+        if !efforts.isEmpty, !efforts.contains(effort) {
+            return String(localized: "\(model) doesn't offer \(effort) reasoning on your ChatGPT plan, so it wasn't asked.")
+        }
+        return nil
+    }
+
+    /// Reads Codex's list of models for the plan, and fails, naming the model, unless it is there at this effort.
+    func check(headers: [String: String]) async throws {
+        var components = URLComponents(string: ChatGPTAuth.modelsEndpoint)!
+        components.queryItems = [URLQueryItem(name: "client_version", value: ChatGPTAuth.clientVersion)]
+        let list: JSONValue
+        do {
+            list = try await AIClient.get(components.url!, headers: headers)
+        } catch {
+            throw AIFailure(message: String(localized: "ChatGPT's list of models couldn't be read to find \(model): \(error.localizedDescription)"))
+        }
+        if let problem = problem(in: list["models"]?.arrayValue ?? []) { throw AIFailure(message: problem) }
+    }
+
+    /// What to say when ChatGPT answers a request for this model with an error.
+    func refusal(_ message: String, status: Int) -> String {
+        status == 429 ? String(localized: "The ChatGPT plan's limit is reached for \(model): \(message)")
+                      : String(localized: "ChatGPT turned down \(model) at \(effort) reasoning: \(message)")
     }
 }
