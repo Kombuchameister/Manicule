@@ -441,11 +441,18 @@ struct AssistantPanel: View {
                 .textSelection(.enabled)
                 .accessibilityLabel(Text("You said: \(line.text)"))
         case .tutor:
-            Text(TutorSession.spoken(line.text))
-                .font(.body)
-                .foregroundStyle(Color.ink)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+            let said = TutorSession.spoken(line.text)
+            if said.contains("$") {
+                // Gemini's transcript of what it says can carry the TeX it read out; set it as formulas.
+                TeXText(text: said, size: 17)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(said)
+                    .font(.body)
+                    .foregroundStyle(Color.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
         case .shown:
             TeXText(text: line.text, size: 18)
                 .padding(Space.x3)

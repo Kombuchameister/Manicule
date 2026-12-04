@@ -6,6 +6,10 @@ struct TutorSettingsSection: View {
     @AppStorage(TutorSettings.styleKey) private var style = TutorSettings.Style.assistant
     @AppStorage(TutorSettings.voiceKey) private var voice = TutorSettings.defaultVoice
     @AppStorage(TutorSettings.thinksKey) private var thinksHarder = false
+    @AppStorage(TutorSettings.thinkerKey) private var thinker = TutorSettings.Thinker.gemini
+    @State private var chatGPT = ChatGPTAuth.saved
+    @State private var signingIn = false
+    @State private var signInProblem: String?
     @AppStorage(TutorSettings.keptColorKey) private var keptColor = TextBox.Tint.tomato
     @AppStorage(TutorSettings.thicknessKey) private var thickness = TutorSettings.Thickness.medium
     @AppStorage(TutorSettings.textSizeKey) private var textSize = TutorSettings.TextSize.handwriting
@@ -15,7 +19,7 @@ struct TutorSettingsSection: View {
     @FocusState private var keyFocused: Bool
 
     var body: some View {
-        SettingsSection("Assistant", note: "The assistant talks with you about the page on screen, using Google's Gemini 4 Live. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger Gemini model that thinks them through, which can take a minute or two.") {
+        SettingsSection("Assistant", note: "The assistant talks with you about the page on screen, using Google's Gemini 4 Live. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger model that thinks them through, which can take a minute or two: a Gemini model on the same key, or the model Codex offers on your ChatGPT Plus or Pro plan, counted against that plan's limits.") {
             VStack(alignment: .leading, spacing: Space.x2) {
                 Text(hasKey ? "Gemini API Key: saved" : "Gemini API Key")
                 HStack(spacing: Space.x2) {
@@ -54,6 +58,12 @@ struct TutorSettingsSection: View {
             Toggle("Think Harder", isOn: $thinksHarder)
                 .accessibilityIdentifier("settings.tutor.thinks")
                 .settingsRow()
+            SettingsChoiceRow(title: "Thinks With", value: thinker.title, selection: $thinker) {
+                ForEach(TutorSettings.Thinker.allCases) { Text($0.title).tag($0) }
+            }
+            if thinker == .chatGPT {
+                chatGPTRow
+            }
         }
         SettingsSection("Assistant's Marks", note: "What the assistant writes and draws stays red until you keep it, then takes the colour chosen here. Line thickness, text size and font show straight away.") {
             SettingsChoiceRow(title: "Colour When Kept", value: keptColor.displayName, selection: $keptColor) {
@@ -69,5 +79,46 @@ struct TutorSettingsSection: View {
                 ForEach(TextBox.Face.allCases) { Text($0.displayName).tag($0) }
             }
         }
+    }
+
+    /// Signed in to ChatGPT, with which plan, or a button to sign in.
+    private var chatGPTRow: some View {
+        VStack(alignment: .leading, spacing: Space.x2) {
+            HStack(spacing: Space.x2) {
+                if let chatGPT {
+                    Text(chatGPT.plan.map { "ChatGPT: signed in, \($0.capitalized) plan" } ?? "ChatGPT: signed in")
+                    Spacer()
+                    Button("Sign Out", role: .destructive) {
+                        ChatGPTAuth.save(nil)
+                        self.chatGPT = nil
+                    }
+                    .buttonStyle(.owlLuna(.secondary, compact: true))
+                } else {
+                    Text("ChatGPT")
+                    Spacer()
+                    Button(signingIn ? "Signing In…" : "Sign In with ChatGPT") {
+                        signingIn = true
+                        signInProblem = nil
+                        Task {
+                            do {
+                                chatGPT = try await ChatGPTSignIn().signIn()
+                            } catch {
+                                signInProblem = error.localizedDescription
+                            }
+                            signingIn = false
+                        }
+                    }
+                    .buttonStyle(.owlLuna(.secondary, compact: true))
+                    .disabled(signingIn)
+                    .accessibilityIdentifier("settings.tutor.chatgpt.signIn")
+                }
+            }
+            if let signInProblem {
+                Text(signInProblem).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, Space.x2)
+        .settingsRow()
+        .onAppear { chatGPT = ChatGPTAuth.saved }
     }
 }

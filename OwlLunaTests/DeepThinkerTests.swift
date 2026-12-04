@@ -27,6 +27,14 @@ final class DeepThinkerTests: XCTestCase {
         XCTAssertEqual(DeepThinker.choose(from: models), "models/gemini-4-pro-preview")
     }
 
+    func testARetiredModelPointsToItsSuccessor() {
+        let message = "This model models/gemini-4-argon is no longer available to new users. Please update your code to use models/gemini-4-carbon for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs)."
+        XCTAssertTrue(DeepThinker.isGone(message))
+        XCTAssertEqual(DeepThinker.suggested(in: message), "models/gemini-4-carbon")
+        XCTAssertNil(DeepThinker.suggested(in: "Quota exceeded."))
+        XCTAssertFalse(DeepThinker.isGone("Quota exceeded."))
+    }
+
     func testNothingUsableMeansNoChoice() {
         XCTAssertNil(DeepThinker.choose(from: [model("models/gemini-4-live", ["bidiGenerateContent"])]))
         XCTAssertNil(DeepThinker.choose(from: []))
@@ -68,5 +76,89 @@ final class DeepThinkerTests: XCTestCase {
     func testTheLiveModelIsToldToUseTheToolOnlyWhileThinkHarderIsOn() {
         XCTAssertTrue(TutorSession.instructions(for: .assistant, thinksHarder: true).contains("think_hard"))
         XCTAssertFalse(TutorSession.instructions(for: .assistant, thinksHarder: false).contains("think_hard"))
+    }
+}
+
+@MainActor
+final class ChatGPTThinkerTests: XCTestCase {
+    func testTheSignInAsksForCodesAccessWithPKCEAndComesBackToLocalhost() throws {
+        let pkce = ChatGPTAuth.PKCE.make()
+        XCTAssertEqual(pkce.verifier.count, 64)
+        XCTAssertFalse(pkce.challenge.contains("="))
+        let url = ChatGPTAuth.authorizeURL(state: "s1", pkce: pkce)
+        let items = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(url.host, "auth.openai.com")
+        XCTAssertEqual(items["redirect_uri"], "http://localhost:1455/auth/callback")
+        XCTAssertEqual(items["code_challenge"], pkce.challenge)
+        XCTAssertEqual(items["code_challenge_method"], "S256")
+        XCTAssertEqual(items["state"], "s1")
+        XCTAssertTrue(items["scope"]?.contains("offline_access") == true)
+    }
+
+    func testTheCallbackGivesItsCodeOnlyForTheSignInThatWasStarted() {
+        XCTAssertEqual(try? ChatGPTAuth.code(fromRequestLine: "GET /auth/callback?code=abc&state=s1 HTTP/1.1", state: "s1").get(), "abc")
+        XCTAssertNil(try? ChatGPTAuth.code(fromRequestLine: "GET /auth/callback?code=abc&state=other HTTP/1.1", state: "s1").get())
+        XCTAssertNil(try? ChatGPTAuth.code(fromRequestLine: "GET /favicon.ico HTTP/1.1", state: "s1").get())
+        if case .failure(let failure) = ChatGPTAuth.code(fromRequestLine: "GET /auth/callback?error=access_denied&error_description=Denied HTTP/1.1", state: "s1") {
+            XCTAssertEqual(failure.message, "Denied")
+        } else {
+            XCTFail("an error from OpenAI is a failure")
+        }
+    }
+
+    func testTheAccountAndPlanAreReadFromTheIDToken() throws {
+        func jwt(_ claims: String) -> String {
+            "e30." + ChatGPTAuth.base64URL(Data(claims.utf8)) + ".sig"
+        }
+        let response: JSONValue = .object([
+            "access_token": .string(jwt(#"{"exp": 2000000000}"#)),
+            "refresh_token": .string("r1"),
+            "id_token": .string(jwt(#"{"https://api.openai.com/auth": {"chatgpt_account_id": "acct-1", "chatgpt_plan_type": "pro"}}"#)),
+        ])
+        let tokens = try XCTUnwrap(ChatGPTAuth.tokens(from: response))
+        XCTAssertEqual(tokens.accountID, "acct-1")
+        XCTAssertEqual(tokens.plan, "pro")
+        XCTAssertEqual(tokens.refresh, "r1")
+        XCTAssertEqual(tokens.expires, Date(timeIntervalSince1970: 2_000_000_000))
+
+        let renewed = try XCTUnwrap(ChatGPTAuth.tokens(from: .object(["access_token": .string(jwt("{}")), "expires_in": .number(60)]), keeping: tokens))
+        XCTAssertEqual(renewed.refresh, "r1", "a refresh that sends no new refresh token keeps the old one")
+        XCTAssertEqual(renewed.accountID, "acct-1")
+    }
+
+    func testTheModelCodexListsFirstIsChosen() {
+        let models: [JSONValue] = [
+            .object(["slug": .string("gpt-mini"), "priority": .number(5), "visibility": .string("list")]),
+            .object(["slug": .string("gpt-hidden"), "priority": .number(0), "visibility": .string("hide")]),
+            .object(["slug": .string("gpt-best"), "priority": .number(1), "visibility": .string("list")]),
+        ]
+        XCTAssertEqual(DeepThinker.chooseChatGPT(from: models), "gpt-best")
+        XCTAssertNil(DeepThinker.chooseChatGPT(from: []))
+    }
+
+    func testTheRequestSendsPicturesAndAsksForHighReasoning() {
+        let request = DeepThinker.chatGPTRequest(model: "gpt-best", question: "Why SU(2)?", context: "", pictures: [Data([1, 2])], seen: "The screen.")
+        XCTAssertEqual(request["model"]?.stringValue, "gpt-best")
+        XCTAssertEqual(request["reasoning"]?["effort"]?.stringValue, "high")
+        XCTAssertEqual(request["stream"]?.boolValue, true)
+        XCTAssertEqual(request["store"]?.boolValue, false)
+        let content = request["input"]?.arrayValue?.first?["content"]?.arrayValue ?? []
+        XCTAssertEqual(content.first?["image_url"]?.stringValue, "data:image/jpeg;base64,AQI=")
+        XCTAssertEqual(content.last?["text"]?.stringValue, "Why SU(2)?\n\nThe screen.")
+    }
+
+    func testTheAnswerIsPiecedTogetherFromTheEventStream() {
+        let stream = """
+        event: response.created
+        data: {"type":"response.created"}
+
+        data: {"type":"response.output_text.delta","delta":"$$U = "}
+
+        data: {"type":"response.output_text.delta","delta":"e^{-i\\\\theta J}$$"}
+
+        data: {"type":"response.completed"}
+        """
+        XCTAssertEqual(DeepThinker.chatGPTText(ofStream: stream), "$$U = e^{-i\\theta J}$$")
+        XCTAssertNil(DeepThinker.chatGPTText(ofStream: "data: {\"type\":\"response.completed\"}"))
     }
 }

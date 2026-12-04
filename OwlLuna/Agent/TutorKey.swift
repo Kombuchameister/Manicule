@@ -58,6 +58,21 @@ enum TutorSettings {
 
     static var voice: String { UserDefaults.standard.string(forKey: voiceKey) ?? defaultVoice }
     static var thinksHarder: Bool { UserDefaults.standard.bool(forKey: thinksKey) }
+
+    /// Who does Think Harder's thinking: a Gemini model on the same key, or a model on the user's ChatGPT plan.
+    enum Thinker: String, CaseIterable, Identifiable {
+        case gemini, chatGPT
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .gemini: String(localized: "Gemini")
+            case .chatGPT: String(localized: "ChatGPT")
+            }
+        }
+    }
+
+    static let thinkerKey = "tutor.thinker"
+    static var thinker: Thinker { UserDefaults.standard.string(forKey: thinkerKey).flatMap(Thinker.init) ?? .gemini }
 }
 
 /// How the assistant's marks look. Thickness, text size and font show while the marks are still red; the colour is

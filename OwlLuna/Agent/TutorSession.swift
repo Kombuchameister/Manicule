@@ -763,7 +763,6 @@ final class TutorSession: AudioSessionUser {
 
     /// Asks the thinking model, with the page as the user sees it, and gives its answer back to the live model.
     private func thinkHard(_ question: String, context: String, wholeNotebook: Bool) async -> JSONValue {
-        guard let key = TutorKey.read() else { return .object(["error": .string("No API key.")]) }
         let started = Date.now
         var pictures: [Data] = []
         var seen = ""
@@ -779,7 +778,12 @@ final class TutorSession: AudioSessionUser {
         }
         TutorLog.write("Thinking harder, with \(pictures.count) picture\(pictures.count == 1 ? "" : "s"), about: \(question.prefix(200))")
         do {
-            let (text, model) = try await DeepThinker(apiKey: key).answer(question: question, context: context, pictures: pictures, seen: seen)
+            let (text, model) = switch TutorSettings.thinker {
+            case .chatGPT:
+                try await DeepThinker.answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen)
+            case .gemini:
+                try await DeepThinker(apiKey: TutorKey.read() ?? "").answer(question: question, context: context, pictures: pictures, seen: seen)
+            }
             TutorLog.write("\(model) answered in \(Int(Date.now.timeIntervalSince(started))) s, \(text.count) characters.")
             return .object(["answer": .string(text)])
         } catch {
@@ -1459,7 +1463,7 @@ final class TutorSession: AudioSessionUser {
                                       "description": .string("Optional. By default it matches the user's handwriting.")])],
                     required: ["latex"]),
             declare(.write, "Write words on the page in red, with any maths in TeX between dollar signs, like $\\frac{a}{b}$. Only when the user asks for it on the page. Placed like write_math. Returns the mark's id and where it went.",
-                    ["text": .object(["type": .string("STRING"), "description": .string("What to write. Short; one step per line.")]),
+                    ["text": .object(["type": .string("STRING"), "description": .string("What to write. Plain text, no Markdown. One step per line; for anything longer, a short title line, paragraphs separated by a blank line, and each key equation on its own line as $$…$$.")]),
                      "place": place,
                      "x": number("Optional. With place at: the left edge. Otherwise a point on the writing it is about. 0 to 1000 across the picture."),
                      "y": number("Optional. With place at: the top edge. Otherwise a point on the writing it is about. 0 to 1000 down the picture."),
@@ -1538,7 +1542,9 @@ final class TutorSession: AudioSessionUser {
     "notebook" when the answer depends on other pages, earlier work or the user's notes as a whole, or when you aren't sure; \
     leave it out for a question about what is on screen. Don't say you are \
     working on something without calling it. When the answer comes back, put it in the panel with show_math, or on the page \
-    with write_math or write_text if the user asked for it there, then say in a sentence or two what it found.
+    with write_text if the user asked for it there, copying the answer as it is, layout included, without shortening it or \
+    running it together; then say in a sentence or two what it found. If think_hard fails, say so in a few words and answer \
+    yourself.
     """
 
     /// The default: a colleague for a working physicist, who answers rather than teaches.
@@ -1579,7 +1585,11 @@ final class TutorSession: AudioSessionUser {
     it", "finish my line"). If they don't say, choose: "continue" for a short result that completes their line, "below" for \
     anything longer or several steps, "right" when they want it side by side. With below, right or continue you may give x and y \
     as a point on the writing you mean; without them it is about the boxed area if there is one, else the user's latest line. \
-    The app finds free space there and never covers their writing; the answer tells you where it went, so say so if it differs \
+    Longer writing on the page (an exposition, a derivation, a summary) must be laid out to read like good notes: a short \
+    title on its own line, then short paragraphs separated by a blank line, each key equation displayed on its own line as \
+    $$…$$, steps numbered "1.", "2.", and no Markdown (no #, no ** or bullets with *). When the user wants the page used, \
+    write it at the left of free space with place "at" and a width of about 900. The app finds free space there and never \
+    covers their writing; the answer tells you where it went, so say so if it differs \
     from what they asked. Coordinates run from 0 to 1000 across the width and down the height of the latest picture, strip \
     included, from its top left corner. Circle, highlight, point or draw arrows sparingly.
 
