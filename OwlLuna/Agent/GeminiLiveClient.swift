@@ -18,7 +18,9 @@ final class GeminiLiveClient {
         case heard(Bool)
         case tutorSaid(String)
         case interrupted
-        case turnComplete
+        /// `more` is Gemini saying the turn ended but it means to carry on with another of its own (interactionStatus
+        /// IN_PROGRESS), as it does while it thinks harder; IDLE, or no status, is a finished reply.
+        case turnComplete(more: Bool)
         case toolCalls([Call])
         case toolCancelled([String])
         case goAway
@@ -128,7 +130,8 @@ final class GeminiLiveClient {
     private static let known: Set<String> = ["setupComplete", "serverContent", "toolCall", "toolCallCancellation", "goAway",
                                               "sessionResumptionUpdate", "usageMetadata", "voiceActivity"]
     private static let knownContent: Set<String> = ["modelTurn", "inputTranscription", "outputTranscription", "interrupted",
-                                                     "turnComplete", "generationComplete", "turnCompleteReason", "waitingForInput"]
+                                                     "turnComplete", "generationComplete", "turnCompleteReason", "waitingForInput",
+                                                     "interactionStatus"]
 
     private func handle(_ message: [String: JSONValue]) {
         let unknown = Set(message.keys).subtracting(Self.known)
@@ -136,7 +139,7 @@ final class GeminiLiveClient {
         if let content = message["serverContent"]?.objectValue {
             let odd = Set(content.keys).subtracting(Self.knownContent)
             if !odd.isEmpty { TutorLog.write("Server content held: \(odd.sorted().joined(separator: ", ")) \(String(describing: odd.sorted().map { content[$0] }).prefix(300))") }
-            if let turn = content["modelTurn"]?.objectValue, Set(turn.keys) != ["parts"] {
+            if let turn = content["modelTurn"]?.objectValue, !Set(turn.keys).isSubset(of: ["parts", "role"]) {
                 TutorLog.write("Model turn held: \(turn.keys.sorted().joined(separator: ", ")).")
             }
             let parts = content["modelTurn"]?.objectValue?["parts"]?.arrayValue ?? []
@@ -160,7 +163,11 @@ final class GeminiLiveClient {
                 onEvent?(.audio(pcm))
             }
             if content["interrupted"]?.boolValue == true { onEvent?(.interrupted) }
-            if content["turnComplete"]?.boolValue == true { onEvent?(.turnComplete) }
+            if content["turnComplete"]?.boolValue == true {
+                let status = content["interactionStatus"]?.stringValue
+                if let status { TutorLog.write("Gemini's status at the end of the turn: \(status).") }
+                onEvent?(.turnComplete(more: status == "IN_PROGRESS"))
+            }
         }
         if let calls = message["toolCall"]?.objectValue?["functionCalls"]?.arrayValue {
             let parsed = calls.compactMap { call -> Call? in

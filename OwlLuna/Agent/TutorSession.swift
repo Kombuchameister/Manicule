@@ -53,7 +53,9 @@ final class TutorSession: AudioSessionUser {
         case acting
     }
 
-    private(set) var work = Work.none
+    private(set) var work = Work.none {
+        didSet { if work != oldValue { TutorLog.write("The panel shows the assistant \(work == .none ? "idle" : work == .acting ? "working on the page" : "thinking").") } }
+    }
     @ObservationIgnored private var workCheck: Task<Void, Never>?
     /// How long a request may go without a reply before the panel stops saying the assistant is on it.
     private static let replyWait: Duration = .seconds(45)
@@ -119,6 +121,8 @@ final class TutorSession: AudioSessionUser {
     private static let resumeWindow: TimeInterval = 110 * 60
     @ObservationIgnored private var studentTalking = false
     @ObservationIgnored private var thinks = false
+    /// Whether a thinking connection asks Gemini to send its thoughts along, for the log. Dropped if Gemini refuses it.
+    @ObservationIgnored private var asksThoughts = true
     @ObservationIgnored private var reconnects = 0
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var speakingCheck: Task<Void, Never>?
@@ -152,8 +156,8 @@ final class TutorSession: AudioSessionUser {
         applyThinking()
     }
 
-    /// Brings a running session in line with Think Harder: a new connection with the new setting, resumed where the
-    /// conversation was, or given the transcript if Gemini hasn't yet said how to resume it.
+    /// Brings a running session in line with Think Harder: a new connection with the new setting, given the transcript
+    /// so far. Gemini refuses to resume a conversation under a different thinking setting ("invalid argument").
     private func applyThinking() {
         let want = TutorSettings.thinksHarder
         if thinksHarder != want { thinksHarder = want }
@@ -165,7 +169,8 @@ final class TutorSession: AudioSessionUser {
             audio?.flush()
             if state == .speaking { state = .listening }
         }
-        if resumeHandle == nil { carryOver = true }
+        resumeHandle = nil
+        carryOver = true
         show(notice: want ? String(localized: "Thinking harder") : String(localized: "Thinking faster"))
         reconnect()
     }
@@ -377,12 +382,17 @@ final class TutorSession: AudioSessionUser {
             replyOpen = false
             audio?.flush()
             state = .listening
-        case .turnComplete:
+        case .turnComplete(let more):
             TutorLog.write("Turn complete: \(audioThisTurn) pieces of voice\(audio.map { ", engine stats: mic chunks \($0.currentStats.chunksSent), queued \($0.currentStats.buffersQueued), played \($0.currentStats.buffersPlayed)" } ?? "").")
             audioThisTurn = 0
             replyOpen = false
             studentTalking = false
-            if work != .acting { settle() }
+            if more {
+                // Gemini says it isn't done: it will start another turn of its own.
+                if work != .acting { awaitReply() }
+            } else if work != .acting {
+                settle()
+            }
             if audio?.isPlaying != true, isActive {
                 state = .listening
             } else {
@@ -404,6 +414,12 @@ final class TutorSession: AudioSessionUser {
             TutorLog.write("Connection closed: \(reason ?? "by the app").")
             settle()
             guard isActive else { return }
+            if !setupDone, thinks, asksThoughts, resumeHandle == nil, reconnects < 3 {
+                // Gemini may not send thoughts on a live connection: think harder without them.
+                TutorLog.write("A thinking connection asking for thoughts was refused; trying without them.")
+                asksThoughts = false
+                return reconnect()
+            }
             if !setupDone, thinks, let reason, reason.localizedCaseInsensitiveContains("not supported"), reconnects < 3 {
                 // Gemini won't think harder with these tools: carry on without it rather than stop.
                 TutorLog.write("Think Harder was refused; carrying on without it.")
@@ -1354,7 +1370,9 @@ final class TutorSession: AudioSessionUser {
             "generationConfig": .object([
                 "responseModalities": .array([.string("AUDIO")]),
                 "speechConfig": .object(["voiceConfig": .object(["prebuiltVoiceConfig": .object(["voiceName": .string(TutorSettings.voice)])])]),
-                "thinkingConfig": .object(["thinkingLevel": .string(thinks ? "LOW" : "MINIMAL")]),
+                "thinkingConfig": .object(thinks && asksThoughts
+                    ? ["thinkingLevel": .string("LOW"), "includeThoughts": .bool(true)]
+                    : ["thinkingLevel": .string(thinks ? "LOW" : "MINIMAL")]),
             ]),
             "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style))])])]),
             "tools": .array([.object(["functionDeclarations": .array(declarations())])]),
