@@ -23,16 +23,32 @@ ten minutes and more while its own system services start up, and it stays booted
 
 ## Tests: keep the loop fast
 
-- **Run only the test classes the change touches**, with parallel testing off and a short timeout:
-  `timeout 400 xcodebuild … test -parallel-testing-enabled NO -only-testing:OwlLunaTests/<Class> …`
-  Parallel testing clones the simulator, and every clone has to boot.
-- **Don't run the whole of OwlLunaTests as a routine check.** Some tests hang on a simulator and stall the run until
-  it times out: `StudyGuideTests.testTheModelOnThisMachineWritesAboutNotes` (waits on the on-device model),
-  `ParityTests.testFitWidthAndFitPageEnlargeASmallerPage` (fails on its tool-tray check and can stall the run), and at
-  times `InkRestyleCanvasTests.testATrialIsSettledWhenItsInkIsLetGoOrWorkedOn`. If you do run the whole suite, skip
-  those with `-skip-testing:` and say which you skipped.
+What went wrong on 2026-12-04, so it isn't repeated: test runs were wrapped in `timeout`, which kills `xcodebuild`
+outright. A killed `xcodebuild` never shuts down the simulator clones it started for parallel testing, and their ~400
+processes kept running unseen by `simctl` (they live in `~/Library/Developer/XCTestDevices`). The Mac's load average
+reached 840, an iPad install that takes two minutes took over ninety, later test runs couldn't boot a simulator at
+all, and the next runs hung and were killed in turn, which made it worse.
+
+- **Check the Mac is quiet before any build or test.** Run `uptime` and
+  `ps -Ao args | grep -c "CoreSimulator/Profiles/Runtimes"`. If the load average is above about 20, or simulator
+  processes are running with no simulator booted (`xcrun simctl list devices | grep Booted`, and the same with
+  `--set testing`), stop and tell the user before adding more work.
+- **Never wrap `xcodebuild test` in `timeout`** or kill it. Let xcodebuild end a hanging test itself, so it cleans up:
+  `-test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 180`.
+- **Parallel testing off, every time** (`-parallel-testing-enabled NO`): no clones to leave behind.
+- **Run only the test classes the change touches** (`-only-testing:OwlLunaTests/<Class>`). Don't run the whole of
+  OwlLunaTests as a routine check. Some tests hang on a simulator:
+  `StudyGuideTests.testTheModelOnThisMachineWritesAboutNotes` (waits on the on-device model),
+  `ParityTests.testFitWidthAndFitPageEnlargeASmallerPage` (fails on its tool-tray check), and at times
+  `InkRestyleCanvasTests.testATrialIsSettledWhenItsInkIsLetGoOrWorkedOn`. If you do run the whole suite, skip those
+  with `-skip-testing:` and say which you skipped.
+- **After every test run, check that it cleaned up:** nothing booted, in the default set or `--set testing`, and the
+  simulator process count back near zero. If clones were left, `xcrun simctl --set testing shutdown all`. If that
+  hangs, tell the user right away; don't start anything else.
 - **Reuse one simulator.** A newly created simulator spends ten minutes or more on its first boot setting up Siri,
   Spotlight and the like. Keep your own one and reuse it; don't make a fresh one for each run.
-- A hang shows as "(ipc/mig) server died" or "Invalid device state" right as `timeout` kills `xcodebuild`. To find
-  the test that never finished, look in the `.xcresult`'s `Staging` folder for a test case that "started" but never
-  "passed" or "failed".
+- **Say so when something takes far longer than usual.** An incremental build is about a minute, a targeted test run
+  a few minutes, an iPad install a couple of minutes. Well past that, stop and look for the cause (`uptime`, `ps`)
+  instead of waiting or retrying.
+- To find a test that never finished, look in the `.xcresult`'s `Staging` folder for a test case that "started" but
+  never "passed" or "failed".
