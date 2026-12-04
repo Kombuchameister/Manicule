@@ -244,4 +244,27 @@ final class PageFlowTests: XCTestCase {
         for _ in 0..<40 where scroll.scrollsToTop { await pause(0.05) }
         XCTAssertFalse(scroll.scrollsToTop)
     }
+    /// The stack never scrolls sideways into its own margins: a page that fits sits still in the middle, and one
+    /// zoomed wider than the view pans only as far as its edges.
+    func testASidewaysDragStopsAtThePageEdges() async throws {
+        let (_, controller, _) = try await open((0..<3).map { _ in letter() }, flow: .continuous)
+        let scroll = try scrollView(of: controller)
+        func range() -> (min: CGFloat, max: CGFloat) {
+            let inset = scroll.contentInset, minX = -inset.left
+            return (minX, max(minX, scroll.contentSize.width + inset.right - scroll.bounds.width))
+        }
+        func pageEdges(at x: CGFloat) -> (left: CGFloat, right: CGFloat) {
+            let scale = scroll.contentSize.width / (612 + PageStackLayout.margin * 2)
+            return (PageStackLayout.margin * scale - x, (PageStackLayout.margin + 612) * scale - x)
+        }
+        controller.fit(.width)
+        XCTAssertEqual(range().min, range().max, accuracy: 0.5, "a page that fits has nowhere to go sideways")
+        let fitted = pageEdges(at: range().min)
+        XCTAssertEqual(fitted.left, scroll.bounds.width - fitted.right, accuracy: 0.5, "and sits in the middle")
+        controller.setZoom(3)
+        XCTAssertGreaterThan(range().max, range().min + 1)
+        XCTAssertEqual(pageEdges(at: range().min).left, 0, accuracy: 0.5, "the drag stops with the left edge at the view's")
+        XCTAssertEqual(pageEdges(at: range().max).right, scroll.bounds.width, accuracy: 0.5, "and the right edge at the view's")
+    }
 }
+

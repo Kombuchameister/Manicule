@@ -701,7 +701,11 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     private func updateInsets() {
-        let horizontal = max(0, (scrollView.bounds.width - scrollView.contentSize.width) / 2)
+        // The stack's own margins either side of the pages are never scrolled into: the pages sit in the middle while
+        // they fit, and once wider than the view a drag sideways stops at their edges. Negative insets take the
+        // margins off the scrollable width.
+        let margin = layout.solo == nil ? PageStackLayout.margin * scrollView.contentSize.width / max(layout.size.width, 1) : 0
+        let horizontal = max(0, (scrollView.bounds.width - scrollView.contentSize.width + margin * 2) / 2) - margin
         // On an iPhone a page shorter than the screen sits under the bar rather than in the middle of it.
         let vertical = Device.isPhone && !isPresenting ? 0 : max(0, (scrollView.bounds.height - scrollView.contentSize.height) / 2)
         // Room to centre the first and last page while presenting.
@@ -714,10 +718,10 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         // A tray down a side covers the page's edge only while the page is wider than the room beside it.
         let side = toolsObscuredSide
         scrollView.contentInset = UIEdgeInsets(top: max(vertical + view.safeAreaInsets.top + toolsObscuredTop, slack),
-                                               left: max(horizontal, side.left),
+                                               left: max(horizontal, side.left - margin),
                                                bottom: max(vertical, toolsObscured + addPageRoom, slack, panel,
                                                            textView != nil ? typingObscured : isFinding ? keyboardOverlap : 0),
-                                               right: max(horizontal, side.right))
+                                               right: max(horizontal, side.right - margin))
         layoutAddPage()
     }
 
@@ -2279,6 +2283,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         // A page on its own gives sideways, so a swipe past its edge can turn it. The stack gives at its foot, so a
         // pull past the last page can add one even when every page fits.
         scrollView.alwaysBounceHorizontal = layout.single != nil
+        // In the stack a drag sideways stops dead at a page's edge rather than giving past it.
+        scrollView.bouncesHorizontally = layout.single != nil || isSolo
         scrollView.alwaysBounceVertical = layout.alone == nil && !Device.isMac
         fitScale = fitScale(forWidth: bounds.width)
         measuredAside = trayAside
