@@ -90,7 +90,7 @@ enum ShelfGrouping {
     static func favouritesFirst(_ records: [NotebookRecord], in scope: LibraryScope) -> [NotebookRecord] {
         switch scope {
         case .favorites, .trash: records
-        case .all, .folder, .tag, .smart: records.filter(\.isFavorite) + records.filter { !$0.isFavorite }
+        case .home, .all, .folder, .tag, .smart: records.filter(\.isFavorite) + records.filter { !$0.isFavorite }
         }
     }
 }

@@ -221,6 +221,19 @@ struct DeepThinker: Sendable {
         return text.isEmpty ? nil : text
     }
 
+    /// The model that answered and the reasoning effort it was given, as Codex's event stream reports them when the
+    /// response is created and completed.
+    static func chatGPTModel(ofStream stream: String) -> (model: String?, effort: String?) {
+        var model: String?, effort: String?
+        for line in stream.split(whereSeparator: \.isNewline) where line.hasPrefix("data: ") {
+            guard let data = line.dropFirst(6).data(using: .utf8), let event = try? JSONDecoder().decode(JSONValue.self, from: data),
+                  let response = event["response"] else { continue }
+            if let named = response["model"]?.stringValue, !named.isEmpty { model = named }
+            if let level = response["reasoning"]?["effort"]?.stringValue, !level.isEmpty { effort = level }
+        }
+        return (model, effort)
+    }
+
     /// Asks the model Codex offers first on the user's ChatGPT plan.
     static func answerWithChatGPT(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
         let tokens = try await ChatGPTAuth.current()

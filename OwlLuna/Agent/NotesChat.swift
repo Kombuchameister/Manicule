@@ -1,8 +1,20 @@
 import Foundation
 import Observation
+import PDFKit
 
 /// A page's words, or a recording's, as read for search: what a chat about the notes is answered from.
 struct NotePassage: Sendable, Hashable, Identifiable {
+    /// What the words were read from, so the model knows how far to trust their spelling and order.
+    enum Kind: String, Sendable, Hashable {
+        /// Handwriting, typed text and pictures on the notebook's own paper.
+        case notes
+        /// A page of an imported PDF: its own text, or what was read off a scanned page, with any writing on it.
+        case pdf
+        /// A scanned sheet or a photo.
+        case scan
+        case recording
+    }
+
     let notebookID: UUID
     let notebookTitle: String
     let pageID: UUID
@@ -11,42 +23,121 @@ struct NotePassage: Sendable, Hashable, Identifiable {
     /// Set when the words are what was said in a recording.
     var recording: String?
     var edited: Date?
+    var kind: Kind = .notes
 
     var id: String { "\(notebookID)-\(pageID)-\(recording ?? "")" }
 
     var place: String {
         recording.map { String(localized: "\(notebookTitle), recording \($0)") } ?? String(localized: "\(notebookTitle), page \(pageIndex + 1)")
     }
+
+    /// How the model is told what the words were read from.
+    var source: String {
+        switch kind {
+        case .notes: "handwritten or typed notes"
+        case .pdf: "imported PDF page"
+        case .scan: "scanned page or photo"
+        case .recording: "recording transcript"
+        }
+    }
 }
 
 /// Finds the passages that bear on a question: each word of the question is weighed by how rare it is across the notes
 /// (BM25), with plural and -ing endings taken off, so the pages that use the question's own words come first.
 enum NotesRetrieval {
+    typealias Notebook = (id: UUID, title: String, edited: Date?)
+    /// Pages read so far, of how many were waiting to be read.
+    typealias Reading = @Sendable (_ done: Int, _ of: Int) async -> Void
+    /// A notebook whose pages were read here, with its whole search text, for the library's index.
+    typealias Indexed = @Sendable (_ notebook: UUID, _ text: String) async -> Void
+
     /// Reads every page's words from the notebooks given, in their order. Locked notebooks are given only once unlocked.
-    static func passages(in notebooks: [(id: UUID, title: String, edited: Date?)], root: StorageRoot) async -> [NotePassage] {
-        var passages: [NotePassage] = []
+    ///
+    /// Words are read for search in the background, after a page is written on or a PDF comes in; a page that was never
+    /// read, or has changed since, is read here first: handwriting, typed text and pictures, a PDF page's own text, and
+    /// what Vision reads off a scanned PDF page or a photo. With `readsUnread` off, or where recognition fails, a page
+    /// still gives its typed text and its PDF text.
+    static func passages(in notebooks: [Notebook], root: StorageRoot, readsUnread: Bool = true,
+                         reading: @escaping Reading = { _, _ in }, indexed: Indexed = { _, _ in }) async -> [NotePassage] {
+        struct Found { let notebook: Notebook; let package: NotebookPackage; let manifest: NotebookManifest; var texts: [UUID: String]; var unread: [NotebookPage] }
+        var found: [Found] = []
         for notebook in notebooks {
-            if Task.isCancelled { break }
+            if Task.isCancelled { return [] }
             let package = NotebookPackage(root: root, id: notebook.id)
             guard let manifest = try? await package.readManifest().manifest else { continue }
-            for (index, page) in manifest.pages.enumerated() {
-                guard let text = await package.readText(page.id) else { continue }
-                let body = StudyGuide.body(ofPageText: text).trimmingCharacters(in: .whitespacesAndNewlines)
+            var texts: [UUID: String] = [:], unread: [NotebookPage] = []
+            for page in manifest.pages {
+                let text = await package.readText(page.id)
+                texts[page.id] = text
+                if !HandwritingIndexer.isRead(page, text: text) { unread.append(page) }
+            }
+            found.append(Found(notebook: notebook, package: package, manifest: manifest, texts: texts, unread: unread))
+        }
+        if readsUnread {
+            let total = found.reduce(0) { $0 + $1.unread.count }
+            var done = 0
+            if total > 0 { await reading(0, total) }
+            for index in found.indices where !found[index].unread.isEmpty {
+                if Task.isCancelled { return [] }
+                let item = found[index], before = done, count = item.unread.count
+                let text = await recognise(HandwritingIndexer.Job(package: item.package, pages: item.unread)) { fraction in
+                    await reading(before + Int((fraction * Double(count)).rounded(.down)), total)
+                }
+                done += item.unread.count
+                await reading(done, total)
+                await indexed(item.notebook.id, text)
+                for page in item.unread { found[index].texts[page.id] = await item.package.readText(page.id) }
+            }
+        }
+
+        var passages: [NotePassage] = []
+        for item in found {
+            let notebook = item.notebook, pages = item.manifest.pages
+            var pdfs: [String: PDFDocument] = [:]
+            for (index, page) in pages.enumerated() {
+                var body = item.texts[page.id].map(StudyGuide.body(ofPageText:))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if body.isEmpty, !HandwritingIndexer.isRead(page, text: item.texts[page.id]) {
+                    body = unreadWords(of: page, in: item.package, pdfs: &pdfs)
+                }
                 guard !body.isEmpty else { continue }
                 passages.append(NotePassage(notebookID: notebook.id, notebookTitle: notebook.title, pageID: page.id, pageIndex: index,
-                                            text: body, edited: notebook.edited))
+                                            text: body, edited: notebook.edited, kind: kind(of: page)))
             }
-            for recording in manifest.recordings where recording.transcriptFile != nil {
-                let pages = manifest.pages
+            for recording in item.manifest.recordings where recording.transcriptFile != nil {
                 let index = recording.inkedPages?.compactMap { id in pages.firstIndex { $0.id == id } }.min() ?? 0
                 guard pages.indices.contains(index),
-                      let text = try? String(contentsOf: package.transcriptTextURL(recording.id), encoding: .utf8),
+                      let text = try? String(contentsOf: item.package.transcriptTextURL(recording.id), encoding: .utf8),
                       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 passages.append(NotePassage(notebookID: notebook.id, notebookTitle: notebook.title, pageID: pages[index].id, pageIndex: index,
-                                            text: text, recording: recording.name, edited: notebook.edited))
+                                            text: text, recording: recording.name, edited: notebook.edited, kind: .recording))
             }
         }
         return passages
+    }
+
+    static func kind(of page: NotebookPage) -> NotePassage.Kind {
+        page.hasPDFText ? .pdf : page.hasPicture ? .scan : .notes
+    }
+
+    /// What can be had from a page without recognising anything: a PDF page's own text and the page's typed text.
+    static func unreadWords(of page: NotebookPage, in package: NotebookPackage, pdfs: inout [String: PDFDocument]) -> String {
+        var parts: [String] = []
+        if page.hasPDFText, case .pdf(let file, let index) = page.background {
+            if pdfs[file] == nil { pdfs[file] = PDFDocument(url: package.assetURL(file)) }
+            if let text = pdfs[file]?.page(at: index)?.string, !PDFText.isPicture(withText: text) { parts.append(text) }
+        }
+        if !page.typedText.isEmpty { parts.append(page.typedText) }
+        return parts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Recognition runs at utility priority. Awaited from a higher one it is a priority inversion, so it answers a
+    /// continuation instead, as the library's own reading does.
+    private static func recognise(_ job: HandwritingIndexer.Job, progress: @escaping @Sendable (Double) async -> Void) async -> String {
+        await withCheckedContinuation { continuation in
+            Task.detached(priority: .utility) {
+                continuation.resume(returning: await HandwritingIndexer.shared.index(job, progress: progress))
+            }
+        }
     }
 
     static let stopWords: Set<String> = [
@@ -165,7 +256,10 @@ final class NotesChat {
         var failure: String?
         /// The passages the answer was given, numbered from 1 in the order here.
         var sources: [NotePassage] = []
+        /// The provider and model that answered, such as "ChatGPT Plan · gpt-5.2-codex"; before the answer, the one asked.
         var model = ""
+        /// How hard the model was asked to reason, such as "low reasoning", where it reasons.
+        var reasoning: String?
 
         /// The sources the answer cites, or the first few if it cites none.
         var shownSources: [(number: Int, passage: NotePassage)] {
@@ -180,7 +274,8 @@ final class NotesChat {
     static let instructions = """
     You answer questions about the user's own notes. With each question come numbered passages from the notes: words read \
     from handwriting by a machine (so a word may be misread, or lines may be out of order; take the sense that fits and don't \
-    mention the misreadings), typed text, and transcripts of recordings. Answer from those passages, and cite each one you use \
+    mention the misreadings), typed text, the text of imported PDFs or what was read off scanned ones, and transcripts of \
+    recordings; each passage says which it is. Answer from those passages, and cite each one you use \
     by its number in square brackets, like [2] or [1, 3], right after what it supports. If the passages don't answer the \
     question, say so plainly; you may then add what you know yourself, saying that it isn't from the notes. Write in the \
     language of the question. Be concise. Plain text: short paragraphs, or lines starting "- " for lists; no Markdown \
@@ -192,18 +287,35 @@ final class NotesChat {
     private(set) var isAnswering = false
     private(set) var isReading = false
     private(set) var passageCount = 0
+    /// Pages being read before the notes can be asked about, and how many of them are done.
+    private(set) var reading: (done: Int, total: Int)?
     var provider: AIProvider = AISettings.chatProvider
 
-    @ObservationIgnored private let notebooks: [(id: UUID, title: String, edited: Date?)]
+    @ObservationIgnored private var notebooks: [NotesRetrieval.Notebook]
     @ObservationIgnored private let root: StorageRoot
+    @ObservationIgnored private let onIndexed: (@MainActor (UUID, String) -> Void)?
     @ObservationIgnored private var passages: [NotePassage]?
+    @ObservationIgnored private var readAt = Date.distantPast
+    @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var asking: Task<Void, Never>?
 
-    /// `scope` names what is asked about, such as "All Notebooks" or a notebook's title.
-    init(scope: String, notebooks: [(id: UUID, title: String, edited: Date?)], root: StorageRoot) {
+    /// The notes are read again for a question asked this long after they were last read, as they may have changed.
+    static let freshness: TimeInterval = 60
+
+    /// `scope` names what is asked about, such as "All Notebooks" or a notebook's title. `onIndexed` is given the search
+    /// text of a notebook whose pages had to be read first, for the library's index.
+    init(scope: String, notebooks: [NotesRetrieval.Notebook], root: StorageRoot, onIndexed: (@MainActor (UUID, String) -> Void)? = nil) {
         self.scope = scope
         self.notebooks = notebooks
         self.root = root
+        self.onIndexed = onIndexed
+    }
+
+    /// The notebooks asked about changed, as the library's do: they are read again before the next question.
+    func update(notebooks: [NotesRetrieval.Notebook]) {
+        guard notebooks.map(\.id) != self.notebooks.map(\.id) || notebooks.map(\.edited) != self.notebooks.map(\.edited) else { return }
+        self.notebooks = notebooks
+        readAt = .distantPast
     }
 
     /// The providers that can answer now, the chosen one first.
@@ -214,13 +326,28 @@ final class NotesChat {
     /// How many characters of notes go with a question: the model on the device takes in far less.
     private var budget: Int { provider == .onDevice ? 6_000 : 36_000 }
 
+    /// Reads the notes, unless they were read a moment ago. Pages never read for search are read now, PDFs included.
     func load() async {
-        guard passages == nil else { return }
-        isReading = true
-        let read = await NotesRetrieval.passages(in: notebooks, root: root)
-        passages = read
-        passageCount = read.count
-        isReading = false
+        if let loading { return await loading.value }
+        guard passages == nil || Date.now.timeIntervalSince(readAt) > Self.freshness else { return }
+        let task = Task { [notebooks, root, onIndexed] in
+            isReading = true
+            let read = await NotesRetrieval.passages(in: notebooks, root: root, reading: { done, total in
+                await MainActor.run { self.reading = done < total ? (done, total) : nil }
+            }, indexed: { id, text in
+                await MainActor.run { onIndexed?(id, text) }
+            })
+            if !Task.isCancelled {
+                passages = read
+                passageCount = read.count
+                readAt = .now
+            }
+            reading = nil
+            isReading = false
+        }
+        loading = task
+        await task.value
+        loading = nil
     }
 
     func ask(_ question: String) {
@@ -239,10 +366,13 @@ final class NotesChat {
             let client = AIClient(self.provider)
             self.turns[index].sources = sources
             self.turns[index].model = client.label
+            self.turns[index].reasoning = client.reasoning
             do {
-                let answer = try await client.reply(system: Self.instructions, messages: self.messages(upTo: index), maxTokens: 4096)
+                let answer = try await client.answer(system: Self.instructions, messages: self.messages(upTo: index), maxTokens: 4096)
                 guard !Task.isCancelled, self.turns.indices.contains(index) else { return }
-                self.turns[index].answer = answer
+                self.turns[index].answer = answer.text
+                self.turns[index].model = AIClient.label(client.provider, model: answer.model)
+                self.turns[index].reasoning = answer.reasoning
             } catch {
                 guard !Task.isCancelled, self.turns.indices.contains(index) else { return }
                 self.turns[index].failure = error.localizedDescription
@@ -263,8 +393,8 @@ final class NotesChat {
         let turn = turns[index]
         let notes = turn.sources.isEmpty ? "(Nothing has been read from these notes yet.)"
             : turn.sources.enumerated().map { number, passage in
-                let when = passage.edited.map { ", last edited \($0.formatted(date: .abbreviated, time: .omitted))" } ?? ""
-                return "[\(number + 1)] \(passage.place)\(when):\n\(passage.text)"
+                let when = passage.edited.map { "; last edited \($0.formatted(date: .abbreviated, time: .omitted))" } ?? ""
+                return "[\(number + 1)] \(passage.place) (\(passage.source)\(when)):\n\(passage.text)"
             }.joined(separator: "\n\n")
         messages.append(AIMessage(role: .user, text: "Passages from my notes (\(scope)):\n\n\(notes)\n\nMy question: \(turn.question)"))
         return messages

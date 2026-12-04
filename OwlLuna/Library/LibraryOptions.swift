@@ -1,6 +1,8 @@
 import SwiftUI
 
 enum LibraryScope: Hashable {
+    /// Home: today's date, ways to start something new, and Ask Your Notes. Not a shelf: it shows no notebooks.
+    case home
     case all, favorites, trash
     case folder(UUID)
     /// Everything carrying one tag.

@@ -131,6 +131,7 @@ struct ThumbIndex: View {
     private func places(length: CGFloat) -> some View {
         let tree = FolderTree(folders: folders)
         let byID = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        tab(.home, title: String(localized: "Home"), icon: "house", length: length)
         tab(.all, title: String(localized: "All notebooks"), short: String(localized: "All"), icon: "books.vertical", length: length)
         tab(.favorites, title: String(localized: "Favourites"), icon: "star", length: length)
         ForEach(tree.children(of: nil), id: \.self) { id in folderTabs(id, depth: 0, tree: tree, byID: byID, length: length) }
