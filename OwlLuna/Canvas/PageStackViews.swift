@@ -270,6 +270,29 @@ final class PageCanvasView: PKCanvasView {
         return shown
     }
 
+    /// PencilKit keeps the picture of a stroke it knows, and one given back only moved, turned or resized, as an undo
+    /// of a move gives it, keeps showing where it was. Each stroke the canvas shows elsewhere goes on as a new one.
+    static func renewingMoved(_ laid: PKDrawing, shown: PKDrawing) -> PKDrawing {
+        let showing = shown.strokes, strokes = laid.strokes
+        guard !showing.isEmpty, !strokes.isEmpty else { return laid }
+        var known: [Date: [PKStroke]] = [:]
+        for stroke in showing { known[stroke.path.creationDate, default: []].append(stroke) }
+        var renewed = false
+        let laidOut = strokes.map { stroke -> PKStroke in
+            guard let same = known[stroke.path.creationDate], !same.contains(where: { liesAlike($0, stroke) }) else { return stroke }
+            renewed = true
+            return PKStroke(ink: stroke.ink, path: stroke.path, transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed)
+        }
+        return renewed ? PKDrawing(strokes: laidOut) : laid
+    }
+
+    /// Whether two strokes drawn at one moment lie in the same place on the page.
+    private static func liesAlike(_ one: PKStroke, _ other: PKStroke) -> Bool {
+        let a = one.path, b = other.path
+        return one.transform == other.transform && a.count == b.count && a.first?.location == b.first?.location
+            && a.last?.location == b.last?.location && (one.mask == nil) == (other.mask == nil)
+    }
+
     /// From iOS 27 PencilKit is known to draw again a stroke it knows once its path has changed. Before, the canvas is given a new stroke to be sure.
     private static func redrawn(_ stroke: PKStroke) -> PKStroke {
         if #available(iOS 27.0, *) { return stroke }
@@ -284,7 +307,7 @@ final class PageCanvasView: PKCanvasView {
         // Nothing waits to be shown any more, but a canvas that lost a tile still waits for its rest; an emptied one has nothing to draw again.
         if ink.strokes.isEmpty { for canvas in both { canvas.awaitsRedraw = false } }
         if !both.contains(where: \.awaitsRedraw) { atRest?.cancel() }
-        guard let ground else { return drawing = ink }
+        guard let ground else { return drawing = Self.renewingMoved(ink, shown: drawing) }
         let strokes = ink.strokes
         marks = strokes.map { $0.ink.inkType == .marker }
         var under = PKDrawing(), over = PKDrawing()
@@ -307,7 +330,7 @@ final class PageCanvasView: PKCanvasView {
         for (canvas, laid) in [(ground, under), (self, over)] where canvas.drawing != laid {
             if handingOver, laid.strokes.count < canvas.drawing.strokes.count { continue }
             if afresh, canvas === ground { canvas.drawing = PKDrawing() }
-            canvas.drawing = laid
+            canvas.drawing = Self.renewingMoved(laid, shown: canvas.drawing)
             if handingOver { awaited = canvas }
         }
         isLaying = false

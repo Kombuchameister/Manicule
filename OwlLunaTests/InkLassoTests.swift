@@ -30,6 +30,19 @@ final class InkLassoTests: XCTestCase {
         XCTAssertTrue(InkLasso.outline(from: [CGPoint(x: 1, y: 1)]).isEmpty)
     }
 
+    func testInkGivenBackWhereItWasKeepsWhereItLies() {
+        let first = line(y: 100), second = line(y: 200)
+        var moved = first
+        moved.transform = CGAffineTransform(translationX: 0, y: -80)
+        let shown = PKDrawing(strokes: [moved, second])
+        let undone = PKDrawing(strokes: [first, second])
+        let laid = PageCanvasView.renewingMoved(undone, shown: shown)
+        XCTAssertEqual(laid.strokes.map(\.transform), [.identity, .identity], "the stroke moved back lies where the undo put it")
+        XCTAssertEqual(laid.strokes.map(\.path.creationDate), undone.strokes.map(\.path.creationDate))
+        XCTAssertEqual(laid.strokes.map(\.renderBounds), undone.strokes.map(\.renderBounds))
+        XCTAssertEqual(PageCanvasView.renewingMoved(undone, shown: undone), undone, "ink already shown as it lies is laid as it is")
+    }
+
     func testInkMovesToThePageItLandsOn() throws {
         let first = UUID(), second = UUID(), far = UUID()
         let frames = [first: CGRect(x: 16, y: 16, width: 612, height: 792), second: CGRect(x: 16, y: 824, width: 612, height: 792),
