@@ -83,6 +83,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// The overlay for selecting ink across pages, while that is on, and what has been caught.
     private var inkLasso: InkLassoOverlay?
     private var inkSelection: InkSelection = [:]
+    /// Text boxes caught inside the lasso with the ink, such as the labels of a figure the assistant drew, by page. They
+    /// move, turn and resize with the ink.
+    private var caughtItems: [UUID: Set<UUID>] = [:]
     /// The caught ink's pages as the document held them when the ink was caught or last changed from here.
     private var caughtPages: [UUID: PKDrawing] = [:]
     /// A line or a colour being tried on what is caught. The pages show it, and nothing is saved until it is settled.
@@ -115,6 +118,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private var inkShaping: (handle: InkHandle, box: InkBox, start: CGPoint, most: CGFloat)?
     /// Whether the touch now on a handle is a finger, which could be a resting hand.
     private var inkGripIsFinger = false
+    /// A shape a tap picked up whole: the page its record is kept on, and the record. Its strokes are what is caught,
+    /// and the overlay lies over the pages for it even where the lasso isn't in hand, taking only touches on its box.
+    private var pickedShape: (pageID: UUID, record: ShapeRecord)?
+    /// A point of the picked shape being dragged: which, the shape and its stroke as the drag found them, where the
+    /// stroke is, and where in the stack the touch came down.
+    private var shapeShaping: (index: Int, shape: SnappedShape, stroke: PKStroke, pageID: UUID, place: Int, start: CGPoint)?
     /// The held loop that started the selection, while Keep Circle can still put it back as the circle it reads as.
     private var heldLoop: (pageID: UUID, stamp: Date, circle: PKStroke, name: String)? {
         didSet { if session.canKeepHeldLoop != (heldLoop != nil) { session.canKeepHeldLoop = heldLoop != nil } }
@@ -136,6 +145,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private var markDrag: (pageID: UUID, id: String, last: CGPoint)?
     /// While a shape is picked from the strip over the tray: the overlay that takes the drags, and where on which page one began.
     private var shapeOverlay: ShapeOverlay?
+    /// Draw and Hold under way: the shape a stroke was straightened into while the pen is still down, shown over the
+    /// pages in place of the ink, and put on the page when the pen lifts.
+    private var heldShape: HeldShape?
     private var shapeDrag: (pageID: UUID, start: CGPoint)?
     private lazy var shapePan = GripPan(target: self, action: #selector(shapePanned))
     /// Nothing on the page can be changed by hand while it is presented or replayed, while ink or text is being
@@ -299,6 +311,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         strokeHold.fingersDraw = { [weak self] in self?.effectivePolicy == .anyInput }
         strokeHold.onPencilDown = { FingerDrawHint.pencilTouched() }
         strokeHold.onFingerDrag = { [weak self] in self?.fingerDragged() }
+        strokeHold.onPenHeld = { [weak self] points in self?.straightenHeldStroke(points) ?? false }
+        strokeHold.onHeldPenMoved = { [weak self] point in self?.adjustHeldShape(to: point) }
+        strokeHold.onHeldPenLifted = { [weak self] in self?.putDownHeldShape() }
         for pan in [lassoPan, textPan, inkGrip] {
             pan.maximumNumberOfTouches = 1
             pan.allowedTouchTypes = Self.scrollTouchTypes + [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
@@ -316,7 +331,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             guard let self else { return false }
             return self.fingerMovesInk(pan) || self.agentMark(at: self.stackPoint(pan)) != nil
         }
-        scrollView.holdsZoom = { [weak self] in self?.inkShaping != nil }
+        scrollView.holdsZoom = { [weak self] in self?.inkShaping != nil || self?.shapeShaping != nil }
         shapePan.maximumNumberOfTouches = 1
         shapePan.delegate = self
         NotificationCenter.default.addObserver(self, selector: #selector(toolChanged), name: Toolbox.didChange, object: toolbox)
@@ -1038,6 +1053,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func makeCanvas() -> PageCanvasView {
         let canvas = PageCanvasView()
         canvas.layGround()
+        canvas.shapeTapGuard.isOnShape = { [weak self] touch in self?.tapPicksShape(touch) ?? false }
         for canvas in canvas.both {
             canvas.undoProxy = undoProxy
             canvas.delegate = self
@@ -1184,7 +1200,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let straighten = { [weak self, weak canvas] in
             guard let self, let canvas, let drawn, let snapped else { return }
             replaceLastStroke(drawn, with: snapped.stroke, on: canvas, pageID: id, actionName: String(localized: "Straighten Shape"),
-                              announcement: String(localized: "Straightened: \(snapped.shape.displayName)"))
+                              announcement: String(localized: "Straightened: \(snapped.shape.displayName)")) { [weak self] in
+                self?.recordShape(ShapeRecord(snapped.shape, stroke: snapped.stroke), onPage: id)
+            }
         }
         let readingText = snapHighlighter(on: canvas, pageID: id, before: before, otherwise: straighten)
         if canvas === zoomCanvas { return zoomStrokeEnded(canvas, before: before) }
@@ -1419,7 +1437,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         document.undoManager.undo()
         guard let canvas = canvases[held.pageID], canvas.isLoaded, let loop = canvas.ink.strokes.last, loop.path.creationDate == held.stamp else { return }
         replaceLastStroke(loop, with: held.circle, on: canvas, pageID: held.pageID, actionName: String(localized: "Straighten Shape"),
-                          announcement: String(localized: "Straightened: \(held.name)"))
+                          announcement: String(localized: "Straightened: \(held.name)")) { [weak self] in
+            self?.recordShape(ShapeRecord(kind: .ellipse, strokes: [held.circle.path.creationDate]), onPage: held.pageID)
+        }
     }
 
     /// Writing anywhere puts a selected picture down.
@@ -1429,6 +1449,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let canvas = (canvasView as? PageCanvasView)?.owner
         for canvas in canvas?.both ?? [] { canvas.tileChecks = 0 }
         if session.selection != nil { select(nil) }
+        // So does a picked shape, as a picture is.
+        if pickedShape != nil, !lassoDraws { clearInkSelection() }
         if !unreadWriting.isEmpty { typingTimer?.cancel() }
         guard let canvas, canvas === zoomCanvas else { return }
         zoomAdvance?.cancel()
@@ -1732,6 +1754,11 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if let hit, let link = item(hit)?.link { return session.follow(link, from: hit.pageID) }
         if let hit, let line = checklistLine(hit, at: gesture.location(in: scrollView)) { toggleCheck(hit, line: line); return }
         guard !isPresenting, !document.isReadOnly else { return }
+        // A finger tap on a shape picks it up alone; one anywhere else puts it down. With the lasso in hand, its own tap does.
+        if hit == nil, !lassoDraws {
+            if !fingersDraw, pickShape(at: stackPoint(gesture)) { return }
+            if pickedShape != nil { clearInkSelection() }
+        }
         if hit != nil || session.selection != nil { select(hit) }
     }
 
@@ -1773,7 +1800,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// Touch and hold picks one up with a finger or the Pencil, and drops the dot the hold would have drawn.
     @objc private func heldPage(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began, !isLocked, !document.isReadOnly, !isOnSelection(gesture), !isOnCaughtInk(gesture), cropView == nil else { return }
-        guard let hit = item(at: gesture.location(in: scrollView)) else { return offerPaste(gesture) }
+        guard let hit = item(at: gesture.location(in: scrollView)) else {
+            // A shape is picked up the same way, also where fingers draw.
+            let point = stackPoint(gesture)
+            guard let id = stackFrames.first(where: { $0.value.contains(point) })?.key, pickShape(at: point) else { return offerPaste(gesture) }
+            dropDot(onPage: id)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
         dropDot(onPage: hit.pageID)
         select(hit)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1938,7 +1972,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if gestureRecognizer === lassoPan || gestureRecognizer === lassoDrag { return lassoTakes(touch, for: gestureRecognizer) }
         if gestureRecognizer === inkGrip || gestureRecognizer === lassoTap {
             // A touch on a handle is the handle's alone, and a tap there does nothing.
-            let onHandle = !holdsInk && !scrollView.isZooming && inkHandle(under: touch) != nil
+            let onHandle = !holdsInk && !scrollView.isZooming && isOnGrip(touch)
             if gestureRecognizer === inkGrip { inkGripIsFinger = touch.type != .pencil }
             if onHandle != (gestureRecognizer === inkGrip) { return false }
         }
@@ -2500,6 +2534,77 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if textView == nil, !isModalShowing { anchor.becomeFirstResponder() }
     }
 
+    // MARK: Draw and Hold
+
+    /// The pen has kept still at the end of a stroke it is still drawing: if the stroke looks like a shape, the ink is
+    /// taken off the canvas and the shape shown in its place, to follow the pen until it lifts. A loop round ink that
+    /// selects, writing that is to become type and a highlighter along a PDF's text are left for the pen to lift, as is
+    /// anything that looks like no shape. Returns whether the stroke was taken.
+    private func straightenHeldStroke(_ points: [CGPoint]) -> Bool {
+        guard heldShape == nil, ShapeSnap.isEnabled, !document.isReadOnly, bakedScale > 0, points.count >= 4 else { return false }
+        let stack = points.map { stackPoint(fromScroll: $0) }
+        guard let (id, frame) = stackFrames.first(where: { $0.value.contains(stack[0]) }), let canvas = canvases[id], canvas.isLoaded,
+              canvas.isInUse, let tool = canvas.tool as? PKInkingTool, !canvas.rulerIsOut, let before = document.loadedInk(id) else { return false }
+        if toolbox.typesHandwriting, PencilGestures.writes(tool) { return false }
+        let page = stack.map { CGPoint(x: $0.x - frame.minX, y: $0.y - frame.minY) }
+        let drawn = ShapeSnap.stroke(through: page, tool: tool)
+        guard let snapped = ShapeSnap.snapped(drawn) else { return false }
+        if PencilGestures.circleSelects, PencilGestures.writes(tool), !before.strokes.isEmpty, !PencilGestures.keepsFigure(snapped.shape),
+           PencilGestures.outline(of: drawn, roundInkIn: before) != nil { return false }
+        if PDFText.snapsHighlighter, tool.inkType == .marker, let index = index(of: id), case .pdf = pages[index].background,
+           PDFText.runsAlongALine(PencilGestures.points(of: drawn)) { return false }
+        // Stopping the canvas's drawing drops the stroke under way, as it never reached the page.
+        for canvas in canvas.both where canvas.drawingGestureRecognizer.isEnabled {
+            canvas.drawingGestureRecognizer.isEnabled = false
+            canvas.drawingGestureRecognizer.isEnabled = true
+        }
+        let preview = ShapeOverlay(frame: contentView.bounds)
+        preview.isUserInteractionEnabled = false
+        preview.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(preview)
+        let color = inkColor(tool, onPage: id)
+        heldShape = HeldShape(pageID: id, frame: frame, tool: tool, color: color, outline: snapped.shape.controlPoints(startingNear: page[0]),
+                              grip: page[page.count - 1], name: snapped.shape.displayName, isClosed: snapped.shape.isClosed, preview: preview)
+        showHeldShape()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        AccessibilityNotification.Announcement(String(localized: "Straightened: \(snapped.shape.displayName)")).post()
+        return true
+    }
+
+    /// After it has snapped, the pen still drags the shape's end: an open one turns and stretches about its start, a
+    /// closed one grows and shrinks about its middle.
+    private func adjustHeldShape(to point: CGPoint) {
+        guard var held = heldShape, bakedScale > 0 else { return }
+        let stack = stackPoint(fromScroll: point)
+        held.pen = CGPoint(x: stack.x - held.frame.minX, y: stack.y - held.frame.minY)
+        heldShape = held
+        showHeldShape()
+    }
+
+    /// The pen lifted: the shape is put on the page as one undo step, which Undo takes off again.
+    private func putDownHeldShape() {
+        guard let held = heldShape else { return }
+        heldShape = nil
+        held.preview.removeFromSuperview()
+        guard !document.isReadOnly, let ink = document.loadedInk(held.pageID) else { return }
+        let stroke = ShapeSnap.stroke(through: held.adjusted, tool: held.tool)
+        guard document.updateInk([held.pageID: PKDrawing(strokes: ink.strokes + [stroke])], actionName: String(localized: "Straighten Shape")),
+              let kind = ShapeObjects.kind(of: stroke) else { return }
+        recordShape(ShapeRecord(kind: kind, strokes: [stroke.path.creationDate]), onPage: held.pageID)
+    }
+
+    private func showHeldShape() {
+        guard let held = heldShape else { return }
+        let points = held.adjusted.map { CGPoint(x: ($0.x + held.frame.minX) * bakedScale, y: ($0.y + held.frame.minY) * bakedScale) }
+        held.preview.show(points, color: held.color, width: ShapeSnap.drawnWidth(for: held.tool) * bakedScale)
+    }
+
+    /// A point in the scroll view, in the stack's points.
+    private func stackPoint(fromScroll point: CGPoint) -> CGPoint {
+        let point = scrollView.convert(point, to: contentView)
+        return CGPoint(x: point.x / bakedScale, y: point.y / bakedScale)
+    }
+
     // MARK: Drawing shapes
 
     /// The overlay lies over the pages while a shape is picked and the tray is out; the canvases under it see no drags.
@@ -2551,6 +2656,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             guard let (shape, _, id) = draggedShape(kind, to: point, width: tool.width), let start = shapeDrag?.start, let ink = document.loadedInk(id) else { return }
             let stroke = ShapeSnap.stroke(shape, tool: tool, startingNear: start)
             guard document.updateInk([id: PKDrawing(strokes: ink.strokes + [stroke])], actionName: String(localized: "Draw Shape")) else { return }
+            recordShape(ShapeRecord(shape, stroke: stroke), onPage: id)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             AccessibilityNotification.Announcement(String(localized: "\(kind.title) drawn")).post()
         default:
@@ -2570,7 +2676,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// The pen's ink as the page shows it: lighter where the page is dark.
     private func shapeColor(_ tool: PKInkingTool) -> UIColor {
-        guard let id = shapeDrag?.pageID, let page = pages.first(where: { $0.id == id }), page.inkAppearance(night: night) == .dark else { return tool.color }
+        guard let id = shapeDrag?.pageID else { return tool.color }
+        return inkColor(tool, onPage: id)
+    }
+
+    private func inkColor(_ tool: PKInkingTool, onPage id: UUID) -> UIColor {
+        guard let page = pages.first(where: { $0.id == id }), page.inkAppearance(night: night) == .dark else { return tool.color }
         return PKInkingTool.convertColor(tool.color, from: .light, to: .dark)
     }
 
@@ -2605,7 +2716,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// The overlay lies over the pages while ink is selected as a mode, or while the tray's lasso is in hand and the
     /// pages can be changed. It takes the touches itself: a canvas underneath would hold a drag back for half a second.
     private func updateInkLasso() {
-        let wanted = isSelectingInk || toolbox.choice == .lasso && !isLocked && !document.isReadOnly
+        let wanted = lassoDraws || pickedShape != nil && !isLocked && !document.isReadOnly
         guard isViewLoaded, wanted != (inkLasso != nil) else { return }
         guard wanted else {
             clearInkSelection()
@@ -2619,7 +2730,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         overlay.passesThrough = { [weak self, weak overlay] point in
             guard let self, let overlay else { return false }
             let above = [selectionView, cropView, textView] as [UIView?] + slots.values.map { $0.card as UIView? }
-            return above.contains { view in view.map { $0.point(inside: overlay.convert(point, to: $0), with: nil) } ?? false }
+            if above.contains(where: { view in view.map { $0.point(inside: overlay.convert(point, to: $0), with: nil) } ?? false }) { return true }
+            // Laid only for a picked shape, it leaves every touch off the shape to the pages.
+            return !lassoDraws && bakedScale > 0 && !isOnPickedShape(CGPoint(x: point.x / bakedScale, y: point.y / bakedScale))
         }
         overlay.hasHandles = !document.isReadOnly
         overlay.onStep = { [weak self] handle, up in self?.stepInk(handle, up: up) }
@@ -2643,8 +2756,18 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         dropInkTrial()
         heldLoop = nil
         inkSelection = selection.filter { !$0.value.isEmpty }
+        if inkSelection.isEmpty { caughtItems = [:] }
+        if inkSelection.isEmpty, pickedShape != nil {
+            pickedShape = nil
+            // The overlay laid for the shape alone goes with it.
+            if !lassoDraws, shapeShaping == nil {
+                inkLasso?.removeFromSuperview()
+                inkLasso = nil
+            }
+        }
         inkTurn = inkSelection.isEmpty || abs(turn) < 1e-6 ? 0 : turn
         inkLasso?.showSelection(InkLasso.box(of: inkSelection, turn: inkTurn, drawings: liveInk, frames: stackFrames))
+        showPickedShape()
         let count = inkSelection.values.reduce(0) { $0 + $1.count }
         if session.inkSelectionCount != count { session.inkSelectionCount = count }
         noteCaughtInk(sameLook: sameLook && session.inkLook != nil && !inkSelection.isEmpty)
@@ -2670,8 +2793,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             holder?.isEnabled = false
             holder?.isEnabled = true
         }
-        if inkShaping != nil {
+        if inkShaping != nil || shapeShaping != nil {
             inkShaping = nil
+            shapeShaping = nil
             restoreLiftedInk()
             inkGrip.isEnabled = false
             inkGrip.isEnabled = true
@@ -2679,8 +2803,13 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         setInkSelection([:])
     }
 
-    /// Whether caught ink is off its pages just now: a drag is carrying it, or a handle is shaping it.
-    private var holdsInk: Bool { lassoMoveOrigin != nil || inkShaping != nil }
+    /// Whether caught ink is off its pages just now: a drag is carrying it, a handle is shaping it, or a point of a
+    /// picked shape is being dragged.
+    private var holdsInk: Bool { lassoMoveOrigin != nil || inkShaping != nil || shapeShaping != nil }
+
+    /// Whether the overlay over the pages draws lassos: while ink is selected as a mode, or while the tray's lasso is in
+    /// hand. A shape picked up by a tap lays it too, and then it takes only the touches on the shape's box and points.
+    private var lassoDraws: Bool { isSelectingInk || toolbox.choice == .lasso && !isLocked && !document.isReadOnly }
 
     private func stackPoint(_ gesture: UIGestureRecognizer) -> CGPoint {
         let point = gesture.location(in: contentView)
@@ -2699,21 +2828,21 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func isOnCaughtInk(_ gesture: UIGestureRecognizer) -> Bool {
         guard let overlay = inkLasso, bakedScale > 0 else { return false }
         let point = stackPoint(gesture)
-        return isOnInkSelection(point) || overlay.handle(at: point) != nil
+        return isOnInkSelection(point) || overlay.handle(at: point) != nil || overlay.shapePoint(at: point) != nil
     }
 
-    /// The handle of the box round caught ink that a touch lands on.
-    private func inkHandle(under touch: UITouch) -> InkHandle? {
-        guard bakedScale > 0 else { return nil }
-        let point = touch.location(in: contentView)
-        return inkLasso?.handle(at: CGPoint(x: point.x / bakedScale, y: point.y / bakedScale))
+    /// Whether a touch lands on a handle of the box round caught ink, or on a point of a picked shape.
+    private func isOnGrip(_ touch: UITouch) -> Bool {
+        guard bakedScale > 0, let overlay = inkLasso else { return false }
+        let point = touch.location(in: contentView), stack = CGPoint(x: point.x / bakedScale, y: point.y / bakedScale)
+        return overlay.handle(at: stack) != nil || overlay.shapePoint(at: stack) != nil
     }
 
     /// The Pencil lassos, and so does a finger where fingers draw. Where they scroll, a finger only drags what is
     /// caught. A drag under way takes no more touches: they are left to scroll and zoom.
     private func lassoTakes(_ touch: UITouch, for recognizer: UIGestureRecognizer) -> Bool {
         if recognizer.state == .began || recognizer.state == .changed { return false }
-        if !holdsInk, inkHandle(under: touch) != nil { return false }
+        if !holdsInk, isOnGrip(touch) { return false }
         if recognizer === lassoPan { return touch.type == .pencil || fingersDraw }
         let point = touch.location(in: contentView)
         return !fingersDraw && bakedScale > 0 && isOnInkSelection(CGPoint(x: point.x / bakedScale, y: point.y / bakedScale))
@@ -2722,7 +2851,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// Where a finger scrolls, one that came down alone on what is caught or on a handle of its box moves or shapes
     /// it, and the pages stay put, as they do while a handle is held. Those drags only take a touch that landed there.
     private func fingerMovesInk(_ pan: UIPanGestureRecognizer) -> Bool {
-        if inkShaping != nil { return true }
+        if inkShaping != nil || shapeShaping != nil { return true }
         guard inkLasso != nil, !fingersDraw, lassoMoveOrigin == nil, !strokeHold.pencilIsNear(), pan.numberOfTouches == 1 else { return false }
         return lassoDrag.numberOfTouches == 1 || inkGrip.numberOfTouches == 1
     }
@@ -2732,7 +2861,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         guard let overlay = inkLasso, bakedScale > 0 else { return }
         let point = stackPoint(gesture), holds = lassoMoveOrigin != nil && gesture === lassoHolder
         // Only the lasso's own drag draws a lasso, and not while ink is held.
-        let draws = lassoMoveOrigin == nil && gesture === lassoPan
+        let draws = lassoMoveOrigin == nil && gesture === lassoPan && lassoDraws
         switch gesture.state {
         case .began:
             settleInkTrial()
@@ -2775,6 +2904,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     @objc private func lassoTapped(_ gesture: UITapGestureRecognizer) {
         guard bakedScale > 0 else { return }
         let point = stackPoint(gesture), spot = CGRect(origin: gesture.location(in: view), size: .zero)
+        // A tap on a shape, away from what is caught, picks the shape up alone.
+        if !isOnInkSelection(point), pickShape(at: point) { return }
         if inkSelection.isEmpty {
             guard lassoTapDraws, pasteTarget(at: point) != nil, InkClipboard.hasInk else { return }
             session.inkMenu = InkMenu(rect: spot, pastePoint: point)
@@ -2830,7 +2961,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         case .began:
             settleInkTrial()
             let down = gesture.start(in: contentView), start = CGPoint(x: down.x / bakedScale, y: down.y / bakedScale)
-            guard !holdsInk, let handle = overlay.handle(at: start), let box = overlay.selectionBox else { return }
+            guard !holdsInk else { return }
+            if let index = overlay.shapePoint(at: start) { return beginShapeShaping(index, at: start) }
+            guard let handle = overlay.handle(at: start), let box = overlay.selectionBox else { return }
             // As writing does, shaping ink puts a selected picture down.
             if session.selection != nil { select(nil) }
             inkShaping = (handle, box, start, longestInkSide(for: box))
@@ -2839,20 +2972,23 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         case .changed:
             trackInkShape()
         case .ended:
+            if shapeShaping != nil { return endShapeShaping(at: stackPoint(gesture)) }
             guard let shaping = inkShaping else { return }
             let change = shaping.box.change(dragging: shaping.handle, from: shaping.start, to: stackPoint(gesture), most: shaping.most)
             inkShaping = nil
             guard !shaping.box.isLeftAlone(by: change) else { return restoreLiftedInk() }
             changeInkSelection(by: change, actionName: Self.actionName(for: shaping.handle))
         default:
-            guard inkShaping != nil else { return }
+            guard inkShaping != nil || shapeShaping != nil else { return }
             inkShaping = nil
+            shapeShaping = nil
             restoreLiftedInk()
         }
     }
 
     /// Keeps the lifted ink as the handle's drag has shaped it so far, also while the pages move under it.
     private func trackInkShape() {
+        if shapeShaping != nil { return trackShapeShaping() }
         guard let shaping = inkShaping, let overlay = inkLasso, bakedScale > 0 else { return }
         overlay.follow(shaping.box.change(dragging: shaping.handle, from: shaping.start, to: stackPoint(inkGrip), most: shaping.most))
     }
@@ -2905,6 +3041,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     func catchInk(inside outline: [CGPoint]) {
         guard inkLasso != nil, outline.count >= 3 else { return }
         settleInkTrial()
+        pickedShape = nil
+        caughtItems = [:]
         var caught: InkSelection = [:]
         let box = ShapeRecognizer.bounds(of: outline)
         for (id, frame) in stackFrames where frame.intersects(box) {
@@ -2913,6 +3051,13 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             caught[id] = InkLasso.strokes(in: ink, inside: local)
         }
         setInkSelection(caught)
+        guard !inkSelection.isEmpty else { return }
+        for (id, frame) in stackFrames where frame.intersects(box) {
+            guard let page = pages.first(where: { $0.id == id }) else { continue }
+            let local = outline.map { CGPoint(x: $0.x - frame.minX, y: $0.y - frame.minY) }
+            let texts = page.items.filter { $0.text != nil && InkLasso.contains(local, $0.center) }.map(\.id)
+            if !texts.isEmpty { caughtItems[id] = Set(texts) }
+        }
         let count = session.inkSelectionCount
         AccessibilityNotification.Announcement(count == 0 ? String(localized: "No ink selected") : String(localized: "\(count) strokes selected")).post()
     }
@@ -2980,15 +3125,83 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// whatever turn the ink has been given.
     private func changeInkSelection(by change: CGAffineTransform, copying: Bool = false, actionName: String) {
         guard !inkSelection.isEmpty else { return restoreLiftedInk() }
-        let changed = InkLasso.changed(inkSelection, by: change, copying: copying, drawings: liveInk, frames: stackFrames)
+        var changed = InkLasso.changed(inkSelection, by: change, copying: copying, drawings: liveInk, frames: stackFrames)
+        let following = followingRecords(of: inkSelection, into: changed, copying: copying)
+        if let following { changed.drawings = following.drawings }
         let turn = InkBox(center: .zero, size: CGSize(width: 1, height: 1), turn: inkTurn).applying(change).turn
+        let undo = document.undoManager
+        let withItems = !caughtItems.isEmpty, grouped = withItems || following != nil
+        if grouped { undo.beginUndoGrouping() }
         isMovingInk = true
         let done = document.updateInk(changed.drawings, actionName: actionName)
         isMovingInk = false
+        var items: [UUID: UUID] = [:]
+        if done, withItems { items = changeCaughtItems(by: change, copying: copying, actionName: actionName) }
+        if done, let following {
+            for (pageID, shapes) in following.records(items) { document.updatePage(pageID, actionName: actionName) { $0.shapes = shapes } }
+        }
+        if grouped {
+            undo.endUndoGrouping()
+            undo.setActionName(actionName)
+        }
+        // A picked shape is still picked where it went, or, copied, its copy is.
+        if done, pickedShape != nil, let (pageID, places) = changed.selection.first, let place = places.first,
+           let strokes = document.loadedInk(pageID)?.strokes, strokes.indices.contains(place), case let stroke = strokes[place],
+           let record = document.pages.first(where: { $0.id == pageID })?.shapes.first(where: { $0.strokes.contains(stroke.path.creationDate) }) {
+            pickedShape = (pageID, record)
+        }
         inkLasso?.drop()
         // Ink that was only moved, or copied as it is, looks as it did.
         let moved = change.a == 1 && change.b == 0 && change.c == 0 && change.d == 1
         if done { setInkSelection(changed.selection, turn: turn, sameLook: moved) } else { restoreLiftedInk() }
+    }
+
+    /// Moves, turns and resizes the text boxes caught with the ink as the ink was changed, or copies them so. `change` is
+    /// in stack points; a box whose middle lands on another page goes to that page. Words grow and shrink with the box.
+    /// Returns what each box caught became: itself, or its copy.
+    @discardableResult
+    private func changeCaughtItems(by change: CGAffineTransform, copying: Bool, actionName: String) -> [UUID: UUID] {
+        let frames = stackFrames
+        let scale = sqrt(abs(change.a * change.d - change.b * change.c))
+        let twist = atan2(change.b, change.a)
+        var leaving: [UUID: Set<UUID>] = [:]
+        var arriving: [UUID: [PageItem]] = [:]
+        var changedHere: [UUID: [UUID: PageItem]] = [:]
+        var nowCaught: [UUID: Set<UUID>] = [:]
+        var became: [UUID: UUID] = [:]
+        for (pageID, ids) in caughtItems {
+            guard let page = pages.first(where: { $0.id == pageID }), let frame = frames[pageID] else { continue }
+            for item in page.items where ids.contains(item.id) {
+                let middle = CGPoint(x: item.center.x + frame.minX, y: item.center.y + frame.minY).applying(change)
+                let target = InkLasso.page(at: middle, frames: frames) ?? pageID
+                let origin = frames[target] ?? frame
+                var moved = item
+                if copying { moved.id = UUID() }
+                moved.center = CGPoint(x: middle.x - origin.minX, y: middle.y - origin.minY)
+                moved.size = CGSize(width: item.size.width * scale, height: item.size.height * scale)
+                moved.rotation = item.rotation + twist
+                if abs(scale - 1) > 1e-6, var box = moved.text {
+                    box.fontSize = min(max(box.fontSize * scale, TextBox.fontSizes.lowerBound), TextBox.fontSizes.upperBound)
+                    moved.content = .text(box)
+                }
+                if copying || target != pageID {
+                    if !copying { leaving[pageID, default: []].insert(item.id) }
+                    arriving[target, default: []].append(moved)
+                } else {
+                    changedHere[pageID, default: [:]][item.id] = moved
+                }
+                nowCaught[target, default: []].insert(moved.id)
+                became[item.id] = moved.id
+            }
+        }
+        for pageID in Set(leaving.keys).union(arriving.keys).union(changedHere.keys) {
+            let gone = leaving[pageID] ?? [], updated = changedHere[pageID] ?? [:], added = arriving[pageID] ?? []
+            document.updateItems(onPage: pageID, actionName: actionName) { items in
+                items = items.compactMap { gone.contains($0.id) ? nil : (updated[$0.id] ?? $0) } + added
+            }
+        }
+        caughtItems = nowCaught
+        return became
     }
 
     func duplicateInkSelection() {
@@ -2999,6 +3212,202 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     func deleteInkSelection() {
         settleInkTrial()
         removeInkSelection(actionName: String(localized: "Delete Ink"))
+    }
+
+    // MARK: Shapes picked up by a tap
+
+    /// A tap on a shape, one Draw and Hold or the shape strip made or a figure the assistant drew that was kept, picks
+    /// it up whole, as one object, with the labels that go with it and nothing written over or beside it. It is then
+    /// caught as the lasso catches ink, so it moves, turns and resizes as caught ink does, and its corners or ends can
+    /// be dragged. Shapes drawn before shapes were recorded have no record and stay plain ink. Returns whether one was
+    /// picked up.
+    @discardableResult
+    func pickShape(at point: CGPoint) -> Bool {
+        guard let (id, page, ink, hit) = shape(at: point) else { return false }
+        settleInkTrial()
+        if session.selection != nil { select(nil) }
+        if holdsInk { clearInkSelection() }
+        let shape = hit.record.isSingle ? ShapeObjects.shape(of: ink.strokes[hit.strokes[0]], kind: hit.record.kind) : nil
+        pickedShape = (id, hit.record)
+        updateInkLasso()
+        setInkSelection([id: hit.strokes], turn: ShapeObjects.turn(of: shape))
+        let labels = Set(page.items.map(\.id)).intersection(hit.record.items)
+        caughtItems = labels.isEmpty ? [:] : [id: labels]
+        let name = shape?.displayName ?? String(localized: "figure")
+        AccessibilityNotification.Announcement(String(localized: "Selected \(name)")).post()
+        return true
+    }
+
+    /// The shape a tap at a point of the stack would pick up: on which page, and which strokes draw it.
+    private func shape(at point: CGPoint) -> (UUID, NotebookPage, PKDrawing, (record: ShapeRecord, strokes: [Int]))? {
+        guard !document.isReadOnly, !isPresenting, replay == nil, !isFinding, textOverlay == nil, bakedScale > 0,
+              let (id, frame) = stackFrames.first(where: { $0.value.insetBy(dx: -8, dy: -8).contains(point) }),
+              let page = document.pages.first(where: { $0.id == id }), case let records = page.shapes, !records.isEmpty,
+              let ink = document.loadedInk(id) else { return nil }
+        let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+        return ShapeObjects.hit(at: local, in: ink, records: records, reach: 14 / max(effectiveScale, 0.01)).map { (id, page, ink, $0) }
+    }
+
+    /// Whether a fingertip landing here would pick up a shape with its tap, which then keeps PencilKit's own tap menu shut.
+    private func tapPicksShape(_ touch: UITouch) -> Bool {
+        guard !lassoDraws, !fingersDraw, !isLocked, bakedScale > 0 else { return false }
+        let point = touch.location(in: contentView)
+        return shape(at: CGPoint(x: point.x / bakedScale, y: point.y / bakedScale)) != nil
+    }
+
+    /// Whether a point of the stack is on the picked shape's box, a handle of it, or one of the shape's points.
+    private func isOnPickedShape(_ point: CGPoint) -> Bool {
+        guard let overlay = inkLasso else { return false }
+        return isOnInkSelection(point) || overlay.handle(at: point) != nil || overlay.shapePoint(at: point) != nil
+    }
+
+    /// The picked shape's one stroke: on which page, at which place, and the shape it draws now. Nil for a figure.
+    private func pickedStroke() -> (pageID: UUID, place: Int, stroke: PKStroke, shape: SnappedShape)? {
+        guard let picked = pickedShape, picked.record.isSingle, inkSelection.count == 1, let (pageID, places) = inkSelection.first,
+              places.count == 1, let ink = document.loadedInk(pageID), ink.strokes.indices.contains(places[0]) else { return nil }
+        let stroke = ink.strokes[places[0]]
+        guard stroke.path.creationDate == picked.record.strokes[0], let shape = ShapeObjects.shape(of: stroke, kind: picked.record.kind) else { return nil }
+        return (pageID, places[0], stroke, shape)
+    }
+
+    /// The box round a picked shape keeps the handles that suit it, and wears its points; caught ink has every handle.
+    private func showPickedShape() {
+        guard let overlay = inkLasso else { return }
+        guard pickedShape != nil else {
+            overlay.shownHandles = Set(InkHandle.allCases)
+            overlay.showShapePoints([])
+            return
+        }
+        let picked = pickedStroke(), frame = picked.flatMap { stackFrames[$0.pageID] } ?? .zero
+        overlay.shownHandles = ShapeObjects.handles(for: picked?.shape)
+        overlay.showShapePoints(picked.map { ShapeObjects.grips(of: $0.shape).map { CGPoint(x: $0.x + frame.minX, y: $0.y + frame.minY) } } ?? [])
+    }
+
+    /// A point of the picked shape is taken hold of: the shape is lifted and drawn reshaped as the drag goes.
+    private func beginShapeShaping(_ index: Int, at start: CGPoint) {
+        guard let picked = pickedStroke(), ShapeObjects.grips(of: picked.shape).indices.contains(index) else { return }
+        if session.selection != nil { select(nil) }
+        shapeShaping = (index, picked.shape, picked.stroke, picked.pageID, picked.place, start)
+        liftInk()
+        trackShapeShaping()
+    }
+
+    /// The shape and its stroke as a drag of one of its points to `point`, in stack points, makes them. The point keeps
+    /// the distance from the touch it was taken hold at.
+    private func reshapedStroke(to point: CGPoint) -> (stroke: PKStroke, shape: SnappedShape)? {
+        guard let shaping = shapeShaping else { return nil }
+        let grips = ShapeObjects.grips(of: shaping.shape)
+        guard grips.indices.contains(shaping.index) else { return nil }
+        let grip = grips[shaping.index], target = CGPoint(x: grip.x + point.x - shaping.start.x, y: grip.y + point.y - shaping.start.y)
+        let shape = ShapeObjects.reshaped(shaping.shape, dragging: shaping.index, to: target)
+        return ShapeObjects.stroke(shaping.stroke, reshapedAs: shape).map { ($0, shape) }
+    }
+
+    /// Shows the shape as the drag has reshaped it so far, with its box and points round it.
+    private func trackShapeShaping() {
+        guard let shaping = shapeShaping, let overlay = inkLasso, bakedScale > 0, let frame = stackFrames[shaping.pageID],
+              let page = pages.first(where: { $0.id == shaping.pageID }), let (stroke, shape) = reshapedStroke(to: stackPoint(inkGrip)) else { return }
+        let drawing = PKDrawing(strokes: [stroke]), bounds = drawing.bounds.insetBy(dx: -2, dy: -2)
+        guard !bounds.isNull, !bounds.isEmpty else { return }
+        var image: UIImage?
+        let appearance = page.inkAppearance(night: night), screen = traitCollection.displayScale
+        UITraitCollection(userInterfaceStyle: appearance).performAsCurrent {
+            image = Self.picture(of: drawing, in: bounds, scale: min(screen * bakedScale, 6), appearance: appearance)
+        }
+        overlay.lift(image.map { [($0, bounds.offsetBy(dx: frame.minX, dy: frame.minY))] } ?? [])
+        overlay.showSelection(InkLasso.box(of: [shaping.pageID: [0]], turn: ShapeObjects.turn(of: shape), drawings: [shaping.pageID: drawing], frames: stackFrames))
+        overlay.shownHandles = ShapeObjects.handles(for: shape)
+        overlay.showShapePoints(ShapeObjects.grips(of: shape).map { CGPoint(x: $0.x + frame.minX, y: $0.y + frame.minY) })
+    }
+
+    /// The point is let go: the shape is put down reshaped as one undo step. It is still the same stroke, so it stays
+    /// picked up, and its record still knows it.
+    private func endShapeShaping(at point: CGPoint) {
+        guard let shaping = shapeShaping else { return }
+        let result = reshapedStroke(to: point)
+        shapeShaping = nil
+        guard let result, hypot(point.x - shaping.start.x, point.y - shaping.start.y) * bakedScale >= 1, let ink = document.loadedInk(shaping.pageID),
+              ink.strokes.indices.contains(shaping.place), ink.strokes[shaping.place].path.creationDate == shaping.stroke.path.creationDate else {
+            restoreLiftedInk()
+            return setInkSelection(inkSelection, turn: inkTurn)
+        }
+        var strokes = ink.strokes
+        strokes[shaping.place] = result.stroke
+        isMovingInk = true
+        let done = document.updateInk([shaping.pageID: PKDrawing(strokes: strokes)], actionName: String(localized: "Reshape"))
+        isMovingInk = false
+        inkLasso?.drop()
+        guard done else {
+            restoreLiftedInk()
+            return setInkSelection(inkSelection, turn: inkTurn)
+        }
+        setInkSelection(inkSelection, turn: ShapeObjects.turn(of: result.shape))
+        AccessibilityNotification.Announcement(String(localized: "Reshaped \(result.shape.displayName)")).post()
+    }
+
+    /// Keeps a record of a shape just put on a page, in the same undo step as its ink: a later tap picks it up whole.
+    private func recordShape(_ record: ShapeRecord, onPage pageID: UUID) {
+        guard !document.isReadOnly else { return }
+        document.updatePage(pageID, actionName: document.undoManager.undoActionName) { $0.shapes.append(record) }
+    }
+
+    /// The records of shapes the lasso changed go where their strokes went: to the page a drag carried them onto, or,
+    /// for copies, to new records of their own. Copies of a recorded shape's strokes are given new stamps for that, so
+    /// they are strokes of their own. Returns the drawings to put down, with any copies stamped anew, and what the
+    /// records will be once `items` says what each caught text box became.
+    private func followingRecords(of selection: InkSelection, into changed: (drawings: [UUID: PKDrawing], selection: InkSelection), copying: Bool)
+        -> (drawings: [UUID: PKDrawing], records: @MainActor (_ items: [UUID: UUID]) -> [UUID: [ShapeRecord]])? {
+        let live = liveInk
+        var caught: [(pageID: UUID, record: ShapeRecord)] = []
+        for (pageID, places) in selection {
+            guard let page = document.pages.first(where: { $0.id == pageID }), case let records = page.shapes, !records.isEmpty,
+                  let strokes = live[pageID]?.strokes else { continue }
+            let stamps = Set(places.filter(strokes.indices.contains).map { strokes[$0].path.creationDate })
+            caught += records.filter { $0.strokes.allSatisfy(stamps.contains) }.map { (pageID, $0) }
+        }
+        guard !caught.isEmpty else { return nil }
+        var drawings = changed.drawings
+        // Where each stamp is now, and the new stamps of copies.
+        var landed: [Date: UUID] = [:], restamped: [Date: Date] = [:]
+        let wanted = Set(caught.flatMap(\.record.strokes))
+        var next = Date()
+        for (pageID, places) in changed.selection {
+            guard var strokes = (drawings[pageID] ?? live[pageID])?.strokes else { continue }
+            var touched = false
+            for place in places where strokes.indices.contains(place) && wanted.contains(strokes[place].path.creationDate) {
+                let stamp = strokes[place].path.creationDate
+                if copying {
+                    let stroke = strokes[place]
+                    strokes[place] = PKStroke(ink: stroke.ink, path: PKStrokePath(controlPoints: Array(stroke.path), creationDate: next),
+                                              transform: stroke.transform, mask: stroke.mask, randomSeed: stroke.randomSeed)
+                    restamped[stamp] = next
+                    next = next.addingTimeInterval(0.001)
+                    touched = true
+                }
+                landed[stamp] = pageID
+            }
+            if touched { drawings[pageID] = PKDrawing(strokes: strokes) }
+        }
+        let records: @MainActor ([UUID: UUID]) -> [UUID: [ShapeRecord]] = { [document] items in
+            var result: [UUID: [ShapeRecord]] = [:]
+            @MainActor func shapes(_ pageID: UUID) -> [ShapeRecord] {
+                if let shapes = result[pageID] { return shapes }
+                return document.pages.first { $0.id == pageID }?.shapes ?? []
+            }
+            for (pageID, record) in caught {
+                guard let first = record.strokes.first, let target = landed[first] else { continue }
+                if copying {
+                    let stamps = record.strokes.compactMap { restamped[$0] }
+                    guard stamps.count == record.strokes.count else { continue }
+                    result[target] = shapes(target) + [ShapeRecord(kind: record.kind, strokes: stamps, items: record.items.compactMap { items[$0] })]
+                } else if target != pageID {
+                    result[pageID] = shapes(pageID).filter { $0 != record }
+                    result[target] = shapes(target) + [record]
+                }
+            }
+            return result
+        }
+        return (drawings, records)
     }
 
     // MARK: The look of caught ink
@@ -3229,9 +3638,19 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func removeInkSelection(actionName: String) {
         guard !inkSelection.isEmpty else { return }
         let removed = InkLasso.removing(inkSelection, from: liveInk)
+        let items = caughtItems, undo = document.undoManager
+        if !items.isEmpty { undo.beginUndoGrouping() }
         isMovingInk = true
         document.updateInk(removed, actionName: actionName)
         isMovingInk = false
+        if !items.isEmpty {
+            // The text boxes caught with the ink, such as a figure's labels, go with it.
+            for (pageID, ids) in items {
+                document.updateItems(onPage: pageID, actionName: actionName) { $0.removeAll { ids.contains($0.id) } }
+            }
+            undo.endUndoGrouping()
+            undo.setActionName(actionName)
+        }
         setInkSelection([:])
     }
 

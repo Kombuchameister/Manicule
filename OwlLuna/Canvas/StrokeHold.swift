@@ -98,10 +98,84 @@ struct FingerDrag {
     }
 }
 
+/// The touch drawing a stroke, followed while it is down: the points it went through, and whether it has kept still
+/// for as long as Draw and Hold asks.
+struct StillPen {
+    /// How far the pen may wander, in points on the screen, and still be keeping still.
+    static let slop: CGFloat = TouchRests.slop
+
+    private(set) var touch: AnyHashable?
+    private var isPencil = false
+    private(set) var points: [CGPoint] = []
+    private var anchor: CGPoint = .zero
+    private var stillSince: TimeInterval = 0
+    /// What the touch drew has been taken, by the shape it was straightened into: it then only follows the pen.
+    private(set) var isTaken = false
+    /// Nothing was made of the last time it kept still: it has to move before it is looked at again.
+    private(set) var waitsForMove = false
+
+    /// A Pencil always draws; a finger only where fingers draw and when it is alone. A second finger is a pinch or a pan,
+    /// and a palm under the Pencil is nothing.
+    mutating func began(_ touch: AnyHashable, isPencil: Bool, fingersDraw: Bool, alone: Bool, at point: CGPoint, time: TimeInterval) {
+        if isPencil || fingersDraw && alone {
+            guard !isTaken else { return }
+            self = StillPen()
+            self.touch = touch
+            self.isPencil = isPencil
+            points = [point]
+            anchor = point
+            stillSince = time
+        } else if !self.isPencil, !isTaken, self.touch != nil {
+            self = StillPen()
+        }
+    }
+
+    /// Returns whether `touch` is the one followed.
+    @discardableResult
+    mutating func moved(_ touch: AnyHashable, to point: CGPoint, time: TimeInterval) -> Bool {
+        guard touch == self.touch else { return false }
+        if !isTaken { points.append(point) }
+        if hypot(point.x - anchor.x, point.y - anchor.y) > Self.slop {
+            anchor = point
+            stillSince = time
+            waitsForMove = false
+        }
+        return true
+    }
+
+    /// The points drawn, if the pen has kept still since `delay` before `now` and nothing has taken them yet.
+    func still(at now: TimeInterval, for delay: TimeInterval) -> [CGPoint]? {
+        guard touch != nil, !isTaken, !waitsForMove, now - stillSince >= delay - 0.01 else { return nil }
+        return points
+    }
+
+    /// How long until the pen will have kept still for `delay`, if it keeps still.
+    func remaining(at now: TimeInterval, for delay: TimeInterval) -> TimeInterval { max(delay - (now - stillSince), 0) }
+
+    mutating func take() { isTaken = true }
+
+    mutating func decline() { waitsForMove = true }
+
+    /// The touch lifted or was cancelled: returns whether what it drew had been taken. It starts afresh.
+    mutating func ended(_ touch: AnyHashable) -> Bool? {
+        guard touch == self.touch else { return nil }
+        defer { self = StillPen() }
+        return isTaken
+    }
+}
+
 /// Watches the touches on the pages, without ever recognising: it reports how long the stroke rested before lifting, and a lone finger's drag.
 final class StrokeHoldRecognizer: UIGestureRecognizer {
     private var rests = TouchRests()
     private var drag = FingerDrag()
+    private var pen = StillPen()
+    private var stillTimer: Timer?
+    /// Draw and Hold with the pen still down: called once the touch drawing a stroke has kept still for
+    /// `ShapeSnap.holdDuration`, with the points it went through in this recogniser's view. Returns whether it took
+    /// the stroke; the pen is then reported to `onHeldPenMoved` until it lifts, and `onHeldPenLifted` is called.
+    var onPenHeld: (([CGPoint]) -> Bool)?
+    var onHeldPenMoved: ((CGPoint) -> Void)?
+    var onHeldPenLifted: (() -> Void)?
     /// Called when a touch lands on the pages, before anything is made of it.
     var onTouchDown: (() -> Void)?
     /// Called as the Pencil lands on the pages.
@@ -136,26 +210,39 @@ final class StrokeHoldRecognizer: UIGestureRecognizer {
             let isPencil = touch.type == .pencil
             if isPencil { onPencilDown?() }
             drag.began(isPencil: isPencil, at: touch.location(in: nil))
+            pen.began(ObjectIdentifier(touch), isPencil: isPencil, fingersDraw: fingersDraw, alone: rests.isEmpty, at: touch.location(in: view), time: touch.timestamp)
             rests.began(ObjectIdentifier(touch), isPencil: isPencil, fingersDraw: fingersDraw, at: touch.location(in: view), time: touch.timestamp)
         }
+        waitForStillPen()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         for touch in touches {
             rests.moved(ObjectIdentifier(touch), to: touch.location(in: view), time: touch.timestamp)
             drag.moved(to: touch.location(in: nil))
+            for sample in event.coalescedTouches(for: touch) ?? [touch] {
+                pen.moved(ObjectIdentifier(touch), to: sample.location(in: view), time: sample.timestamp)
+            }
+            if pen.touch == AnyHashable(ObjectIdentifier(touch)), pen.isTaken { onHeldPenMoved?(touch.location(in: view)) }
         }
+        waitForStillPen()
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        for touch in touches { rests.ended(ObjectIdentifier(touch), time: touch.timestamp) }
+        for touch in touches {
+            rests.ended(ObjectIdentifier(touch), time: touch.timestamp)
+            penEnded(touch)
+        }
         guard rests.isEmpty else { return }
         if drag.lifted() { onFingerDrag?() }
         state = .failed
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        for touch in touches { rests.cancelled(ObjectIdentifier(touch), time: touch.timestamp) }
+        for touch in touches {
+            rests.cancelled(ObjectIdentifier(touch), time: touch.timestamp)
+            penEnded(touch)
+        }
         drag.cancelled()
         if rests.isEmpty { state = .failed }
     }
@@ -163,6 +250,36 @@ final class StrokeHoldRecognizer: UIGestureRecognizer {
     override func reset() {
         rests.lift()
         drag = FingerDrag()
+        if pen.isTaken { onHeldPenLifted?() }
+        pen = StillPen()
+        stillTimer?.invalidate()
+        stillTimer = nil
+    }
+
+    private func penEnded(_ touch: UITouch) {
+        guard let taken = pen.ended(ObjectIdentifier(touch)) else { return }
+        stillTimer?.invalidate()
+        stillTimer = nil
+        if taken { onHeldPenLifted?() }
+    }
+
+    /// Checks on the pen once it may have kept still long enough, and again for as long as it is moving.
+    private func waitForStillPen() {
+        guard stillTimer == nil, pen.touch != nil, !pen.isTaken, !pen.waitsForMove, onPenHeld != nil else { return }
+        let delay = pen.remaining(at: ProcessInfo.processInfo.systemUptime, for: ShapeSnap.holdDuration)
+        stillTimer = Timer.scheduledTimer(withTimeInterval: max(delay, 0.02), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stillTimerFired() }
+        }
+    }
+
+    private func stillTimerFired() {
+        stillTimer = nil
+        if let points = pen.still(at: ProcessInfo.processInfo.systemUptime, for: ShapeSnap.holdDuration) {
+            if onPenHeld?(points) == true { pen.take() }
+            // Nothing was made of it: the pen has to move and keep still again.
+            else { pen.decline() }
+        }
+        waitForStillPen()
     }
 
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }

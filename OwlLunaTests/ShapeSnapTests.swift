@@ -425,4 +425,48 @@ final class ShapeSnapTests: XCTestCase {
             XCTAssertEqual(open.ink.count, index, "and a second takes it away")
         }
     }
+
+    // MARK: Snapping with the pen still down
+
+    func testStillPenWaitsForTheHoldAndRestartsWhenItMoves() {
+        var pen = StillPen()
+        pen.began(1, isPencil: true, fingersDraw: false, alone: true, at: .zero, time: 0)
+        pen.moved(1, to: CGPoint(x: 100, y: 0), time: 0.5)
+        XCTAssertNil(pen.still(at: 0.8, for: 0.45), "moving restarts the wait")
+        pen.moved(1, to: CGPoint(x: 103, y: 1), time: 0.7)
+        XCTAssertEqual(pen.still(at: 0.96, for: 0.45)?.count, 3, "a tremor within the slop is still keeping still")
+        pen.decline()
+        XCTAssertNil(pen.still(at: 2, for: 0.45), "once nothing was made of it, it waits for the pen to move")
+        pen.moved(1, to: CGPoint(x: 150, y: 0), time: 2)
+        XCTAssertNotNil(pen.still(at: 2.5, for: 0.45))
+        pen.take()
+        XCTAssertNil(pen.still(at: 3, for: 0.45), "it fires once")
+        XCTAssertEqual(pen.ended(1), true)
+    }
+
+    func testStillPenIgnoresAPalmButNotASecondFinger() {
+        var pen = StillPen()
+        pen.began(1, isPencil: true, fingersDraw: true, alone: true, at: .zero, time: 0)
+        pen.began(2, isPencil: false, fingersDraw: true, alone: false, at: .zero, time: 0.1)
+        XCTAssertEqual(pen.touch, AnyHashable(1), "a palm under the Pencil")
+        var finger = StillPen()
+        finger.began(1, isPencil: false, fingersDraw: true, alone: true, at: .zero, time: 0)
+        finger.began(2, isPencil: false, fingersDraw: true, alone: false, at: .zero, time: 0.1)
+        XCTAssertNil(finger.touch, "two fingers pinch")
+        var off = StillPen()
+        off.began(1, isPencil: false, fingersDraw: false, alone: true, at: .zero, time: 0)
+        XCTAssertNil(off.touch, "a finger that doesn't draw")
+    }
+
+    func testDraggingAHeldShape() {
+        let line = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0)]
+        let turned = HeldShape.adjusted(line, isClosed: false, grip: CGPoint(x: 100, y: 0), pen: CGPoint(x: 0, y: 200))
+        XCTAssertEqual(turned[0], .zero, "an open shape keeps its start")
+        XCTAssertEqual(turned[1].x, 0, accuracy: 0.001)
+        XCTAssertEqual(turned[1].y, 200, accuracy: 0.001)
+        let box = [CGPoint(x: -10, y: -10), CGPoint(x: 10, y: -10), CGPoint(x: 10, y: 10), CGPoint(x: -10, y: 10)]
+        let grown = HeldShape.adjusted(box, isClosed: true, grip: CGPoint(x: 10, y: 10), pen: CGPoint(x: 20, y: 20))
+        XCTAssertEqual(grown, box.map { CGPoint(x: $0.x * 2, y: $0.y * 2) }, "a closed one grows about its middle")
+        XCTAssertEqual(HeldShape.adjusted(box, isClosed: true, grip: CGPoint(x: 10, y: 10), pen: CGPoint(x: 12, y: 11)), box, "a tremor leaves it")
+    }
 }

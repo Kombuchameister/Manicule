@@ -258,6 +258,13 @@ final class InkLassoOverlay: UIView {
     }
     /// A step on a handle from an assistive technology.
     var onStep: ((InkHandle, _ up: Bool) -> Void)?
+    /// The box's handles that are shown and taken hold of: a shape picked up by a tap may want only some of them.
+    var shownHandles = Set(InkHandle.allCases) {
+        didSet { if shownHandles != oldValue { redraw() } }
+    }
+    /// The points of a shape picked up by a tap that a drag reshapes it by, in stack points.
+    private(set) var shapePoints: [CGPoint] = []
+    private var dots: [ShapeDot] = []
 
     private let lasso = CAShapeLayer(), lassoUnder = CAShapeLayer()
     private let outline = CAShapeLayer(), outlineUnder = CAShapeLayer()
@@ -310,6 +317,7 @@ final class InkLassoOverlay: UIView {
         for line in [lasso, outline, stalk] { line.strokeColor = mustard }
         for line in [lassoUnder, outlineUnder, stalkUnder] { line.strokeColor = ink }
         for grip in grips { grip.colour(traitCollection) }
+        for dot in dots { dot.colour(traitCollection) }
     }
 
     private func onScreen(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x * scale, y: point.y * scale) }
@@ -336,7 +344,7 @@ final class InkLassoOverlay: UIView {
                 let stem = UIBezierPath()
                 stem.move(to: layout.stalkFoot)
                 stem.addLine(to: layout.center(of: .knob))
-                stalk.path = handled ? stem.cgPath : nil
+                stalk.path = handled && shownHandles.contains(.knob) ? stem.cgPath : nil
             } else {
                 outline.path = nil
                 stalk.path = nil
@@ -344,13 +352,17 @@ final class InkLassoOverlay: UIView {
             outlineUnder.path = outline.path
             stalkUnder.path = stalk.path
             for grip in grips {
-                grip.isHidden = layout == nil || !handled
+                grip.isHidden = layout == nil || !handled || !shownHandles.contains(grip.handle)
                 guard let layout, handled else { continue }
                 grip.transform = .identity
                 grip.center = layout.center(of: grip.handle)
                 grip.transform = CGAffineTransform(rotationAngle: layout.box.turn)
                 if let selectionBox { grip.show(selectionBox.applying(change)) }
             }
+        }
+        for dot in dots {
+            dot.isHidden = layout == nil || !handled || !shapePoints.indices.contains(dot.index)
+            if !dot.isHidden { dot.center = onScreen(shapePoints[dot.index].applying(change)) }
         }
         for item in lifted { item.view.frame = item.rect.scaled(by: scale) }
         floating.transform = CGAffineTransform(a: change.a, b: change.b, c: change.c, d: change.d, tx: change.tx * scale, ty: change.ty * scale)
@@ -385,11 +397,44 @@ final class InkLassoOverlay: UIView {
         redraw()
     }
 
-    /// The handle a touch at a point of the stack takes hold of, if it lands on one.
+    /// The handle a touch at a point of the stack takes hold of, if it lands on one and not nearer a point of the shape.
     func handle(at point: CGPoint) -> InkHandle? {
-        guard hasHandles, path.isEmpty, let layout else { return nil }
-        return layout.handle(at: onScreen(point))
+        guard hasHandles, path.isEmpty, let layout, let handle = layout.handle(at: onScreen(point), among: shownHandles) else { return nil }
+        if let dot = nearestDot(to: point), dot.distance <= distance(onScreen(point), layout.center(of: handle)) { return nil }
+        return handle
     }
+
+    /// The point of the shape a touch at a point of the stack takes hold of: the nearest within a fingertip, unless a
+    /// handle of the box is nearer.
+    func shapePoint(at point: CGPoint) -> Int? {
+        guard hasHandles, path.isEmpty, let layout, let dot = nearestDot(to: point) else { return nil }
+        if let handle = layout.handle(at: onScreen(point), among: shownHandles), distance(onScreen(point), layout.center(of: handle)) < dot.distance { return nil }
+        return dot.index
+    }
+
+    /// Shows the points of a picked shape that drag it into another shape, in stack points; none for anything else.
+    func showShapePoints(_ points: [CGPoint]) {
+        shapePoints = points
+        while dots.count < points.count {
+            let dot = ShapeDot(index: dots.count)
+            dot.colour(traitCollection)
+            addSubview(dot)
+            dots.append(dot)
+        }
+        redraw()
+    }
+
+    private func nearestDot(to point: CGPoint) -> (index: Int, distance: CGFloat)? {
+        let at = onScreen(point)
+        var nearest: (index: Int, distance: CGFloat)?
+        for (index, shapePoint) in shapePoints.enumerated() {
+            let gap = distance(at, onScreen(shapePoint.applying(change)))
+            if gap <= InkBoxLayout.reach, gap < nearest?.distance ?? .infinity { nearest = (index, gap) }
+        }
+        return nearest
+    }
+
+    private func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
 
     /// Shows the caught ink as pictures that follow a drag; the canvases have stopped drawing it.
     func lift(_ images: [(image: UIImage, rect: CGRect)]) {

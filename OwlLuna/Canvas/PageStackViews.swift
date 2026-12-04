@@ -15,6 +15,9 @@ final class PageCanvasView: PKCanvasView {
     private let holdGuard = LoneFingerHoldGuard()
     /// How many of PencilKit's handwriting holds wait for the guard, for tests.
     private(set) var guardedHolds = 0
+    /// Holds PencilKit's taps back while a fingertip lands on a shape the page can pick up.
+    let shapeTapGuard = ShapeTapGuard()
+    private var guardedTaps = 0
     /// The highlighter's canvas, under this one: its ink is multiplied into a light page, so print shows through it.
     private(set) var ground: PageCanvasView?
     /// On the highlighter's canvas, the page's canvas it lies under.
@@ -63,6 +66,7 @@ final class PageCanvasView: PKCanvasView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         addGestureRecognizer(holdGuard)
+        addGestureRecognizer(shapeTapGuard)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -70,6 +74,7 @@ final class PageCanvasView: PKCanvasView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if guardedHolds == 0 { guardedHolds = holdGuard.guardHolds(in: self) }
+        if guardedTaps == 0 { guardedTaps = shapeTapGuard.guardTaps(in: self) }
     }
 
     /// The stack scrolls, never the canvas. PencilKit turns the canvas's own pan back on after it drags a selection.

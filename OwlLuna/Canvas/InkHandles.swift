@@ -194,12 +194,12 @@ struct InkBoxLayout {
     /// Where the knob's stalk leaves the outline.
     var stalkFoot: CGPoint { placed(CGPoint(x: 0, y: (knobBelow ? 1 : -1) * outline.height / 2)) }
 
-    /// The handle a touch at `point` takes hold of: the nearest within reach. Inside the box the ink is moved instead.
-    func handle(at point: CGPoint) -> InkHandle? {
+    /// The handle a touch at `point` takes hold of: the nearest of `handles` within reach. Inside the box the ink is moved instead.
+    func handle(at point: CGPoint, among handles: Set<InkHandle> = Set(InkHandle.allCases)) -> InkHandle? {
         let at = box.offset(to: point)
         guard abs(at.x) > box.size.width / 2 || abs(at.y) > box.size.height / 2 else { return nil }
         var nearest: (handle: InkHandle, distance: CGFloat)?
-        for handle in InkHandle.allCases {
+        for handle in InkHandle.allCases where handles.contains(handle) {
             let middle = offset(of: handle), distance = max(abs(at.x - middle.x), abs(at.y - middle.y))
             if distance <= Self.reach, distance < nearest?.distance ?? .infinity { nearest = (handle, distance) }
         }
@@ -267,4 +267,29 @@ final class InkGrip: UIView {
 
     override func accessibilityIncrement() { onStep?(true) }
     override func accessibilityDecrement() { onStep?(false) }
+}
+
+/// A point of a shape picked up by a tap, which a finger or the Pencil drags to reshape it: a corner, or an end of a line.
+final class ShapeDot: UIView {
+    let index: Int
+    private let dot = UIView()
+
+    init(index: Int) {
+        self.index = index
+        super.init(frame: CGRect(x: 0, y: 0, width: InkBoxLayout.reach * 2, height: InkBoxLayout.reach * 2))
+        dot.frame = CGRect(x: bounds.midX - Grip.tab / 2 - 1, y: bounds.midY - Grip.tab / 2 - 1, width: Grip.tab + 2, height: Grip.tab + 2)
+        dot.layer.cornerRadius = dot.bounds.width / 2
+        dot.layer.borderWidth = 2
+        dot.isUserInteractionEnabled = false
+        addSubview(dot)
+        isUserInteractionEnabled = false
+        accessibilityIdentifier = "page.shape.point.\(index)"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func colour(_ traits: UITraitCollection) {
+        dot.backgroundColor = Grip.fill.resolvedColor(with: traits)
+        dot.layer.borderColor = UIColor.mustard.resolvedColor(with: traits).cgColor
+    }
 }
