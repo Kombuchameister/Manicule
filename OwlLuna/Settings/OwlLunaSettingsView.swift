@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct OwlLunaSettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -48,6 +49,8 @@ struct OwlLunaSettingsView: View {
     @State private var sharedBackup: SharedFile?
     @State private var choosingBackup = false
     @State private var backupMessage: String?
+    @State private var choosingSyncFolder = false
+    @State private var syncFolderMessage: String?
 
     private enum BackupWork { case backingUp, restoring }
 
@@ -324,6 +327,7 @@ struct OwlLunaSettingsView: View {
                 Toggle("Sync with iCloud", isOn: Bindable(sync).isEnabled)
                     .accessibilityIdentifier("settings.sync.toggle")
                     .settingsRow()
+                syncFolderRows(sync)
                 if case .unavailable(let reason) = sync.availability {
                     Text(reason).syncStatusRow("settings.sync.unavailable")
                 } else if sync.question == .accountChanged {
@@ -373,6 +377,39 @@ struct OwlLunaSettingsView: View {
                 }
             }
         }
+    }
+
+    /// The folder in iCloud Drive that sync goes through, for a build without the iCloud capability. Pick the same
+    /// folder on every device.
+    @ViewBuilder
+    private func syncFolderRows(_ sync: SyncCenter) -> some View {
+        Group {
+            if let name = sync.pickedFolder {
+                Text("Syncing through \(name). Pick the same folder on your other devices.").syncStatusRow("settings.sync.folder")
+                SettingsActionRow(title: "Choose Another Folder…", systemImage: "folder") { choosingSyncFolder = true }
+                    .accessibilityIdentifier("settings.sync.folder.choose")
+                SettingsActionRow(title: "Stop Using This Folder", systemImage: "folder.badge.minus") {
+                    Task { await sync.forgetFolder() }
+                }
+                .accessibilityIdentifier("settings.sync.folder.forget")
+            } else if sync.offersFolder {
+                Text("Without the iCloud capability, sync goes through a folder you choose in iCloud Drive. Choose the same folder on your iPad and your Mac.")
+                    .syncStatusRow("settings.sync.folder.note")
+                SettingsActionRow(title: "Choose Sync Folder…", systemImage: "folder.badge.plus") { choosingSyncFolder = true }
+                    .accessibilityIdentifier("settings.sync.folder.choose")
+            }
+        }
+        .fileImporter(isPresented: $choosingSyncFolder, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let url):
+                Task {
+                    do { try await sync.choose(folder: url) } catch { syncFolderMessage = error.localizedDescription }
+                }
+            case .failure(let error):
+                syncFolderMessage = error.localizedDescription
+            }
+        }
+        .notice("Sync Folder", message: $syncFolderMessage)
     }
 
     private var backupSection: some View {

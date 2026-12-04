@@ -64,6 +64,10 @@ final class SyncCenter {
     @ObservationIgnored private var account: String?
     @ObservationIgnored private var pending: Task<Void, Never>?
     @ObservationIgnored private var query: NSMetadataQuery?
+    /// Looks at a picked folder now and then, which no metadata query outside the app's container sees.
+    @ObservationIgnored private var folderWatch: Task<Void, Never>?
+    /// The folder picked to sync through in place of the app's iCloud container, as Settings names it; nil with none.
+    private(set) var pickedFolder: String?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var identityObserver: NSObjectProtocol?
     @ObservationIgnored private var wantsAnotherPass = false
@@ -158,6 +162,16 @@ final class SyncCenter {
             return await use(CloudFolder(url: url), account: LaunchOptions.value("-cloudAccount"))
         }
         #endif
+        // A folder picked in iCloud Drive comes first: a build without the iCloud capability has only that.
+        if SyncFolder.isChosen(defaults: defaults) {
+            guard let (picked, copy) = SyncFolder.open(defaults: defaults) else {
+                pickedFolder = nil
+                return leave(String(localized: "The sync folder can't be found. Choose it again."))
+            }
+            pickedFolder = SyncFolder.displayName(of: picked)
+            return await use(copy, account: nil)
+        }
+        pickedFolder = nil
         let signedOut = (Device.isMac
             ? String(localized: "iCloud isn't available. Sign in to iCloud and turn on iCloud Drive in System Settings; this copy of OwlLuna also has to be built with the iCloud capability.")
             : String(localized: "iCloud isn't available. Sign in to iCloud and turn on iCloud Drive in Settings; this copy of OwlLuna also has to be built with the iCloud capability."))
@@ -171,7 +185,7 @@ final class SyncCenter {
         guard let token = FileManager.default.ubiquityIdentityToken else { return leave(signedOut) }
         let container = await Task.detached(priority: .utility) { FileManager.default.url(forUbiquityContainerIdentifier: nil) }.value
         guard let container else {
-            return leave(String(localized: "This copy of OwlLuna was built without the iCloud capability, so it can't sync."))
+            return leave(String(localized: "This copy of OwlLuna was built without the iCloud capability. Choose a sync folder in iCloud Drive below."))
         }
         await use(CloudFolder(url: container.appending(path: "Sync", directoryHint: .isDirectory), isUbiquitous: true), account: Self.marker(for: token))
     }
@@ -322,7 +336,7 @@ final class SyncCenter {
         // A pull for an editor goes first: it is quick, and gives up after a few seconds.
         while pulls > 0 { try? await Task.sleep(for: .milliseconds(20)) }
         guard canSync, let cloud else { return nil }
-        let root = root, account = account, keeping = keeping, lettingGo = lettingGo, replacing = replacingFolders
+        let root = root, account = account, keeping = keeping, lettingGo = lettingGo, replacing = replacingFolders, picked = pickedFolder != nil
         let take = take, release = release, holdFolders = holdFolders, holdShelves = holdShelves, pens = pens()
         let signedIn: @Sendable () -> String? = { SyncCenter.marker(for: FileManager.default.ubiquityIdentityToken) }
         let advance: @Sendable (SyncProgress) -> Void = { [weak self] step in Task { @MainActor in self?.advance(step) } }
@@ -330,7 +344,7 @@ final class SyncCenter {
         let task = Task.detached(priority: .utility) {
             try await LibrarySync.run(root: root, cloud: cloud, account: account, keeping: keeping, lettingGo: lettingGo, replacingFolders: replacing,
                                       take: { await take($0) }, release: { await release($0) },
-                                      holdingFolders: { try await holdFolders($0) }, signedIn: cloud.isUbiquitous ? signedIn : nil,
+                                      holdingFolders: { try await holdFolders($0) }, signedIn: cloud.isUbiquitous && !picked ? signedIn : nil,
                                       pens: pens, holdingShelves: { try await holdShelves($0) }, progress: advance)
         }
         running = task
@@ -532,6 +546,19 @@ final class SyncCenter {
 
     /// Notebooks, flashcards and stickers arriving from another device show up as changes to the container's files.
     private func startWatching() {
+        if pickedFolder != nil {
+            // Outside the container nothing announces what another device sent, so the folder is looked at every half
+            // minute. A pass that finds nothing to do only reads the manifests, which iCloud Drive keeps on the device.
+            guard folderWatch == nil else { return }
+            folderWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    guard !Task.isCancelled else { return }
+                    self?.schedule(after: .zero)
+                }
+            }
+            return
+        }
         guard query == nil, cloud?.isUbiquitous == true else { return }
         let query = NSMetadataQuery()
         query.searchScopes = [NSMetadataQueryUbiquitousDataScope]
@@ -625,6 +652,35 @@ final class SyncCenter {
         refreshNews()
     }
 
+    /// Syncs through a folder the user picked, in place of the app's iCloud container. Called with the picker's URL.
+    /// Choosing it is the answer to whether to sync, so sync is on once it is chosen.
+    func choose(folder: URL) async throws {
+        try SyncFolder.remember(folder, defaults: defaults)
+        halt()
+        cloud = nil
+        question = nil
+        // Turned on before the folder is looked at, so it isn't taken for a device that has yet to be asked.
+        if !isEnabled { isEnabled = true }
+        await resolve()
+        // Turning sync on looks at the folder again on its own; the first pass waits for that rather than being skipped.
+        while reviewing > 0 { try? await Task.sleep(for: .milliseconds(20)) }
+        await syncNow()
+    }
+
+    /// Whether Settings offers to pick a folder: only while the app's own iCloud container can't be used.
+    var offersFolder: Bool {
+        if case .unavailable = availability { return true }
+        return pickedFolder != nil
+    }
+
+    /// Stops syncing through the picked folder. The copy in it is left as it is.
+    func forgetFolder() async {
+        SyncFolder.forget(defaults: defaults)
+        halt()
+        cloud = nil
+        await resolve()
+    }
+
     /// Stops watching the container, and a pass that is part-way.
     private func halt() {
         pending?.cancel()
@@ -634,6 +690,8 @@ final class SyncCenter {
         sends = [:]
         query?.stop()
         query = nil
+        folderWatch?.cancel()
+        folderWatch = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
     }

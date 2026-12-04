@@ -337,6 +337,8 @@ Favourite, lock, folder, tags, the Recently Deleted date and the journal mark (`
 
 The container holds `copy-id`, a random ID that `sync-state.json` remembers. When it is missing or different (the copy was erased, refilled or belongs to another account), what was agreed is forgotten and the pass only adds. A `copy-id` or `folders.json` that is still a `.icloud` placeholder or can't be read yet stops the pass (`SyncError.stillArriving`) before anything is copied, rather than being taken as missing.
 
+A build without the iCloud capability (a free Apple developer team) has no container. It syncs through a folder the user picks in iCloud Drive instead (Settings › iCloud › Choose Sync Folder…), the same folder on each device. `SyncFolder` keeps the pick as a security-scoped bookmark and holds it open while the app runs; the copy goes in a `Notes Sync` folder inside it, or in the picked folder itself when that already holds a copy, so picking either level on the second device finds the same one. `SyncCenter` uses that folder in place of the container, before looking for one. It has no account marker and no metadata query, since neither reaches outside the container: a pass looks at the folder every 30 seconds instead. Choosing a folder answers `Question.firstSync`. `SyncFolderTests` syncs a notebook between two roots through a picked folder.
+
 `sync-state.json` also keeps a digest of `ubiquityIdentityToken`. When it differs, `SyncCenter` asks (`Question.accountChanged`) before touching the container, and a device that has never synced asks once (`Question.firstSync`). A pass compares the token before each notebook and stops if it has moved (`SyncError.accountChanged`). `-cloudAccount` stands in for the account.
 
 #### Deletes

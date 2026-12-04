@@ -126,6 +126,7 @@ enum SettingsKey {
     static let topTapScrolls = "topTapScrolls"
     static let syncsWithICloud = "syncsWithICloud"
     static let lastSynced = "lastSynced"
+    static let syncFolderBookmark = "syncFolderBookmark"
     static let syncConflictCopies = "syncConflictCopies"
     static let syncSetAsideJournals = "syncSetAsideJournals"
     static let tapeColor = "tapeColor"
