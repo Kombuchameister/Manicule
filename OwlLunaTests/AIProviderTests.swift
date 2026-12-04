@@ -39,7 +39,7 @@ final class AIProviderTests: XCTestCase {
     }
 
     func testTheChatGPTPlanGetsEarlierAnswersAsOutputText() {
-        let body = AIClient.chatGPTRequest(model: "gpt", system: "Be brief.", messages: conversation)
+        let body = AIClient.chatGPTRequest(.notes, system: "Be brief.", messages: conversation)
         let input = body["input"]?.arrayValue ?? []
         XCTAssertEqual(input[1]["content"]?.arrayValue?.first?["type"]?.stringValue, "output_text")
         XCTAssertEqual(input[0]["content"]?.arrayValue?.first?["type"]?.stringValue, "input_image")

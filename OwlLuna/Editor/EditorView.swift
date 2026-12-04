@@ -582,6 +582,7 @@ fileprivate struct EditorContent: View {
                 session.go(to: index)
             }
             .presentationCornerRadius(Radius.sheet)
+            .presentationSizing(.page)
             .appModels()
         }
         .sheet(item: $graphing) { target in
@@ -733,6 +734,12 @@ fileprivate struct EditorContent: View {
         // A session can't go on in the background: iOS takes the microphone away.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in session.tutor.stop() }
         .task {
+            if NotebookRecorder.recordsOnOpen == document.id {
+                NotebookRecorder.recordsOnOpen = nil
+                // Once the editor has zoomed open, so the microphone's question comes over the page.
+                try? await Task.sleep(for: .milliseconds(600))
+                session.recorder.startRecording()
+            }
             #if DEBUG
             if LaunchOptions.arguments.contains("-tutorDemo") {
                 try? await Task.sleep(for: .seconds(2))
@@ -1742,9 +1749,12 @@ fileprivate struct EditorContent: View {
             Button { enter(.finding) } label: { Label("Find in Notebook…", systemImage: "magnifyingglass") }
             if AIFeatures.areAvailable {
                 Button {
+                    let id = document.id
                     askingNotes = NotesChatTarget(chat: NotesChat(scope: document.title.orUntitled,
-                                                                  notebooks: [(id: document.id, title: document.title.orUntitled, edited: nil)],
-                                                                  root: document.package.root))
+                                                                  notebooks: [(id: id, title: document.title.orUntitled, edited: nil)],
+                                                                  root: document.package.root) { [weak store] notebook, text in
+                        store?.updateSearchText(text, for: notebook)
+                    })
                 } label: { Label("Ask This Notebook…", systemImage: "sparkles") }
                 .accessibilityIdentifier("editor.more.ask")
             }

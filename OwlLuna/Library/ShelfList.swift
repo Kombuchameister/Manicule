@@ -16,7 +16,7 @@ struct ShelfFilter {
         let inside: Set<UUID> = if case .folder(let id) = scope { tree.subtree(id) } else { [] }
         let scoped = records.filter { record in
             switch scope {
-            case .all: !record.isTrashed
+            case .home, .all: !record.isTrashed
             case .favorites: !record.isTrashed && record.isFavorite
             case .trash: record.isTrashed
             case .folder: !record.isTrashed && record.folder.map { inside.contains($0.id) } ?? false

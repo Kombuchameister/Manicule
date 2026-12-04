@@ -55,6 +55,9 @@ enum BackgroundRecording {
 @MainActor
 @Observable
 final class NotebookRecorder: NSObject {
+    /// A notebook made to record in, from Home's Record card: it starts recording once its editor is up.
+    static var recordsOnOpen: UUID?
+
     private(set) var isRecording = false
     /// Whole seconds recorded, all the record button shows, so it is redrawn once a second.
     private(set) var elapsed: TimeInterval = 0

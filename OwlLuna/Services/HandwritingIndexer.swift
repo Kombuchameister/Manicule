@@ -46,10 +46,14 @@ actor HandwritingIndexer {
     }
 
     private func isCurrent(_ page: NotebookPage, in package: NotebookPackage) async -> Bool {
-        guard let text = await package.readText(page.id) else {
-            return page.inkHash == nil && !page.hasPDFText && !page.hasPicture && page.typedText.isEmpty && page.placedPictures.isEmpty
-        }
-        return text.hasPrefix(Self.header(for: page))
+        Self.isRead(page, text: await package.readText(page.id))
+    }
+
+    /// Whether `text`, the page's saved words, were read from the page as it is now. A page with nothing on it to read
+    /// needs no words saved.
+    nonisolated static func isRead(_ page: NotebookPage, text: String?) -> Bool {
+        guard let text else { return !page.hasWordsToRead }
+        return text.hasPrefix(header(for: page))
     }
 
     /// Typed text joins the stamp only on pages that have some, so pages read before text boxes existed stay current.
@@ -156,6 +160,11 @@ private final class OpenPDF: @unchecked Sendable {
 }
 
 extension NotebookPage {
+    /// Whether anything on the page can be read for its words: ink, a PDF page, a scan or photo, typed text or pictures.
+    var hasWordsToRead: Bool {
+        inkHash != nil || hasPDFText || hasPicture || !typedText.isEmpty || !placedPictures.isEmpty
+    }
+
     /// The user's own paper is left unread, as a template is: its printed words are on every page that uses it.
     var hasPDFText: Bool {
         if case .pdf = background, paperID == nil { return true }

@@ -59,7 +59,6 @@ struct ShelfView: View {
     @State private var addingFromNew = false
     @State private var scanning = false
     @State private var renaming: NotebookRecord?
-    @State private var askingNotes: NotesChatTarget?
     @State private var renameText = ""
     @State private var confirmingEmptyTrash = false
     @State private var errorMessage: String?
@@ -75,6 +74,7 @@ struct ShelfView: View {
 
     private var title: String {
         switch scope {
+        case .home: String(localized: "Home")
         case .all: String(localized: "All notebooks")
         case .favorites: String(localized: "Favourites")
         case .trash: String(localized: "Recently deleted")
@@ -89,7 +89,7 @@ struct ShelfView: View {
         switch scope {
         case .tag(let name): TagRule(tags: [name])
         case .smart(let id): store.smartShelves.first { $0.id == id }?.rule ?? TagRule(tags: [])
-        case .all, .favorites, .trash, .folder: nil
+        case .home, .all, .favorites, .trash, .folder: nil
         }
     }
 
@@ -257,14 +257,6 @@ struct ShelfView: View {
         .task(id: "\(store.searchVersion)|\(records.count)|\(scope)|\(searchText)") { await runSearch() }
         .task(id: tagPagesKey) { await loadTagPages() }
         .sheet(item: $export) { job in ExportSheet(job: job).presentationCornerRadius(Radius.sheet).appModels() }
-        .sheet(item: $askingNotes) { target in
-            NotesChatView(chat: target.chat) { notebook, page in
-                guard let record = records.first(where: { $0.id == notebook }) else { return }
-                onOpenPage(record, page)
-            }
-            .presentationCornerRadius(Radius.sheet)
-            .appModels()
-        }
         .sheet(item: $editingCover) { record in
             CoverEditorView(record: record)
                 .presentationCornerRadius(Radius.sheet)
@@ -305,12 +297,12 @@ struct ShelfView: View {
             if !Task.isCancelled { changes.dismiss() }
         }
         .onChange(of: isCovered) { _, covered in if covered { changes.dismiss() } }
-        .onChange(of: requests?.importPDF ?? false) { _, asked in
+        .onChange(of: requests?.importPDF ?? false, initial: true) { _, asked in
             guard asked else { return }
             requests?.importPDF = false
             importingPDF = true
         }
-        .onChange(of: requests?.scan ?? false) { _, asked in
+        .onChange(of: requests?.scan ?? false, initial: true) { _, asked in
             guard asked else { return }
             requests?.scan = false
             startScan()
@@ -503,7 +495,7 @@ struct ShelfView: View {
     /// A view that mixes shelves says which shelf a notebook is on.
     private var showsFolder: Bool {
         switch scope {
-        case .all, .favorites, .tag, .smart: true
+        case .home, .all, .favorites, .tag, .smart: true
         case .trash, .folder: false
         }
     }
@@ -823,27 +815,11 @@ struct ShelfView: View {
                     sortMenu(withLayout: true).symbolOnly(true)
                 }
                 Button("Select") { isSelecting = true }.disabled(visible.isEmpty)
-                if scope != .trash, AIFeatures.areAvailable { askButton(visible) }
             }
         }
         .buttonStyle(.owlLuna(.secondary, inBar: true))
         .labelStyle(.titleAndIcon)
         .fixedSize()
-    }
-
-    /// Ask Your Notes, about the notebooks on this shelf. A locked notebook joins in only once it is unlocked.
-    private func askButton(_ visible: [NotebookRecord]) -> some View {
-        Button {
-            let notebooks = visible.filter { !$0.isTrashed && (!$0.isLocked || NotebookLock.shared.isUnlocked($0.id)) }
-                .map { (id: $0.id, title: $0.title.orUntitled, edited: Optional($0.modifiedAt)) }
-            askingNotes = NotesChatTarget(chat: NotesChat(scope: scope == .all ? String(localized: "all your notebooks") : title,
-                                                          notebooks: notebooks, root: store.root))
-        } label: {
-            Label("Ask", systemImage: "sparkles").symbolOnly(true)
-        }
-        .disabled(visible.isEmpty)
-        .accessibilityLabel(Text("Ask Your Notes"))
-        .accessibilityIdentifier("library.ask")
     }
 
     @ToolbarContentBuilder
@@ -875,7 +851,6 @@ struct ShelfView: View {
                         sortMenu(withLayout: false).symbolOnly(compactActions)
                     }
                     Button("Select") { isSelecting = true }.disabled(visible.isEmpty)
-                    if scope != .trash, AIFeatures.areAvailable { askButton(visible) }
                     if scope != .trash {
                         OwlLunaMenu(split: compactActions ? nil : .beside(Text("New Menu"))) {
                             Button { onCreate() } label: { Label("New Notebook", systemImage: "book.closed") }

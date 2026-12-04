@@ -126,18 +126,8 @@ final class ChatGPTThinkerTests: XCTestCase {
         XCTAssertEqual(renewed.accountID, "acct-1")
     }
 
-    func testTheModelCodexListsFirstIsChosen() {
-        let models: [JSONValue] = [
-            .object(["slug": .string("gpt-mini"), "priority": .number(5), "visibility": .string("list")]),
-            .object(["slug": .string("gpt-hidden"), "priority": .number(0), "visibility": .string("hide")]),
-            .object(["slug": .string("gpt-best"), "priority": .number(1), "visibility": .string("list")]),
-        ]
-        XCTAssertEqual(DeepThinker.chooseChatGPT(from: models), "gpt-best")
-        XCTAssertNil(DeepThinker.chooseChatGPT(from: []))
-    }
-
     func testTheRequestSendsPicturesAndAsksForHighReasoning() {
-        let request = DeepThinker.chatGPTRequest(model: "gpt-best", question: "Why SU(2)?", context: "", pictures: [Data([1, 2])], seen: "The screen.")
+        let request = DeepThinker.chatGPTRequest(ChatGPTPin(model: "gpt-best", effort: "high"), question: "Why SU(2)?", context: "", pictures: [Data([1, 2])], seen: "The screen.")
         XCTAssertEqual(request["model"]?.stringValue, "gpt-best")
         XCTAssertEqual(request["reasoning"]?["effort"]?.stringValue, "high")
         XCTAssertEqual(request["stream"]?.boolValue, true)

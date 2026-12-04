@@ -177,19 +177,8 @@ struct DeepThinker: Sendable {
 
     // MARK: On a ChatGPT plan
 
-    /// The model Codex offers first on the user's plan: the list is ordered by priority, and only listed models count.
-    static func chooseChatGPT(from models: [JSONValue]) -> String? {
-        models.enumerated()
-            .filter { ($0.element["visibility"]?.stringValue).map { $0.lowercased() == "list" } ?? true }
-            .compactMap { item -> (slug: String, priority: Double, order: Int)? in
-                guard let slug = item.element["slug"]?.stringValue, !slug.isEmpty else { return nil }
-                return (slug, item.element["priority"]?.doubleValue ?? .infinity, item.offset)
-            }
-            .min { ($0.priority, $0.order) < ($1.priority, $1.order) }?.slug
-    }
-
-    /// The request for one question on a ChatGPT plan, in the Responses form Codex uses, at high reasoning.
-    static func chatGPTRequest(model: String, question: String, context: String, pictures: [Data], seen: String) -> JSONValue {
+    /// The request for one question on a ChatGPT plan, in the Responses form Codex uses, for the pinned model and effort.
+    static func chatGPTRequest(_ pin: ChatGPTPin = .thinkHarder, question: String, context: String, pictures: [Data], seen: String) -> JSONValue {
         var asked = question
         if !context.isEmpty { asked += "\n\nWhat the conversation so far makes relevant:\n\(context)" }
         if !pictures.isEmpty, !seen.isEmpty { asked += "\n\n\(seen)" }
@@ -197,10 +186,10 @@ struct DeepThinker: Sendable {
             .object(["type": .string("input_image"), "image_url": .string("data:image/jpeg;base64,\($0.base64EncodedString())")])
         } + [.object(["type": .string("input_text"), "text": .string(asked)])]
         return .object([
-            "model": .string(model),
+            "model": .string(pin.model),
             "instructions": .string(brief),
             "input": .array([.object(["role": .string("user"), "content": .array(content)])]),
-            "reasoning": .object(["effort": .string("high")]),
+            "reasoning": .object(["effort": .string(pin.effort)]),
             "store": .bool(false),
             "stream": .bool(true),
         ])
@@ -221,36 +210,40 @@ struct DeepThinker: Sendable {
         return text.isEmpty ? nil : text
     }
 
-    /// Asks the model Codex offers first on the user's ChatGPT plan.
-    static func answerWithChatGPT(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
-        let tokens = try await ChatGPTAuth.current()
-        func authorized(_ request: inout URLRequest) {
-            request.setValue("Bearer \(tokens.access)", forHTTPHeaderField: "Authorization")
-            if let account = tokens.accountID, !account.isEmpty { request.setValue(account, forHTTPHeaderField: "ChatGPT-Account-Id") }
+    /// The model that answered and the reasoning effort it was given, as Codex's event stream reports them when the
+    /// response is created and completed.
+    static func chatGPTModel(ofStream stream: String) -> (model: String?, effort: String?) {
+        var model: String?, effort: String?
+        for line in stream.split(whereSeparator: \.isNewline) where line.hasPrefix("data: ") {
+            guard let data = line.dropFirst(6).data(using: .utf8), let event = try? JSONDecoder().decode(JSONValue.self, from: data),
+                  let response = event["response"] else { continue }
+            if let named = response["model"]?.stringValue, !named.isEmpty { model = named }
+            if let level = response["reasoning"]?["effort"]?.stringValue, !level.isEmpty { effort = level }
         }
-        var components = URLComponents(string: ChatGPTAuth.modelsEndpoint)!
-        components.queryItems = [URLQueryItem(name: "client_version", value: ChatGPTAuth.clientVersion)]
-        var list = URLRequest(url: components.url!, timeoutInterval: 20)
-        authorized(&list)
-        let (listData, _) = try await URLSession.shared.data(for: list)
-        let models = (try? JSONDecoder().decode(JSONValue.self, from: listData))?["models"]?.arrayValue ?? []
-        guard let model = chooseChatGPT(from: models) else { throw Failure(message: "ChatGPT offered no model for this plan.") }
+        return (model, effort)
+    }
+
+    /// Asks the model pinned for Think Harder, at its effort, once Codex's list shows the plan has it.
+    static func answerWithChatGPT(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
+        let pin = ChatGPTPin.thinkHarder
+        let tokens = try await ChatGPTAuth.current()
+        var headers = ["Authorization": "Bearer \(tokens.access)"]
+        if let account = tokens.accountID, !account.isEmpty { headers["ChatGPT-Account-Id"] = account }
+        try await pin.check(headers: headers)
 
         var request = URLRequest(url: URL(string: ChatGPTAuth.responsesEndpoint)!, timeoutInterval: 240)
         request.httpMethod = "POST"
-        authorized(&request)
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONEncoder().encode(chatGPTRequest(model: model, question: question, context: context, pictures: pictures, seen: seen))
+        request.httpBody = try JSONEncoder().encode(chatGPTRequest(pin, question: question, context: context, pictures: pictures, seen: seen))
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else {
-            let body = (try? JSONDecoder().decode(JSONValue.self, from: data)) ?? .null
-            let message = body["detail"]?.stringValue ?? body["error"]?["message"]?.stringValue ?? "HTTP \(status)"
-            throw Failure(message: status == 429 ? "The ChatGPT plan's limit is reached: \(message)" : message)
-        }
-        guard let text = chatGPTText(ofStream: String(decoding: data, as: UTF8.self)) else { throw Failure(message: "\(model) gave no answer.") }
-        return (text, model)
+        guard status == 200 else { throw Failure(message: pin.refusal(AIClient.problem(in: data, status: 0), status: status)) }
+        let stream = String(decoding: data, as: UTF8.self)
+        guard let text = chatGPTText(ofStream: stream) else { throw Failure(message: "\(pin.model) gave no answer.") }
+        let said = chatGPTModel(ofStream: stream)
+        return (text, "\(said.model ?? pin.model), \(said.effort ?? pin.effort) reasoning")
     }
 
     /// Asks the model chosen for chatting in Settings › AI Models.

@@ -18,7 +18,7 @@ struct LibraryRootView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \FolderRecord.sortIndex) private var folders: [FolderRecord]
-    @State private var scope: LibraryScope? = .all
+    @State private var scope: LibraryScope? = Self.firstScope
     @State private var open: OpenNotebook?
     @State private var showingSettings = false
     @State private var creating = false
@@ -52,6 +52,16 @@ struct LibraryRootView: View {
     @State private var turning = false
     @State private var showingShelves = false
     @State private var shelfRequests = ShelfRequests()
+    /// Home's conversation, kept while the window is open so it is still there on coming back to Home.
+    @State private var homeChat: NotesChat?
+
+    /// All notebooks, or Home for a screenshot (`-startAtHome`).
+    private static var firstScope: LibraryScope {
+        #if DEBUG
+        if LaunchOptions.arguments.contains("-startAtHome") { return .home }
+        #endif
+        return .all
+    }
 
     /// With Reduce Motion the editor cross-fades in over the library instead of zooming out of the cover.
     private var usesZoom: Bool { !reduceMotion }
@@ -65,11 +75,33 @@ struct LibraryRootView: View {
     private var railBar: VerticalBar? { if case .column(let bar) = strip { bar } else { nil } }
     private var inStrip: Bool { strip != nil || turning }
 
+    @ViewBuilder
     private var shelf: some View {
-        ShelfView(scope: scope ?? .all, zoomNamespace: zoom, onOpen: { openNotebook($0.id) },
-                  onOpenPage: { openNotebook($0.id, pageID: $1) },
-                  onOpenZoomed: { openNotebook($0.id, pageID: $1, zoomSource: $2) }, onCreate: { creating = true },
-                  onQuickNote: quickNote, onWhiteboard: newWhiteboard, isCovered: open != nil || creating || showingSettings || showingShelves)
+        if scope == .home {
+            if let homeChat {
+                HomeView(chat: homeChat, zoomNamespace: zoom, onOpenPage: { openNotebook($0.id, pageID: $1) },
+                         onOpenZoomed: { openNotebook($0.id, pageID: $1, zoomSource: $2) }, onCreate: { creating = true },
+                         onQuickNote: quickNote, onWhiteboard: newWhiteboard, onRecord: recordNote, onToday: openToday,
+                         onImportPDF: { scope = .all; shelfRequests.importPDF = true },
+                         onScan: { scope = .all; shelfRequests.scan = true })
+            } else {
+                Color.paper.ignoresSafeArea()
+            }
+        } else {
+            ShelfView(scope: scope ?? .all, zoomNamespace: zoom, onOpen: { openNotebook($0.id) },
+                      onOpenPage: { openNotebook($0.id, pageID: $1) },
+                      onOpenZoomed: { openNotebook($0.id, pageID: $1, zoomSource: $2) }, onCreate: { creating = true },
+                      onQuickNote: quickNote, onWhiteboard: newWhiteboard, isCovered: open != nil || creating || showingSettings || showingShelves)
+        }
+    }
+
+    /// Home's chat about every notebook, made the first time Home is shown and kept while the window is open.
+    private func makeHomeChat() {
+        guard scope == .home, homeChat == nil else { return }
+        let store = store
+        homeChat = NotesChat(scope: String(localized: "all your notebooks"), notebooks: [], root: store.root) { [weak store] id, text in
+            store?.updateSearchText(text, for: id)
+        }
     }
 
     @ViewBuilder
@@ -237,9 +269,14 @@ struct LibraryRootView: View {
             rememberWindow()
         }
         .onChange(of: sceneID) { Task { await restoreOpenNotebook() } }
+        .onChange(of: scope, initial: true) { makeHomeChat() }
         .onAppear {
             window.openNotebook = { id, page in Task { await perform(.open(id, page: page)) } }
-            incoming.toShelf = { shelfRequests.incomingPDFs += $0 }
+            incoming.toShelf = {
+                // Home isn't a shelf: PDFs come in on All notebooks, where they can be seen arriving.
+                if scope == .home { scope = .all }
+                shelfRequests.incomingPDFs += $0
+            }
             incoming.open = { id, page in window.openNotebook?(id, page) }
             incoming.isOnShow = { id in shownID == id || window.beside?.id == id }
         }
@@ -436,6 +473,15 @@ struct LibraryRootView: View {
     private func quickNote() { createAndOpen { try await store.createQuickNote(folder: folder) } }
 
     private func newWhiteboard() { createAndOpen { try await store.createWhiteboard(folder: folder) } }
+
+    /// A quick note that starts recording once it is open.
+    private func recordNote() {
+        createAndOpen {
+            let id = try await store.createQuickNote(folder: folder)
+            NotebookRecorder.recordsOnOpen = id
+            return id
+        }
+    }
 
     private func createAndOpen(_ create: @escaping () async throws -> UUID) {
         guard libraryInFront else { return }

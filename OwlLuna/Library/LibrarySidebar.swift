@@ -51,6 +51,8 @@ struct LibrarySidebar: View {
         let rows = tree.rows(collapsed: collapsed).compactMap { row in byID[row.id].map { (row: row, folder: $0) } }
         List(selection: $scope) {
             Section {
+                row(String(localized: "Home"), icon: "house", count: nil).scoped(.home, chosen: scope)
+                    .accessibilityIdentifier("sidebar.home")
                 row(String(localized: "All notebooks"), icon: "books.vertical", count: notebooks.count).scoped(.all, chosen: scope)
                 row(String(localized: "Favourites"), icon: "star", count: counts.favorites).scoped(.favorites, chosen: scope)
                 row(String(localized: "Recently deleted"), icon: "trash", count: nil, bounces: changes.trashBumps).scoped(.trash, chosen: scope)
