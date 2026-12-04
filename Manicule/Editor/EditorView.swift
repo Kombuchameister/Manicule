@@ -551,6 +551,11 @@ fileprivate struct EditorContent: View {
             session.inkConversion = nil
             convertInk(kind)
         }
+        .onChange(of: session.graphToEdit) { _, graph in
+            guard let graph else { return }
+            session.graphToEdit = nil
+            graphing = GraphTarget(graph: graph, editing: true)
+        }
         .sheet(item: $readingInk) { target in
             InkTextSheet(ink: target.ink) { text in
                 guard let placed = session.canvas?.replaceInkSelection(with: text) else { return }

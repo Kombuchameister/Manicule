@@ -257,6 +257,24 @@ final class ItemHandleTests: XCTestCase {
         XCTAssertNil(handle("Rotate", on: outline))
     }
 
+    func testAGraphResizesByItsTabAndTurnsByItsKnob() throws {
+        let graph = PageItem(content: .graph(FunctionGraph(expressions: ["x^2"])), center: CGPoint(x: 300, y: 400),
+                             size: FunctionGraph.defaultSize)
+        let (outline, _) = selection(of: graph)
+        let tab = try XCTUnwrap(handle("Resize", on: outline)), knob = try XCTUnwrap(handle("Rotate", on: outline))
+        XCTAssertNil(handle("Resize and rotate", on: outline), "as on a text box, resizing doesn't turn it")
+        XCTAssertNil(handle("Change width", on: outline))
+        tab.accessibilityIncrement()
+        XCTAssertEqual(outline.item.size.width, FunctionGraph.defaultSize.width * 1.1, accuracy: 0.01)
+        XCTAssertEqual(outline.item.rotation, 0)
+        knob.accessibilityIncrement()
+        XCTAssertEqual(outline.item.rotation, .pi / 12, accuracy: 1e-9)
+        let (pinch, twist) = ItemSelectionView.change(dragging: .resize, of: graph, from: CGPoint(x: 450, y: 500),
+                                                      to: CGPoint(x: 520, y: 600), rise: ItemHandleLayout.rise)
+        XCTAssertGreaterThan(pinch, 1)
+        XCTAssertEqual(twist, 0, "a drag on the tab never turns it")
+    }
+
     func testAPictureAStickerAndTapeKeepTheirOneKnob() throws {
         let star = PageItem(content: .sticker("star"), center: CGPoint(x: 300, y: 400), size: CGSize(width: 100, height: 100))
         for item in [picture(), star, tape(at: CGPoint(x: 300, y: 400))] {

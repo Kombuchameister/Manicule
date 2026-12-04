@@ -4,7 +4,8 @@ import UIKit
 /// it instead of drawing. Every change is reported as a whole item; `final` marks the end of a gesture.
 final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
     enum Side: CaseIterable { case top, left, bottom, right }
-    /// What a handle does: the one knob resizes and turns, a text box's tab only resizes and its knob on a stalk only turns.
+    /// What a handle does: the one knob resizes and turns; a text box's or a graph's tab only resizes and its knob on a
+    /// stalk only turns.
     enum Hold { case both, resize, turn }
 
     nonisolated static let outset: CGFloat = 8
@@ -116,15 +117,16 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
         colour()
         let layout = ItemHandleLayout(item: item, page: pageSize, scale: scale, covered: covered)
         let hasGrip = item.text != nil || item.tape != nil, squeezes = item.assetFile != nil
-        // A text box has a tab that resizes it and a knob that turns it; anything else has the one knob for both.
-        handle.hold = item.text == nil ? .both : .resize
+        // A text box or a graph has a tab that resizes it and a knob that turns it; anything else has the one knob for both.
+        let turnsApart = Self.turnsApart(item)
+        handle.hold = turnsApart ? .resize : .both
         handle.center = layout.corner
         handle.isHidden = isEditing
-        handle.accessibilityValue = item.text == nil ? item.spokenSize : item.spokenSides
+        handle.accessibilityValue = turnsApart ? item.spokenSides : item.spokenSize
         handle.accessibilityCustomActions = arrangeActions
         let knob = layout.knob
         turner.center = knob.center
-        turner.isHidden = isEditing || item.text == nil
+        turner.isHidden = isEditing || !turnsApart
         turner.accessibilityValue = item.spokenTurn
         let stem = UIBezierPath()
         stem.move(to: knob.foot)
@@ -257,6 +259,10 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
         twist = gesture.rotation
         report(composed(from: base), state: gesture.state)
     }
+
+    /// Whether the item is resized and turned by two handles: a text box, whose words would tip as it grows, and a graph,
+    /// whose axes would.
+    nonisolated static func turnsApart(_ item: PageItem) -> Bool { item.text != nil || item.graph != nil }
 
     @objc private func dragHandle(_ gesture: GripPan) {
         guard let superview, let hold = (gesture.view as? Handle)?.hold else { return }

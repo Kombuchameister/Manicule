@@ -73,12 +73,31 @@ enum InkText {
     static func box(for text: String, replacing bounds: CGRect, pageSize: CGSize) -> PageItem {
         let lines = max(text.split(separator: "\n", omittingEmptySubsequences: false).count, 1)
         var box = TextBox(string: text)
-        box.fontSize = min(max((bounds.height / CGFloat(lines) * 0.62).rounded(), 13), 34)
         let room = max(pageSize.width - 24, 60)
-        let width = min(max(box.naturalWidth(limit: room), min(bounds.width, room), 60), room)
+        let width: CGFloat
+        if MathRun.find(in: text as NSString).contains(where: { !$0.isEscape }) {
+            // Typeset maths is measured and scaled to fit the handwriting it replaces: a fraction or an integral set
+            // from the line height alone came out far larger than it was written.
+            box.fontSize = fittedSize(of: box, in: bounds, room: room)
+            width = min(max(box.naturalWidth(limit: room), 40), room)
+        } else {
+            box.fontSize = min(max((bounds.height / CGFloat(lines) * 0.62).rounded(), 13), 34)
+            width = min(max(box.naturalWidth(limit: room), min(bounds.width, room), 60), room)
+        }
         let size = CGSize(width: width, height: box.height(width: width))
         let x = min(max(bounds.minX, 12), max(pageSize.width - 12 - width, 12))
         let y = min(max(bounds.minY, 12), max(pageSize.height - 12 - size.height, 12))
         return PageItem(content: .text(box), center: CGPoint(x: x + width / 2, y: y + size.height / 2), size: size)
+    }
+
+    /// The font size at which `box`'s text, set as it will be, is about as wide and as tall as `bounds`, the handwriting
+    /// it replaces, and never wider than the page allows.
+    static func fittedSize(of box: TextBox, in bounds: CGRect, room: CGFloat) -> CGFloat {
+        var probe = box
+        probe.fontSize = 20
+        let width = max(probe.naturalWidth(limit: .greatestFiniteMagnitude / 4), 1)
+        let height = max(probe.height(width: width), 1)
+        let scale = min(bounds.width / width, bounds.height / height, room / width)
+        return min(max((20 * scale).rounded(), 11), 40)
     }
 }

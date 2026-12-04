@@ -21,6 +21,18 @@ final class InkTypingTests: XCTestCase {
         XCTAssertNil(InkTyping.join(CGRect(x: 360, y: 204, width: 100, height: 38), after: two, lineHeight: 45), "beside its first line")
     }
 
+    func testMathsIsSetAboutAsLargeAsItWasWritten() throws {
+        let page = CGSize(width: 612, height: 792)
+        for (latex, written) in [("$$y = x^2 - 4$$", CGRect(x: 100, y: 200, width: 220, height: 50)),
+                                 ("$$\\frac{x+1}{x-2}$$", CGRect(x: 100, y: 200, width: 120, height: 110)),
+                                 ("$$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$", CGRect(x: 80, y: 300, width: 260, height: 90))] {
+            let item = InkText.box(for: latex, replacing: written, pageSize: page)
+            XCTAssertLessThanOrEqual(item.size.width, written.width * 1.3, "\(latex) is no wider than it was written")
+            XCTAssertLessThanOrEqual(item.size.height, written.height * 1.3, "\(latex) is no taller than it was written")
+            XCTAssertGreaterThan(item.size.width, written.width * 0.5, "\(latex) isn't shrunk to nothing")
+        }
+    }
+
     func testCarriedOnTextGrowsTheBoxWhereItStands() throws {
         let page = CGSize(width: 612, height: 792)
         let item = InkText.box(for: "Hello", replacing: CGRect(x: 100, y: 200, width: 240, height: 40), pageSize: page)

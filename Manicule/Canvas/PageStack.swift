@@ -1800,6 +1800,11 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             toggleCheck(selection, line: line)
             return
         }
+        // A tap on a picked graph opens the sheet it was made with, holding its functions and ranges.
+        if let graph = selectedItem()?.1.graph {
+            if !isLocked, !document.isReadOnly { session.graphToEdit = graph }
+            return
+        }
         editText()
     }
 
