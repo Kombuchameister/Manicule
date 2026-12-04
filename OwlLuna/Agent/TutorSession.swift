@@ -51,10 +51,24 @@ final class TutorSession: AudioSessionUser {
         case thinking
         /// It asked for tools, and the app is carrying them out.
         case acting
+        /// It handed a question to the thinking model (Think Harder) and waits for the answer.
+        case deliberating
+
+        /// Carrying out tools, the thinking model's included: its reply comes once they are done.
+        var usesTools: Bool { self == .acting || self == .deliberating }
+
+        var logged: String {
+            switch self {
+            case .none: "idle"
+            case .thinking: "thinking"
+            case .acting: "working on the page"
+            case .deliberating: "thinking harder"
+            }
+        }
     }
 
     private(set) var work = Work.none {
-        didSet { if work != oldValue { TutorLog.write("The panel shows the assistant \(work == .none ? "idle" : work == .acting ? "working on the page" : "thinking").") } }
+        didSet { if work != oldValue { TutorLog.write("The panel shows the assistant \(work.logged).") } }
     }
     @ObservationIgnored private var workCheck: Task<Void, Never>?
     /// How long a request may go without a reply before the panel stops saying the assistant is on it.
@@ -121,8 +135,6 @@ final class TutorSession: AudioSessionUser {
     private static let resumeWindow: TimeInterval = 110 * 60
     @ObservationIgnored private var studentTalking = false
     @ObservationIgnored private var thinks = false
-    /// Whether a thinking connection asks Gemini to send its thoughts along, for the log. Dropped if Gemini refuses it.
-    @ObservationIgnored private var asksThoughts = true
     @ObservationIgnored private var reconnects = 0
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var speakingCheck: Task<Void, Never>?
@@ -156,8 +168,8 @@ final class TutorSession: AudioSessionUser {
         applyThinking()
     }
 
-    /// Brings a running session in line with Think Harder: a new connection with the new setting, given the transcript
-    /// so far. Gemini refuses to resume a conversation under a different thinking setting ("invalid argument").
+    /// Brings a running session in line with Think Harder: a new connection with or without the think_hard tool, given
+    /// the transcript so far. Gemini refuses to resume a conversation set up differently ("invalid argument").
     private func applyThinking() {
         let want = TutorSettings.thinksHarder
         if thinksHarder != want { thinksHarder = want }
@@ -309,7 +321,7 @@ final class TutorSession: AudioSessionUser {
 
     private func connect(key: String) {
         thinks = TutorSettings.thinksHarder
-        TutorLog.write("Connecting to \(TutorSettings.model), voice \(TutorSettings.voice), thinking \(thinks ? "low" : "minimal")\(resumeHandle == nil ? "" : ", resuming").")
+        TutorLog.write("Connecting to \(TutorSettings.model), voice \(TutorSettings.voice), \(thinks ? "Think Harder on" : "Think Harder off")\(resumeHandle == nil ? "" : ", resuming").")
         setupDone = false
         let client = GeminiLiveClient(apiKey: key)
         client.onEvent = { [weak self] event in self?.handle(event) }
@@ -389,8 +401,8 @@ final class TutorSession: AudioSessionUser {
             studentTalking = false
             if more {
                 // Gemini says it isn't done: it will start another turn of its own.
-                if work != .acting { awaitReply() }
-            } else if work != .acting {
+                if !work.usesTools { awaitReply() }
+            } else if !work.usesTools {
                 settle()
             }
             if audio?.isPlaying != true, isActive {
@@ -401,7 +413,7 @@ final class TutorSession: AudioSessionUser {
         case .toolCalls(let calls):
             TutorLog.write("Tool calls: \(calls.map { "\($0.name) \(Self.logText($0.args))" }.joined(separator: "; ")).")
             settle()
-            work = .acting
+            work = calls.contains { $0.name == Tool.thinkHard.rawValue } ? .deliberating : .acting
             Task { await answer(calls) }
         case .toolCancelled:
             break
@@ -414,20 +426,6 @@ final class TutorSession: AudioSessionUser {
             TutorLog.write("Connection closed: \(reason ?? "by the app").")
             settle()
             guard isActive else { return }
-            if !setupDone, thinks, asksThoughts, resumeHandle == nil, reconnects < 3 {
-                // Gemini may not send thoughts on a live connection: think harder without them.
-                TutorLog.write("A thinking connection asking for thoughts was refused; trying without them.")
-                asksThoughts = false
-                return reconnect()
-            }
-            if !setupDone, thinks, let reason, reason.localizedCaseInsensitiveContains("not supported"), reconnects < 3 {
-                // Gemini won't think harder with these tools: carry on without it rather than stop.
-                TutorLog.write("Think Harder was refused; carrying on without it.")
-                UserDefaults.standard.set(false, forKey: TutorSettings.thinksKey)
-                thinksHarder = false
-                append(String(localized: "Gemini can't think harder in this session, so Think Harder is off."), by: .note)
-                return reconnect()
-            }
             if replyOpen {
                 // The rest of the reply is lost with the connection; say so rather than leave it hanging.
                 replyOpen = false
@@ -586,33 +584,41 @@ final class TutorSession: AudioSessionUser {
         isShowingAllPages = true
         Task {
             defer { isShowingAllPages = false }
-            let assets = document.package.assetsDirectory
-            let count = document.pages.count
-            var sent = 0, skipped = 0
-            for (index, page) in document.pages.enumerated() {
-                guard isActive, let client else { return }
-                let ink = await document.ink(page.id)
-                if ink.strokes.isEmpty, page.items.isEmpty { continue }
-                guard sent < Self.allPagesLimit else { skipped += 1; continue }
-                let marks = layer.marks(on: page.id)
-                let rect = CGRect(origin: .zero, size: page.size)
-                let label = "Page \(index + 1) of \(count)"
-                let shot = await Task.detached(priority: .userInitiated) {
-                    Self.render(page: page, rect: rect, ink: ink, marks: marks, assets: assets, label: label)
-                }.value
-                guard let shot else { continue }
-                client.sendImage(shot.jpeg)
-                sent += 1
-                TutorLog.write("Sent \(label), \(shot.jpeg.count / 1024) KB.")
+            let (pages, skipped) = await notebookPictures()
+            guard isActive, let client else { return }
+            for page in pages {
+                client.sendImage(page.jpeg)
+                TutorLog.write("Sent \(page.label), \(page.jpeg.count / 1024) KB.")
             }
-            guard isActive else { return }
+            let sent = pages.count
             show(notice: sent == 1 ? String(localized: "Showed the assistant 1 page")
                                    : String(localized: "Showed the assistant \(sent) pages"))
             await sendPicture(force: true)
             let more = skipped > 0 ? " \(skipped) later pages with writing were left out; ask the user to show them if needed." : ""
             awaitReply()
-            client?.sendText("(The user pressed Show All Pages. The last \(sent) pictures before the newest are every page of the notebook with something on it, in order, each labelled with its page number; blank pages were left out.\(more) The newest picture is what is on screen now, and tool coordinates refer to it. Take in the whole notebook, then briefly say what it covers, or answer what they just asked about it.)")
+            self.client?.sendText("(The user pressed Show All Pages. The last \(sent) pictures before the newest are every page of the notebook with something on it, in order, each labelled with its page number; blank pages were left out.\(more) The newest picture is what is on screen now, and tool coordinates refer to it. Take in the whole notebook, then briefly say what it covers, or answer what they just asked about it.)")
         }
+    }
+
+    /// Every page with something on it, first to last, each whole and named "Page n of N", up to the limit; and how
+    /// many more pages with writing were left out.
+    private func notebookPictures() async -> (pages: [(label: String, jpeg: Data)], skipped: Int) {
+        let assets = document.package.assetsDirectory
+        let count = document.pages.count
+        var pages: [(label: String, jpeg: Data)] = [], skipped = 0
+        for (index, page) in document.pages.enumerated() {
+            let ink = await document.ink(page.id)
+            if ink.strokes.isEmpty, page.items.isEmpty { continue }
+            guard pages.count < Self.allPagesLimit else { skipped += 1; continue }
+            let marks = layer.marks(on: page.id)
+            let rect = CGRect(origin: .zero, size: page.size)
+            let label = "Page \(index + 1) of \(count)"
+            let shot = await Task.detached(priority: .userInitiated) {
+                Self.render(page: page, rect: rect, ink: ink, marks: marks, assets: assets, label: label)
+            }.value
+            if let shot { pages.append((label, shot.jpeg)) }
+        }
+        return (pages, skipped)
     }
 
     private func show(notice: String) {
@@ -732,7 +738,7 @@ final class TutorSession: AudioSessionUser {
             responses.append((call.id, call.name, .object(response)))
         }
         client?.sendToolResponses(responses)
-        if work == .acting { awaitReply() }
+        if work.usesTools { awaitReply() }
     }
 
     /// Something is now waiting on the assistant's reply.
@@ -755,12 +761,43 @@ final class TutorSession: AudioSessionUser {
         if work != .none { work = .none }
     }
 
+    /// Asks the thinking model, with the page as the user sees it, and gives its answer back to the live model.
+    private func thinkHard(_ question: String, context: String, wholeNotebook: Bool) async -> JSONValue {
+        guard let key = TutorKey.read() else { return .object(["error": .string("No API key.")]) }
+        let started = Date.now
+        var pictures: [Data] = []
+        var seen = ""
+        if wholeNotebook {
+            let (pages, skipped) = await notebookPictures()
+            pictures = pages.map(\.jpeg)
+            seen = "The pictures are every page of the notebook with something on it, in order, each named in its grey strip"
+                + (skipped > 0 ? "; \(skipped) later pages were left out" : "") + ". The last picture is the part of the page on screen now."
+        }
+        if let shot = await picture() {
+            pictures.append(shot.jpeg)
+            if seen.isEmpty { seen = "The picture is the part of the page on screen now." }
+        }
+        TutorLog.write("Thinking harder, with \(pictures.count) picture\(pictures.count == 1 ? "" : "s"), about: \(question.prefix(200))")
+        do {
+            let (text, model) = try await DeepThinker(apiKey: key).answer(question: question, context: context, pictures: pictures, seen: seen)
+            TutorLog.write("\(model) answered in \(Int(Date.now.timeIntervalSince(started))) s, \(text.count) characters.")
+            return .object(["answer": .string(text)])
+        } catch {
+            TutorLog.write("Thinking harder failed after \(Int(Date.now.timeIntervalSince(started))) s: \(error.localizedDescription)")
+            return .object(["error": .string("The thinking model couldn't answer: \(error.localizedDescription). Answer as well as you can yourself, and say so.")])
+        }
+    }
+
     private func run(_ call: GeminiLiveClient.Call) async -> JSONValue {
         guard let tool = Tool(rawValue: call.name) else { return .object(["error": .string("Unknown tool \(call.name)")]) }
         let args = call.args
         if tool == .look {
             await sendPicture(force: true)
             return .string("A new picture of the page was just sent.")
+        }
+        if tool == .thinkHard {
+            guard let question = args["question"]?.stringValue, !question.isEmpty else { return Self.badArguments }
+            return await thinkHard(question, context: args["context"]?.stringValue ?? "", wholeNotebook: args["pages"]?.stringValue == "notebook")
         }
         if tool == .show {
             guard let text = args["text"]?.stringValue, !text.isEmpty else { return Self.badArguments }
@@ -780,7 +817,7 @@ final class TutorSession: AudioSessionUser {
         }
         let shape: AgentMark.Shape?
         switch tool {
-        case .look:
+        case .look, .thinkHard:
             shape = nil
         case .show:
             shape = nil
@@ -1343,6 +1380,7 @@ final class TutorSession: AudioSessionUser {
         case pointAt = "point_at"
         case erase = "erase_mark"
         case clear = "clear_marks"
+        case thinkHard = "think_hard"
 
         var spoken: String {
             switch self {
@@ -1360,6 +1398,7 @@ final class TutorSession: AudioSessionUser {
             case .pointAt: "pointed"
             case .erase: "erased a mark"
             case .clear: "cleared its marks"
+            case .thinkHard: "thought it through"
             }
         }
     }
@@ -1370,11 +1409,10 @@ final class TutorSession: AudioSessionUser {
             "generationConfig": .object([
                 "responseModalities": .array([.string("AUDIO")]),
                 "speechConfig": .object(["voiceConfig": .object(["prebuiltVoiceConfig": .object(["voiceName": .string(TutorSettings.voice)])])]),
-                "thinkingConfig": .object(thinks && asksThoughts
-                    ? ["thinkingLevel": .string("LOW"), "includeThoughts": .bool(true)]
-                    : ["thinkingLevel": .string(thinks ? "LOW" : "MINIMAL")]),
+                // The live model stays quick: set to think, it stops calling its tools. Think Harder is the think_hard tool.
+                "thinkingConfig": .object(["thinkingLevel": .string("MINIMAL")]),
             ]),
-            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style))])])]),
+            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style, thinksHarder: thinks))])])]),
             "tools": .array([.object(["functionDeclarations": .array(declarations())])]),
             "inputAudioTranscription": .object([:]),
             "outputAudioTranscription": .object([:]),
@@ -1391,10 +1429,9 @@ final class TutorSession: AudioSessionUser {
                 "name": .string(tool.rawValue),
                 "description": .string(about),
             ]
-            // Every tool answers at once. Blocking keeps the model's turn going after the answer; a non-blocking tool's
-            // answer started a second turn, in which the model said again what it had just said. Gemini refuses a
-            // thinking connection whose tools say so, so then it is left to Gemini's default.
-            if !thinks { declaration["behavior"] = .string("BLOCKING") }
+            // Blocking keeps the model's turn going after the answer; a non-blocking tool's answer started a second
+            // turn, in which the model said again what it had just said.
+            declaration["behavior"] = .string("BLOCKING")
             if !properties.isEmpty {
                 declaration["parameters"] = .object(["type": .string("OBJECT"), "properties": .object(properties),
                                                      "required": .array(required.map { .string($0) })])
@@ -1479,12 +1516,30 @@ final class TutorSession: AudioSessionUser {
                     ["x": number("0 to 1000 across."), "y": number("0 to 1000 down.")], required: ["x", "y"]),
             declare(.erase, "Erase one of your marks by its id.", ["id": .object(["type": .string("STRING")])], required: ["id"]),
             declare(.clear, "Erase all of your marks."),
-        ]
+        ] + (thinks ? [
+            declare(.thinkHard, "Hand a question to a stronger model that thinks it through at length, and get back its full answer in TeX. Takes up to a minute or two. Use it for any derivation, proof, calculation or explanation that needs care, then put the answer in the panel or on the page as the user wants.",
+                    ["question": .object(["type": .string("STRING"), "description": .string("The question, complete and self-contained, as the user means it.")]),
+                     "context": .object(["type": .string("STRING"), "description": .string("Optional. What from the conversation or the page the answer depends on: notation, conventions, what the user has written, what was said before.")]),
+                     "pages": .object(["type": .string("STRING"), "enum": .array([.string("screen"), .string("notebook")]),
+                                       "description": .string("Optional. screen (the default) sends the part of the page on screen; notebook sends every page with writing as well, for a question that depends on other pages or the notes as a whole.")])],
+                    required: ["question"]),
+        ] : [])
     }
 
-    static func instructions(for style: TutorSettings.Style) -> String {
-        (style == .assistant ? assistantRole : tutorRole) + "\n\n" + commonInstructions
+    static func instructions(for style: TutorSettings.Style, thinksHarder: Bool = false) -> String {
+        (style == .assistant ? assistantRole : tutorRole) + "\n\n" + commonInstructions + (thinksHarder ? "\n\n" + thinkHarderInstructions : "")
     }
+
+    /// Added while Think Harder is on.
+    static let thinkHarderInstructions = """
+    Think Harder is on: you have think_hard, which asks a stronger model to think a question through. For anything beyond a \
+    quick reply (a derivation, a proof, a calculation with several steps, a careful explanation) say in a few words that you'll \
+    think it through, then call think_hard straight away with the full question and the context it needs. Give pages \
+    "notebook" when the answer depends on other pages, earlier work or the user's notes as a whole, or when you aren't sure; \
+    leave it out for a question about what is on screen. Don't say you are \
+    working on something without calling it. When the answer comes back, put it in the panel with show_math, or on the page \
+    with write_math or write_text if the user asked for it there, then say in a sentence or two what it found.
+    """
 
     /// The default: a colleague for a working physicist, who answers rather than teaches.
     static let assistantRole = """

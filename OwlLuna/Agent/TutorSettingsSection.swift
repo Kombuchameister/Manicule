@@ -15,7 +15,7 @@ struct TutorSettingsSection: View {
     @FocusState private var keyFocused: Bool
 
     var body: some View {
-        SettingsSection("Assistant", note: "The assistant talks with you about the page on screen, using Google's Gemini 4 Live. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. Think Harder gives better answers to hard problems, more slowly.") {
+        SettingsSection("Assistant", note: "The assistant talks with you about the page on screen, using Google's Gemini 4 Live. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger Gemini model that thinks them through, which can take a minute or two.") {
             VStack(alignment: .leading, spacing: Space.x2) {
                 Text(hasKey ? "Gemini API Key: saved" : "Gemini API Key")
                 HStack(spacing: Space.x2) {

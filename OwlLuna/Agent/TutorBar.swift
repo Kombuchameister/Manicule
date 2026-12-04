@@ -350,6 +350,7 @@ struct AssistantPanel: View {
         case .connecting: "Connecting…"
         case .listening where tutor.work == .thinking: "Thinking…"
         case .listening where tutor.work == .acting: "Working on the page…"
+        case .listening where tutor.work == .deliberating: "Thinking harder…"
         case .listening: tutor.isMuted ? "Muted" : "Listening"
         case .speaking: "Speaking"
         case .failed: "Stopped"
