@@ -17,11 +17,13 @@ struct AssistantPanel: View {
     @AppStorage("assistant.panel.folded") private var folded = false
     /// What a drag is doing to it, and how far it has gone.
     @State private var drag: (kind: DragKind, by: CGSize)?
+    @State private var showsSettings = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum DragKind { case move, bottomRight, topLeft }
 
-    private static let minSize = CGSize(width: 330, height: 240)
+    /// Wide enough for the session's row of controls.
+    private static let minSize = CGSize(width: 390, height: 240)
     private static let headerHeight: CGFloat = 52
 
     var body: some View {
@@ -139,6 +141,16 @@ struct AssistantPanel: View {
                     iconButton("play.fill", label: "Start Session") { Task { await tutor.start() } }
                 }
             }
+            iconButton("gearshape", label: "Assistant Settings") { showsSettings = true }
+                .accessibilityIdentifier("assistant.settings")
+                .popover(isPresented: $showsSettings) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Space.x4) { TutorSettingsSection() }
+                            .padding(Space.x4)
+                    }
+                    .frame(idealWidth: 420, idealHeight: 560)
+                    .presentationCompactAdaptation(.sheet)
+                }
             iconButton(folded ? "chevron.up" : "chevron.down", label: folded ? "Expand" : "Fold") {
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { folded.toggle() }
             }
@@ -187,6 +199,10 @@ struct AssistantPanel: View {
                 }
             }
             Spacer(minLength: 0)
+            iconButton("brain", label: tutor.thinksHarder ? "Stop Thinking Harder" : "Think Harder", on: tutor.thinksHarder) {
+                tutor.setThinksHarder(!tutor.thinksHarder)
+            }
+            .accessibilityIdentifier("assistant.thinkHarder")
             iconButton("rectangle.dashed", label: tutor.isSelectingArea ? "Cancel Selecting an Area" : "Select an Area",
                        on: tutor.isSelectingArea) {
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.15)) { tutor.isSelectingArea.toggle() }

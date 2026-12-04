@@ -115,8 +115,43 @@ final class TutorSession: AudioSessionUser {
     /// Set when a dropped connection couldn't be resumed: the new conversation gets the transcript so far.
     @ObservationIgnored private var carryOver = false
 
+    /// Think Harder, as set in the panel or in Settings. It is part of a connection's setup, so changing it while a
+    /// session runs reconnects at once, carrying the conversation on.
+    private(set) var thinksHarder = TutorSettings.thinksHarder
+    @ObservationIgnored private var settingsWatch: NSObjectProtocol?
+
     init(editor: EditorSession) {
         self.editor = editor
+        settingsWatch = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyThinking() }
+        }
+    }
+
+    isolated deinit {
+        if let settingsWatch { NotificationCenter.default.removeObserver(settingsWatch) }
+    }
+
+    func setThinksHarder(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: TutorSettings.thinksKey)
+        applyThinking()
+    }
+
+    /// Brings a running session in line with Think Harder: a new connection with the new setting, resumed where the
+    /// conversation was, or given the transcript if Gemini hasn't yet said how to resume it.
+    private func applyThinking() {
+        let want = TutorSettings.thinksHarder
+        if thinksHarder != want { thinksHarder = want }
+        guard isActive, setupDone, want != thinks else { return }
+        TutorLog.write("Think Harder turned \(want ? "on" : "off"); reconnecting to apply it.")
+        if replyOpen {
+            replyOpen = false
+            cutReply = true
+            audio?.flush()
+            if state == .speaking { state = .listening }
+        }
+        if resumeHandle == nil { carryOver = true }
+        show(notice: want ? String(localized: "Thinking harder") : String(localized: "Thinking faster"))
+        reconnect()
     }
 
     private var layer: AgentLayer { editor.agentLayer }
@@ -402,7 +437,7 @@ final class TutorSession: AudioSessionUser {
         let ending = cut
             ? "Your last reply was cut off by the drop. Answer the user's last request now, in full, without greeting them."
             : "Don't greet them; say you're back in two or three words."
-        return "(The connection to the server was lost and this is a new conversation carrying on from the old one. The newest picture shows the page as it is now. The conversation so far:\n\(said.joined(separator: "\n"))\n\(ending))"
+        return "(This is a new connection, and a new conversation, carrying on from the old one. The newest picture shows the page as it is now. The conversation so far:\n\(said.joined(separator: "\n"))\n\(ending))"
     }
 
     /// A connection lasts about ten minutes; the session carries on over a new one from where it was.
@@ -885,7 +920,7 @@ final class TutorSession: AudioSessionUser {
         case "small": 14
         case "medium": 18
         case "large": 26
-        default: line.map { min(max($0.letterHeight * 1.25, 14), 28) } ?? 18
+        default: TutorSettings.textSize.points ?? line.map { min(max($0.letterHeight * 1.25, 14), 28) } ?? 18
         }
         let obstacles = obstacles(on: pageID, strokes: strokes)
         // A boxed area can be narrow; the writing may still use the width of what's showing.
@@ -894,7 +929,7 @@ final class TutorSession: AudioSessionUser {
         let display = math ? Self.displayed(raw) : Self.delimited(raw)
 
         func text(_ string: String, from start: CGPoint, within maxWidth: CGFloat) -> AgentMark.Shape {
-            let box = TextBox(string: string, fontSize: size, tint: .tomato)
+            let box = AgentMark.box(string, size: size)
             let width = askedWidth.map { min(max($0 / 1000 * frame.rect.width, 40), maxWidth) } ?? max(box.naturalWidth(limit: maxWidth), 40)
             let height = box.height(width: width)
             let origin = Self.freeSpot(for: CGSize(width: width, height: height), from: start, avoiding: obstacles, page: pageSize)
@@ -915,7 +950,7 @@ final class TutorSession: AudioSessionUser {
         case .continue:
             guard let line else { return below("below: there was no line of theirs to continue") }
             let string = math ? "$\(raw.trimmingCharacters(in: .whitespacesAndNewlines))$" : display
-            let box = TextBox(string: string, fontSize: size, tint: .tomato)
+            let box = AgentMark.box(string, size: size)
             let x = line.rect.maxX + max(size * 0.5, 10)
             let width = box.naturalWidth(limit: pageSize.width)
             let height = box.height(width: width)
@@ -996,7 +1031,7 @@ final class TutorSession: AudioSessionUser {
         // In 3D a label names a point, such as a vertex, so it is set just outside the figure from that point.
         let figureCentre = local(CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2))
         var labels = rawLabels.map { label -> AgentMark.FigureLabel in
-            let box = TextBox(string: label.text, fontSize: labelSize, tint: .tomato)
+            let box = AgentMark.box(label.text, size: labelSize)
             let width = max(box.naturalWidth(limit: side), 10)
             var center = local(label.at)
             if inSpace {
@@ -1158,20 +1193,32 @@ final class TutorSession: AudioSessionUser {
             for (pageID, marks) in kept where marks.contains(where: \.hasInk) {
                 inks[pageID] = await document.ink(pageID)
             }
-            let date = Date()
+            // Every stroke kept has a stamp of its own, so each mark is recorded as one shape a tap picks up whole, labels and all.
+            var date = Date()
             let name = String(localized: "Keep Tutor's Marks")
             let undo = document.undoManager
             undo.beginUndoGrouping()
             var inkChanges: [UUID: PKDrawing] = [:]
+            var shapes: [UUID: [ShapeRecord]] = [:]
             for (pageID, marks) in kept {
-                let items = marks.flatMap(\.items)
+                let labels = marks.map(\.items)
+                let items = labels.flatMap { $0 }
                 if !items.isEmpty { document.updateItems(onPage: pageID, actionName: name) { $0.append(contentsOf: items) } }
-                let strokes = marks.flatMap { $0.hasInk ? $0.strokes(at: date) : [] }
+                var strokes: [PKStroke] = [], records: [ShapeRecord] = []
+                for (mark, labels) in zip(marks, labels) where mark.hasInk {
+                    let drawn = mark.strokes(at: date)
+                    date = date.addingTimeInterval(0.001 * Double(drawn.count))
+                    strokes += drawn
+                    if !drawn.isEmpty { records.append(ShapeRecord(kind: .figure, strokes: drawn.map(\.path.creationDate), items: labels.map(\.id))) }
+                }
                 if !strokes.isEmpty, let ink = document.loadedInk(pageID) ?? inks[pageID] {
                     inkChanges[pageID] = PKDrawing(strokes: ink.strokes + strokes)
+                    shapes[pageID] = records
                 }
             }
-            if !inkChanges.isEmpty { document.updateInk(inkChanges, actionName: name) }
+            if !inkChanges.isEmpty, document.updateInk(inkChanges, actionName: name) {
+                for (pageID, records) in shapes { document.updatePage(pageID, actionName: name) { $0.shapes += records } }
+            }
             undo.endUndoGrouping()
             undo.setActionName(name)
         }

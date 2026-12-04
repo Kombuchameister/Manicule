@@ -59,3 +59,60 @@ enum TutorSettings {
     static var voice: String { UserDefaults.standard.string(forKey: voiceKey) ?? defaultVoice }
     static var thinksHarder: Bool { UserDefaults.standard.bool(forKey: thinksKey) }
 }
+
+/// How the assistant's marks look. Thickness, text size and font show while the marks are still red; the colour is
+/// what they turn when they are kept.
+extension TutorSettings {
+    static let keptColorKey = "tutor.marks.color"
+    static let thicknessKey = "tutor.marks.thickness"
+    static let textSizeKey = "tutor.marks.textSize"
+    static let faceKey = "tutor.marks.face"
+
+    enum Thickness: String, CaseIterable, Identifiable {
+        case thin, medium, thick
+        var id: String { rawValue }
+        var points: CGFloat {
+            switch self {
+            case .thin: 1.5
+            case .medium: 2.5
+            case .thick: 4
+            }
+        }
+        var title: String {
+            switch self {
+            case .thin: String(localized: "Thin")
+            case .medium: String(localized: "Medium")
+            case .thick: String(localized: "Thick")
+            }
+        }
+    }
+
+    /// The size of written answers when the assistant doesn't ask for one: its own handwriting's, or a fixed size.
+    enum TextSize: String, CaseIterable, Identifiable {
+        case handwriting, small, medium, large, extraLarge
+        var id: String { rawValue }
+        var points: CGFloat? {
+            switch self {
+            case .handwriting: nil
+            case .small: 14
+            case .medium: 18
+            case .large: 24
+            case .extraLarge: 32
+            }
+        }
+        var title: String {
+            switch self {
+            case .handwriting: String(localized: "Match My Handwriting")
+            case .small: String(localized: "Small")
+            case .medium: String(localized: "Medium")
+            case .large: String(localized: "Large")
+            case .extraLarge: String(localized: "Extra Large")
+            }
+        }
+    }
+
+    static var keptColor: TextBox.Tint { UserDefaults.standard.string(forKey: keptColorKey).flatMap(TextBox.Tint.init) ?? .tomato }
+    static var thickness: Thickness { UserDefaults.standard.string(forKey: thicknessKey).flatMap(Thickness.init) ?? .medium }
+    static var textSize: TextSize { UserDefaults.standard.string(forKey: textSizeKey).flatMap(TextSize.init) ?? .handwriting }
+    static var face: TextBox.Face { UserDefaults.standard.string(forKey: faceKey).flatMap(TextBox.Face.init) ?? .system }
+}

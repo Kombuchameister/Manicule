@@ -44,7 +44,7 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         var width: CGFloat
         var size: CGFloat
 
-        var box: TextBox { TextBox(string: text, fontSize: size, tint: .tomato) }
+        var box: TextBox { AgentMark.box(text, size: size) }
         var rect: CGRect { CGRect(x: origin.x, y: origin.y, width: width, height: box.height(width: width)) }
     }
 
@@ -53,12 +53,13 @@ struct AgentMark: Identifiable, Hashable, Sendable {
 
     static let ink = UIColor(hex: 0xD2452F)
     static let wash = UIColor(hex: 0xF2C230, alpha: 0.35)
-    static let lineWidth: CGFloat = 2.5
+    /// The line width chosen in Settings › Assistant, read as the marks are drawn.
+    static var lineWidth: CGFloat { TutorSettings.thickness.points }
     static let headLength: CGFloat = 14
 
     var textBox: TextBox? {
         guard case .text(let string, _, _, let size) = shape else { return nil }
-        return TextBox(string: string, fontSize: size, tint: .tomato)
+        return Self.box(string, size: size)
     }
 
     /// The text's box on the page, its height following the words.
@@ -104,8 +105,10 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         }
     }
 
-    /// A dashed line as its dashes, so it is drawn and kept as separate strokes.
-    static func dashes(of points: [CGPoint], dash: CGFloat = 7, gap: CGFloat = 5) -> [[CGPoint]] {
+    /// A dashed line as its dashes, so it is drawn and kept as separate strokes. The pattern grows with the line, since
+    /// round caps eat into the gaps: a thick line on a fixed pattern closed up into a solid one.
+    static func dashes(of points: [CGPoint]) -> [[CGPoint]] {
+        let dash = 2 * lineWidth + 2, gap = 2 * lineWidth + 3
         var result: [[CGPoint]] = []
         var current: [CGPoint] = []
         var drawing = true, left = dash
@@ -171,24 +174,42 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         }
     }
 
-    /// The mark as the student's own ink, for keeping it. Text is kept as a text box instead.
+    /// The mark as the student's own ink, for keeping it, in the colour chosen for kept marks. Text is kept as a text box instead. Each stroke is stamped a
+    /// millisecond after the one before, from `date`, so each is known apart from the others.
     func strokes(at date: Date) -> [PKStroke] {
         if case .highlight(let rect) = shape {
             let y = rect.midY
             return [Self.stroke([CGPoint(x: rect.minX + rect.height / 2, y: y), CGPoint(x: rect.maxX - rect.height / 2, y: y)],
                                 ink: PKInk(.marker, color: Self.wash.withAlphaComponent(0.5)), width: max(rect.height, 4), date: date)]
         }
-        // PencilKit's pen draws thinner than its nominal width, so it gets more to match the line the student saw.
-        return polylines.map { Self.stroke($0, ink: PKInk(.pen, color: Self.ink), width: Self.lineWidth * 1.6, date: date) }
+        // Measured on screen, PencilKit's pen draws about 2 × its nominal width − 4 points (2.9 → 1.8, 4 → 4, 6.4 → 8.8,
+        // 1.5 → nothing), so the nominal width that matches the line the student saw is half of it plus 2.
+        let color = TutorSettings.keptColor.color(onDark: false)
+        return polylines.enumerated().map { index, line in
+            Self.stroke(line, ink: PKInk(.pen, color: color), width: Self.lineWidth / 2 + 2, date: date.addingTimeInterval(0.001 * Double(index)))
+        }
     }
 
-    /// The mark's words as text boxes on the page, for keeping them: a text mark's own, or a figure's labels.
+    /// The assistant's words as a text box, in red and the font chosen in Settings › Assistant.
+    static func box(_ string: String, size: CGFloat, tint: TextBox.Tint = .tomato) -> TextBox {
+        var box = TextBox(string: string, fontSize: size, tint: tint)
+        box.face = TutorSettings.face
+        return box
+    }
+
+    /// The mark's words as text boxes on the page, for keeping them: a text mark's own, or a figure's labels, in the
+    /// colour chosen for kept marks.
     var items: [PageItem] {
+        func kept(_ box: TextBox) -> TextBox {
+            var box = box
+            box.tint = TutorSettings.keptColor
+            return box
+        }
         if case .figure(_, let labels) = shape {
-            return labels.map { PageItem(content: .text($0.box), center: CGPoint(x: $0.rect.midX, y: $0.rect.midY), size: $0.rect.size) }
+            return labels.map { PageItem(content: .text(kept($0.box)), center: CGPoint(x: $0.rect.midX, y: $0.rect.midY), size: $0.rect.size) }
         }
         guard let box = textBox, let rect = textRect else { return [] }
-        return [PageItem(content: .text(box), center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)]
+        return [PageItem(content: .text(kept(box)), center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)]
     }
 
     /// Whether keeping the mark adds ink, as every mark but plain text does.

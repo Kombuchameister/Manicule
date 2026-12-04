@@ -1,10 +1,15 @@
 import SwiftUI
 
-/// Settings › Assistant: the Gemini API key, how it helps, the voice and how hard it thinks.
+/// Settings › Assistant: the Gemini API key, how it helps, the voice, how hard it thinks, and how its marks look.
+/// Also shown from the assistant's panel.
 struct TutorSettingsSection: View {
     @AppStorage(TutorSettings.styleKey) private var style = TutorSettings.Style.assistant
     @AppStorage(TutorSettings.voiceKey) private var voice = TutorSettings.defaultVoice
     @AppStorage(TutorSettings.thinksKey) private var thinksHarder = false
+    @AppStorage(TutorSettings.keptColorKey) private var keptColor = TextBox.Tint.tomato
+    @AppStorage(TutorSettings.thicknessKey) private var thickness = TutorSettings.Thickness.medium
+    @AppStorage(TutorSettings.textSizeKey) private var textSize = TutorSettings.TextSize.handwriting
+    @AppStorage(TutorSettings.faceKey) private var face = TextBox.Face.system
     @State private var key = ""
     @State private var hasKey = TutorKey.isSet
     @FocusState private var keyFocused: Bool
@@ -49,6 +54,20 @@ struct TutorSettingsSection: View {
             Toggle("Think Harder", isOn: $thinksHarder)
                 .accessibilityIdentifier("settings.tutor.thinks")
                 .settingsRow()
+        }
+        SettingsSection("Assistant's Marks", note: "What the assistant writes and draws stays red until you keep it, then takes the colour chosen here. Line thickness, text size and font show straight away.") {
+            SettingsChoiceRow(title: "Colour When Kept", value: keptColor.displayName, selection: $keptColor) {
+                ForEach(TextBox.Tint.allCases) { Text($0.displayName).tag($0) }
+            }
+            SettingsChoiceRow(title: "Line Thickness", value: thickness.title, selection: $thickness) {
+                ForEach(TutorSettings.Thickness.allCases) { Text($0.title).tag($0) }
+            }
+            SettingsChoiceRow(title: "Text Size", value: textSize.title, selection: $textSize) {
+                ForEach(TutorSettings.TextSize.allCases) { Text($0.title).tag($0) }
+            }
+            SettingsChoiceRow(title: "Font", value: face.displayName, selection: $face) {
+                ForEach(TextBox.Face.allCases) { Text($0.displayName).tag($0) }
+            }
         }
     }
 }
