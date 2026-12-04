@@ -4,7 +4,7 @@ import SwiftUI
 /// addresses that reach them. Gemini's key is the assistant's, set in the section above.
 struct AISettingsSection: View {
     @AppStorage(AISettings.chatProviderKey) private var chatProvider = AIProvider.gemini
-    @AppStorage(AISettings.mathProviderKey) private var mathProvider = AIProvider.gemini
+    @AppStorage(AISettings.mathProviderKey) private var mathProvider = AIProvider.chatGPT
     @AppStorage(AISettings.customBaseURLKey) private var customURL = ""
 
     var body: some View {

@@ -33,16 +33,44 @@ enum InkMath {
             return Reading(latex: scripted, functions: MathExpression.functions(in: scripted), model: "Scripted")
         }
         #endif
-        guard let provider = AISettings.mathProvider else {
+        let providers = AISettings.mathProviders
+        guard !providers.isEmpty else {
             throw AIFailure(message: String(localized: "Reading maths needs a model that sees pictures. Add a Gemini, OpenAI or Anthropic key, or sign in to ChatGPT, in Settings."))
         }
         let shots = await Task.detached(priority: .userInitiated) { Self.pictures(of: pieces) }.value
         guard !shots.isEmpty else { throw AIFailure(message: String(localized: "There's no ink to read.")) }
-        let client = AIClient(provider)
         let note = shots.count > 1 ? "The \(shots.count) pictures are parts of the same notes, in order." : "Read the handwriting in the picture."
-        let reply = try await client.reply(system: instructions, messages: [AIMessage(role: .user, text: note, pictures: shots)],
-                                           json: true, maxTokens: 2048)
-        return parse(reply, model: client.label)
+        let messages = [AIMessage(role: .user, text: note, pictures: shots)]
+        // A busy model (Gemini's "high demand", a rate limit, a dropped connection) is asked once more after a pause when
+        // it is the only one; otherwise the next provider that is set up is asked straight away.
+        let attempts = providers.count == 1 ? [providers[0], providers[0]] : providers
+        var failures: [(AIProvider, Error)] = []
+        for (index, provider) in attempts.enumerated() {
+            try Task.checkCancellation()
+            if index > 0, provider == attempts[index - 1] { try await Task.sleep(for: .seconds(2)) }
+            let client = AIClient(provider)
+            do {
+                let answer = try await client.answer(system: instructions, messages: messages, json: true, maxTokens: 2048)
+                return parse(answer.text, model: AIClient.label(provider, model: answer.model))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                failures.append((provider, error))
+            }
+        }
+        throw AIFailure(message: failureMessage(failures))
+    }
+
+    /// What went wrong, naming each provider asked when more than one was.
+    static func failureMessage(_ failures: [(AIProvider, Error)]) -> String {
+        var seen: [AIProvider] = []
+        let lines = failures.filter { failure in
+            guard !seen.contains(failure.0) else { return false }
+            seen.append(failure.0)
+            return true
+        }
+        guard lines.count > 1 else { return failures.last?.1.localizedDescription ?? "" }
+        return lines.map { "\($0.0.title): \($0.1.localizedDescription)" }.joined(separator: "\n")
     }
 
     /// The reading from the model's reply. A reply that isn't the JSON asked for is taken as the TeX itself.

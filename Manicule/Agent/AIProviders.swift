@@ -128,12 +128,19 @@ enum AISettings {
         UserDefaults.standard.string(forKey: chatProviderKey).flatMap(AIProvider.init) ?? .gemini
     }
 
-    /// Who reads handwritten maths: the one chosen, if it can see pictures; else the chat provider if it can; else the
-    /// first one that is set up and can.
-    static var mathProvider: AIProvider? {
-        let chosen = UserDefaults.standard.string(forKey: mathProviderKey).flatMap(AIProvider.init)
-        let order = [chosen, chatProvider].compactMap { $0 } + AIProvider.allCases
-        return order.first { $0.seesPictures && $0.isConfigured }
+    /// Who reads handwritten maths first: the one chosen (the ChatGPT plan unless another is), if it is set up.
+    static var mathProvider: AIProvider? { mathProviders.first }
+
+    /// Every provider that can read handwritten maths, in the order to ask them: the one chosen, the chat provider, then
+    /// the rest. When one is busy or fails, the next is asked.
+    static var mathProviders: [AIProvider] {
+        // The ChatGPT plan reads maths best and isn't throttled like Gemini's free tier, so it is asked first by default.
+        let chosen = UserDefaults.standard.string(forKey: mathProviderKey).flatMap(AIProvider.init) ?? .chatGPT
+        var order: [AIProvider] = []
+        for provider in [chosen, chatProvider].compactMap({ $0 }) + AIProvider.allCases where !order.contains(provider) {
+            order.append(provider)
+        }
+        return order.filter { $0.seesPictures && $0.isConfigured }
     }
 
     /// The model set for a provider, or its default.

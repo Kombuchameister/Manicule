@@ -228,6 +228,9 @@ struct HomeActions: View {
                         Text(action.title)
                             .font(.subheadline.weight(.semibold))
                             .multilineTextAlignment(.leading)
+                            // Every card keeps room for two lines, so a title that wraps doesn't make its card taller
+                            // than the rest of the row.
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 6 : 2, reservesSpace: !dynamicTypeSize.isAccessibilitySize)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)

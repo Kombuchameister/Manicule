@@ -1339,12 +1339,11 @@ fileprivate struct EditorContent: View {
     /// While ink is being selected, or the tray's lasso has caught some: what to do, then what can be done with it.
     private var inkBar: some View {
         let count = session.inkSelectionCount
-        // With ink caught, the buttons need the room in a narrow pane and at the largest text sizes.
-        let says = count == 0 || !(isCompact || dynamicTypeSize.isAccessibilitySize)
+        // With ink caught the bar shows only what can be done with it; how much is caught is told to VoiceOver alone.
+        let says = count == 0
         return HStack(spacing: 0) {
             if says {
-                Text(count == 0 ? String(localized: "Draw round ink on any page")
-                                : String(localized: "\(count) strokes. Drag to move, tap for more."))
+                Text("Draw round ink on any page")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.ink)
                     .lineLimit(1)
@@ -1352,6 +1351,13 @@ fileprivate struct EditorContent: View {
                     .frame(minHeight: 44)
                     .contentShape(.accessibility, Rectangle())
                     .padding(.trailing, Space.x2)
+                    .accessibilityIdentifier("editor.ink.status")
+            } else {
+                Color.clear
+                    .frame(width: 1, height: 44)
+                    .accessibilityElement()
+                    .accessibilityLabel(Text("\(count) strokes. Drag to move, tap for more."))
+                    .accessibilityAddTraits(.isStaticText)
                     .accessibilityIdentifier("editor.ink.status")
             }
             if count > 0, session.canKeepHeldLoop {
@@ -1367,6 +1373,8 @@ fileprivate struct EditorContent: View {
                 if AIFeatures.areAvailable {
                     arrangeButton("Maths to TeX", "function") { convertInk(.math) }
                     .accessibilityIdentifier("editor.ink.math")
+                    arrangeButton("Plot as Graph", "chart.xyaxis.line") { convertInk(.graph) }
+                    .accessibilityIdentifier("editor.ink.graph")
                 }
                 if flashcards.canChange(document.id) {
                     arrangeButton("Make Flashcard", "rectangle.on.rectangle.angled", action: makeCardFromInk)

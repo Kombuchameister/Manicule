@@ -80,10 +80,15 @@ struct TutorSettingsSection: View {
             Toggle("Think Harder", isOn: $thinksHarder)
                 .accessibilityIdentifier("settings.tutor.thinks")
                 .settingsRow()
-            SettingsChoiceRow(title: "Thinks With", value: thinker.title, selection: $thinker) {
-                ForEach(TutorSettings.Thinker.allCases) { Text($0.title).tag($0) }
+            SettingsChoiceRow(title: "Thinks With", value: shownThinker.title, selection: $thinker) {
+                ForEach(TutorSettings.Thinker.offered) { Text($0.title).tag($0) }
             }
-            if thinker == .chatGPT {
+            Text(thinksHarder ? "The live voice model hands hard problems to this model and reads out what it found."
+                              : "Used only with Think Harder on.")
+                .font(.footnote)
+                .foregroundStyle(Color.textSecondary)
+                .settingsRow()
+            if shownThinker == .chatGPT {
                 chatGPTRow
             }
         }
@@ -101,6 +106,11 @@ struct TutorSettingsSection: View {
                 ForEach(TextBox.Face.allCases) { Text($0.displayName).tag($0) }
             }
         }
+    }
+
+    /// The thinker in use: a chat model no longer offered shows as the provider it stood for.
+    private var shownThinker: TutorSettings.Thinker {
+        thinker == .chatModel && !TutorSettings.Thinker.offered.contains(.chatModel) ? TutorSettings.thinker : thinker
     }
 
     /// Signed in to ChatGPT, with which plan, or a button to sign in.
