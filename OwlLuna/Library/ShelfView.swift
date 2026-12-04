@@ -823,7 +823,7 @@ struct ShelfView: View {
                     sortMenu(withLayout: true).symbolOnly(true)
                 }
                 Button("Select") { isSelecting = true }.disabled(visible.isEmpty)
-                if scope != .trash { askButton(visible) }
+                if scope != .trash, AIFeatures.areAvailable { askButton(visible) }
             }
         }
         .buttonStyle(.owlLuna(.secondary, inBar: true))
@@ -875,7 +875,7 @@ struct ShelfView: View {
                         sortMenu(withLayout: false).symbolOnly(compactActions)
                     }
                     Button("Select") { isSelecting = true }.disabled(visible.isEmpty)
-                    if scope != .trash { askButton(visible) }
+                    if scope != .trash, AIFeatures.areAvailable { askButton(visible) }
                     if scope != .trash {
                         OwlLunaMenu(split: compactActions ? nil : .beside(Text("New Menu"))) {
                             Button { onCreate() } label: { Label("New Notebook", systemImage: "book.closed") }

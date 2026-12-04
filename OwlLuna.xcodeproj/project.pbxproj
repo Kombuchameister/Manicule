@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		57A1DE70000000000000000C /* OwlLunaWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 57A1DE700000000000000001 /* OwlLunaWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		57A1DE70000000000000000C /* OwlLunaWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; platformFilter = ios; fileRef = 57A1DE700000000000000001 /* OwlLunaWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -344,6 +344,7 @@
 /* Begin PBXTargetDependency section */
 		57A1DE70000000000000000D /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
+			platformFilter = ios;
 			target = 57A1DE700000000000000004 /* OwlLunaWidgets */;
 			targetProxy = 57A1DE70000000000000000E /* PBXContainerItemProxy */;
 		};
@@ -548,7 +549,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "$(APP_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "$(MAC_APP_ENTITLEMENTS)";
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = "$(APP_CODE_SIGN_STYLE)";
 				CURRENT_PROJECT_VERSION = 8;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_ASSET_PATHS = "\"OwlLuna/Preview Content\"";
@@ -594,7 +595,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "$(APP_ENTITLEMENTS)";
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "$(MAC_APP_ENTITLEMENTS)";
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_STYLE = "$(APP_CODE_SIGN_STYLE)";
 				CURRENT_PROJECT_VERSION = 8;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
 				DEVELOPMENT_ASSET_PATHS = "\"OwlLuna/Preview Content\"";

@@ -893,7 +893,7 @@ fileprivate struct EditorContent: View {
                     if PhotoCamera.isAvailable { cameraButton }
                     recordButton
                     recordingsButton
-                    if !Device.isMac { TutorButton(tutor: session.tutor) }
+                    if AIFeatures.areAvailable { TutorButton(tutor: session.tutor) }
                     toolsButton
                     AnyView(exportMenu)
                     AnyView(moreMenu)
@@ -1349,11 +1349,13 @@ fileprivate struct EditorContent: View {
                     if let ink = session.canvas?.selectedInk(), !ink.isEmpty { readingInk = InkToRead(ink: ink) }
                 }
                 .accessibilityIdentifier("editor.ink.text")
-                arrangeButton("Maths to TeX", "function") {
-                    guard let pieces = session.canvas?.selectedInkByPage(), let first = pieces.first else { return }
-                    readingMath = MathToRead(ink: pieces.map(\.ink), beside: (first.pageID, first.ink.bounds))
+                if AIFeatures.areAvailable {
+                    arrangeButton("Maths to TeX", "function") {
+                        guard let pieces = session.canvas?.selectedInkByPage(), let first = pieces.first else { return }
+                        readingMath = MathToRead(ink: pieces.map(\.ink), beside: (first.pageID, first.ink.bounds))
+                    }
+                    .accessibilityIdentifier("editor.ink.math")
                 }
-                .accessibilityIdentifier("editor.ink.math")
                 if flashcards.canChange(document.id) {
                     arrangeButton("Make Flashcard", "rectangle.on.rectangle.angled", action: makeCardFromInk)
                         .accessibilityIdentifier("editor.ink.card")
@@ -1722,12 +1724,14 @@ fileprivate struct EditorContent: View {
                 MenuBreak()
             }
             Button { enter(.finding) } label: { Label("Find in Notebook…", systemImage: "magnifyingglass") }
-            Button {
-                askingNotes = NotesChatTarget(chat: NotesChat(scope: document.title.orUntitled,
-                                                              notebooks: [(id: document.id, title: document.title.orUntitled, edited: nil)],
-                                                              root: document.package.root))
-            } label: { Label("Ask This Notebook…", systemImage: "sparkles") }
-            .accessibilityIdentifier("editor.more.ask")
+            if AIFeatures.areAvailable {
+                Button {
+                    askingNotes = NotesChatTarget(chat: NotesChat(scope: document.title.orUntitled,
+                                                                  notebooks: [(id: document.id, title: document.title.orUntitled, edited: nil)],
+                                                                  root: document.package.root))
+                } label: { Label("Ask This Notebook…", systemImage: "sparkles") }
+                .accessibilityIdentifier("editor.more.ask")
+            }
             OwlLunaMenu { pageRows } label: { Label("Page", systemImage: "doc") }
                 .disabled(document.isReadOnly)
             OwlLunaMenu { viewRows } label: { Label("View", systemImage: "eye") }

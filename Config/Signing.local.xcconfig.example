@@ -6,6 +6,15 @@ BUNDLE_ID_PREFIX = com.example
 // APP_GROUP = group.com.example.OwlLuna
 // ICLOUD_CONTAINER = iCloud.com.example.OwlLuna
 
-// A free developer account can't sign iCloud. Sign without it, and Settings says sync is unavailable.
+// A free developer account can't sign iCloud. Sign without it, and sync goes through a folder you choose in
+// iCloud Drive (Settings › iCloud › Choose Sync Folder…).
 // APP_ENTITLEMENTS = Config/OwlLuna.entitlements
 // MAC_APP_ENTITLEMENTS = Config/OwlLuna-Mac.entitlements
+
+// A free account's builds stop launching after 7 days. On the Mac that can be avoided: signed without a provisioning
+// profile, the Mac build never expires. It then leaves out the widgets, the App Group and the AI features, whose API
+// keys need a keychain that only a profile opens.
+// MAC_APP_ENTITLEMENTS = Config/OwlLuna-Mac-NoProfile.entitlements
+// APP_CODE_SIGN_STYLE[sdk=macosx*] = Manual
+// CODE_SIGN_IDENTITY[sdk=macosx*] = Apple Development
+// PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*] =
