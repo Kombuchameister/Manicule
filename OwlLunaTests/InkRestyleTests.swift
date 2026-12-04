@@ -480,4 +480,31 @@ final class InkRestyleTests: XCTestCase {
         }
         XCTAssertTrue(InkRestyle.lined([UUID(): [0]], .times(2), in: drawings).isEmpty, "a page not given")
     }
+
+    func testTheWidthStripIsOneFixedScaleWhateverTheInk() {
+        let lines = InkWidthScale.widths(broad: false)
+        XCTAssertEqual(lines, 0.5...20)
+        XCTAssertEqual(InkWidthScale.widths(broad: true), InkRestyle.widths, "a highlighter runs as far as any line is made")
+        XCTAssertEqual(InkWidthScale.place(of: 0.5, in: lines), 0, accuracy: 1e-9)
+        XCTAssertEqual(InkWidthScale.place(of: 20, in: lines), 1, accuracy: 1e-9)
+        XCTAssertEqual(InkWidthScale.place(of: 200, in: lines), 1, accuracy: 1e-9, "ink broader than the strip sits at its end")
+        XCTAssertEqual(InkWidthScale.place(of: 0.5 * 40.0.squareRoot(), in: lines), 0.5, accuracy: 1e-9, "the strip is logarithmic")
+        for width in [0.5, 1.4, 7.8, 20] {
+            XCTAssertEqual(InkWidthScale.width(at: InkWidthScale.place(of: width, in: lines), in: lines), width, accuracy: 1e-9)
+        }
+        XCTAssertEqual(InkWidthScale.width(at: InkWidthScale.place(of: 7.8, in: lines) + 0.01, in: lines, marks: [7.8]), 7.8,
+                       "the knob is caught where the ink was")
+        XCTAssertEqual(InkWidthScale.clamped(40, to: lines), 20)
+    }
+
+    func testTheLookSaysWhenItHoldsBroadInk() {
+        let pen = PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: [
+            PKStrokePoint(location: .zero, timeOffset: 0, size: CGSize(width: 6, height: 6), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2),
+            PKStrokePoint(location: CGPoint(x: 50, y: 0), timeOffset: 0.1, size: CGSize(width: 6, height: 6), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        ], creationDate: Date()))
+        var marker = pen
+        marker.ink = PKInk(.marker, color: .yellow)
+        XCTAssertEqual(InkRestyle.look(of: [pen])?.broad, false)
+        XCTAssertEqual(InkRestyle.look(of: [pen, marker])?.broad, true)
+    }
 }

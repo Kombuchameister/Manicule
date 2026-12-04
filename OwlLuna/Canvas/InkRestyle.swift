@@ -7,6 +7,8 @@ struct InkLook: Equatable {
     var tints: [UInt32]
     /// Its narrowest and its broadest line, in points on the page.
     var widths: ClosedRange<Double>
+    /// Whether it holds highlighter, crayon or watercolour, whose lines run broader than a pen's.
+    var broad = false
 }
 
 /// A change to how broad the lines of caught ink are.
@@ -34,8 +36,9 @@ enum InkRestyle {
     static func look(of strokes: [PKStroke]) -> InkLook? {
         guard !strokes.isEmpty else { return nil }
         var counts: [UInt32: Int] = [:], order: [UInt32] = []
-        var least = Double.infinity, most = 0.0
+        var least = Double.infinity, most = 0.0, broad = false
         for stroke in strokes {
+            if [.marker, .crayon, .watercolor].contains(stroke.ink.inkType) { broad = true }
             let tint = ToolPreset.bytes(of: stroke.ink.color) | 0xFF
             if counts[tint] == nil { order.append(tint) }
             counts[tint, default: 0] += 1
@@ -48,7 +51,7 @@ enum InkRestyle {
             let x = counts[a.element] ?? 0, y = counts[b.element] ?? 0
             return x != y ? x > y : a.offset < b.offset
         }.map(\.element)
-        return InkLook(tints: tints, widths: least <= most ? least...most : 0...0)
+        return InkLook(tints: tints, widths: least <= most ? least...most : 0...0, broad: broad)
     }
 
     /// How broad a stroke's line is on the page, in points, where its nib is drawn broadside on; 0 if it draws nothing.

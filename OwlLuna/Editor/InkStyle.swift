@@ -234,46 +234,59 @@ private struct BlotStyle: ButtonStyle {
     }
 }
 
-/// How much broader caught ink is made, from half to three times as broad, on a logarithmic strip.
+/// The widths caught ink can be given, on one fixed logarithmic strip in points on the page as the line is drawn. Ink
+/// sits on it at its own width, whoever drew it and however often it has been made broader, so the strip never runs on.
 enum InkWidthScale {
-    static let factors: ClosedRange<Double> = 0.5...3
+    /// Pen, fineliner, pencil and fountain pen: from half a point to 20.
+    static let lines: ClosedRange<Double> = InkRestyle.widths.lowerBound...20
     /// A plate makes the lines a tenth broader, or takes that tenth off again.
     static let step = 1.1
-    /// Where the strip is marked: as the ink was, and twice as broad.
-    static let marks: [Double] = [1, 2]
-    private static let span = log(factors.upperBound / factors.lowerBound)
 
-    static func clamped(_ factor: Double) -> Double { min(max(factor, factors.lowerBound), factors.upperBound) }
+    /// The strip for some ink: with a highlighter, crayon or watercolour caught it runs as far as any line is made.
+    static func widths(broad: Bool) -> ClosedRange<Double> { broad ? InkRestyle.widths : lines }
 
-    static func place(of factor: Double) -> Double { log(clamped(factor) / factors.lowerBound) / span }
+    static func clamped(_ width: Double, to widths: ClosedRange<Double>) -> Double {
+        min(max(width, widths.lowerBound), widths.upperBound)
+    }
 
-    /// The factor at a place, caught by a mark that is near it.
-    static func factor(at place: Double) -> Double {
+    /// Where a width lies along the strip, from 0 to 1.
+    static func place(of width: Double, in widths: ClosedRange<Double>) -> Double {
+        log(clamped(width, to: widths) / widths.lowerBound) / log(widths.upperBound / widths.lowerBound)
+    }
+
+    /// The width at a place, caught by a mark that is near it.
+    static func width(at place: Double, in widths: ClosedRange<Double>, marks: [Double] = []) -> Double {
         let place = min(max(place, 0), 1)
-        if let mark = marks.first(where: { abs(Self.place(of: $0) - place) < 0.015 }) { return mark }
-        return factors.lowerBound * exp(place * span)
+        if let mark = marks.first(where: { abs(Self.place(of: $0, in: widths) - place) < 0.015 }) { return mark }
+        return widths.lowerBound * exp(place * log(widths.upperBound / widths.lowerBound))
     }
 }
 
-/// Thinner to broader: a knob on a strip and a plate at each end. The ink follows the knob, and a whole slide or hold is one undo step.
+/// Thinner to broader: a knob on a strip and a plate at each end. The knob stands at the broadest line's width, and the
+/// other lines keep their share of it. The ink follows the knob, and a whole slide or hold is one undo step.
 struct InkWidthDrawer: View {
     let session: EditorSession
-    /// How many times as broad the ink has been made since the drawer opened.
-    @State private var factor = 1.0
-    /// The factor the ink was last put down at. A try is passed relative to it, since the canvas tries from the ink as it stands.
-    @State private var settled = 1.0
-    @State private var trying = false
+    /// The width the knob holds the broadest line at while a try is under way; nil while the ink shows as it is.
+    @State private var trying: Double?
+    /// The broadest line as the ink stood when the try began. A try is passed relative to it, since the canvas tries
+    /// from the ink as it stands.
+    @State private var from = 0.0
+    /// The broadest line when the drawer opened, marked on the strip so the ink can be put back as it was.
+    @State private var opened: Double?
     @State private var pressing = false
     @Environment(\.layoutDirection) private var direction
 
     var body: some View {
         let look = session.inkLook
+        let range = scale(look)
         let readout = look.map { InkStyle.widthName(tried($0.widths)) } ?? ""
+        let marks = opened.map { [InkWidthScale.place(of: $0, in: range)] } ?? []
         VStack(alignment: .leading, spacing: Space.x1) {
             heading(readout)
             HStack(spacing: Space.x2) {
                 plate(broader: false)
-                WidthTrack(factor: factor, readout: readout, flipped: direction == .rightToLeft, slide: slide, release: settle) { broader in
+                WidthTrack(place: InkWidthScale.place(of: knob(look), in: range), marks: marks, readout: readout,
+                           flipped: direction == .rightToLeft, slide: slide, release: settle) { broader in
                     step(broader: broader)
                     settle()
                 }
@@ -283,12 +296,25 @@ struct InkWidthDrawer: View {
         .padding(Space.x4)
         .frame(width: 328)
         .disabled(look == nil)
+        .onAppear {
+            if opened == nil, let broadest = look?.widths.upperBound, broadest > 0 { opened = broadest }
+        }
         .onDisappear(perform: settle)
+    }
+
+    private func scale(_ look: InkLook?) -> ClosedRange<Double> { InkWidthScale.widths(broad: look?.broad ?? false) }
+
+    /// The width the knob stands at: the one being tried, or else the broadest line's.
+    private func knob(_ look: InkLook?) -> Double {
+        let range = scale(look)
+        return InkWidthScale.clamped(trying ?? look?.widths.upperBound ?? range.lowerBound, to: range)
     }
 
     /// The ink's widths as the knob makes them, kept as the canvas keeps a line.
     private func tried(_ widths: ClosedRange<Double>) -> ClosedRange<Double> {
-        let times = factor / settled
+        guard let trying else { return widths }
+        guard from > 0 else { return trying...trying }
+        let times = trying / from
         func width(_ now: Double) -> Double { InkRestyle.clamped(now * times, from: now) }
         return width(widths.lowerBound)...width(widths.upperBound)
     }
@@ -325,34 +351,39 @@ struct InkWidthDrawer: View {
             if !held { settle() }
         })
         .buttonRepeatBehavior(.enabled)
-        .disabled(broader ? factor >= InkWidthScale.factors.upperBound : factor <= InkWidthScale.factors.lowerBound)
+        .disabled(atEnd(broader: broader))
         .accessibilityIdentifier(broader ? "editor.ink.width.plus" : "editor.ink.width.minus")
     }
 
+    private func atEnd(broader: Bool) -> Bool {
+        let look = session.inkLook, range = scale(look), width = knob(look)
+        return broader ? width >= range.upperBound : width <= range.lowerBound
+    }
+
     private func slide(to place: Double) {
-        move(to: InkWidthScale.factor(at: place))
+        move(to: InkWidthScale.width(at: place, in: scale(session.inkLook), marks: opened.map { [$0] } ?? []))
     }
 
     /// A tenth broader or narrower. Held, the plate repeats and is put down when it is let go; otherwise at once.
     private func step(broader: Bool) {
-        move(to: broader ? factor * InkWidthScale.step : factor / InkWidthScale.step)
-        let end = broader ? InkWidthScale.factors.upperBound : InkWidthScale.factors.lowerBound
-        if !pressing || factor == end { settle() }
+        let now = knob(session.inkLook)
+        move(to: broader ? now * InkWidthScale.step : now / InkWidthScale.step)
+        if !pressing || atEnd(broader: broader) { settle() }
     }
 
     private func move(to wanted: Double) {
-        let next = InkWidthScale.clamped(wanted)
-        guard next != factor else { return }
-        factor = next
-        trying = true
-        session.canvas?.tryInkLine(.times(factor / settled))
+        guard let look = session.inkLook else { return }
+        let next = InkWidthScale.clamped(wanted, to: scale(look))
+        if trying == nil { from = look.widths.upperBound }
+        guard next != (trying ?? from) else { return }
+        trying = next
+        session.canvas?.tryInkLine(from > 0 ? .times(next / from) : .width(next))
     }
 
     private func settle() {
-        guard trying else { return }
-        trying = false
+        guard trying != nil else { return }
+        trying = nil
         session.canvas?.settleInkLine()
-        settled = factor
     }
 }
 
@@ -366,9 +397,11 @@ private struct HeldPlate: ButtonStyle {
     }
 }
 
-/// The well the knob slides in, marked in mustard as the ink was and at twice as broad. It runs the way the card's rows do.
+/// The well the knob slides in, marked in mustard where the ink was when the drawer opened. It runs the way the card's rows do.
 private struct WidthTrack: View {
-    let factor: Double
+    /// Where the knob stands, and the marks, from 0 to 1.
+    let place: Double
+    let marks: [Double]
     let readout: String
     let flipped: Bool
     let slide: (Double) -> Void
@@ -381,12 +414,12 @@ private struct WidthTrack: View {
     var body: some View {
         GeometryReader { proxy in
             let travel = max(proxy.size.width - StripKnob.width, 1), middle = proxy.size.height / 2
-            let x = { (factor: Double) in StripKnob.width / 2 + travel * along(InkWidthScale.place(of: factor)) }
+            let x = { (place: Double) in StripKnob.width / 2 + travel * along(place) }
             ZStack {
                 Color.clear
                     .well(in: RoundedRectangle.thumb)
                     .frame(height: 16)
-                ForEach(InkWidthScale.marks, id: \.self) { mark in
+                ForEach(marks, id: \.self) { mark in
                     Rectangle()
                         .fill(Color.mustard)
                         .overlay { if contrast == .increased { Rectangle().strokeBorder(plateEdge(contrast), lineWidth: 0.5) } }
@@ -394,14 +427,14 @@ private struct WidthTrack: View {
                         .position(x: x(mark), y: middle)
                 }
                 StripKnob()
-                    .position(x: x(factor), y: middle)
-                    .animation(grip == nil && !reduceMotion ? Motion.quick : nil, value: factor)
+                    .position(x: x(place), y: middle)
+                    .animation(grip == nil && !reduceMotion ? Motion.quick : nil, value: place)
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { drag in
                     if grip == nil {
-                        let knob = x(factor)
+                        let knob = x(place)
                         grip = abs(drag.startLocation.x - knob) <= 22 ? drag.startLocation.x - knob : 0
                     }
                     slide(along((drag.location.x - (grip ?? 0) - StripKnob.width / 2) / travel))
@@ -421,7 +454,7 @@ private struct WidthTrack: View {
                 }
             }
             // A tap from Voice Control or VoiceOver lands on the knob, which leaves the width as it is.
-            .accessibilityActivationPoint(UnitPoint(x: x(factor) / max(proxy.size.width, 1), y: 0.5))
+            .accessibilityActivationPoint(UnitPoint(x: x(place) / max(proxy.size.width, 1), y: 0.5))
             .accessibilityIdentifier("editor.ink.width.strip")
         }
         .frame(height: 44)
