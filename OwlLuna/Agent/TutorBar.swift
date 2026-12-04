@@ -241,12 +241,15 @@ struct AssistantPanel: View {
 
     private var status: some View {
         HStack(spacing: Space.x2) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 10, height: 10)
-                .scaleEffect(hearing ? 1 + CGFloat(tutor.micLevel) * 0.9 : 1)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: tutor.micLevel)
-                .frame(width: 20, height: 20)
+            Group {
+                if busy && !reduceMotion {
+                    // Breathes while the assistant owes a reply, so a quiet wait doesn't look like nothing is happening.
+                    dot.phaseAnimator([1.0, 0.3]) { dot, fade in dot.opacity(fade) } animation: { _ in .easeInOut(duration: 0.7) }
+                } else {
+                    dot
+                }
+            }
+            .frame(width: 20, height: 20)
             Text(statusText)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.ink)
@@ -256,13 +259,26 @@ struct AssistantPanel: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var dot: some View {
+        Circle()
+            .fill(dotColor)
+            .frame(width: 10, height: 10)
+            .scaleEffect(hearing ? 1 + CGFloat(tutor.micLevel) * 0.9 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: tutor.micLevel)
+    }
+
     /// The dot grows with the voice it hears, so the user can see the microphone works.
-    private var hearing: Bool { tutor.state == .listening && !tutor.isMuted }
+    private var hearing: Bool { tutor.state == .listening && !tutor.isMuted && tutor.work == .none }
+
+    /// Thinking or carrying out tools: the assistant owes a reply. Only shown while it isn't speaking.
+    private var busy: Bool { tutor.state == .listening && tutor.work != .none }
 
     private var statusText: LocalizedStringKey {
         switch tutor.state {
         case .off: "Assistant"
         case .connecting: "Connecting…"
+        case .listening where tutor.work == .thinking: "Thinking…"
+        case .listening where tutor.work == .acting: "Working on the page…"
         case .listening: tutor.isMuted ? "Muted" : "Listening"
         case .speaking: "Speaking"
         case .failed: "Stopped"
@@ -271,6 +287,7 @@ struct AssistantPanel: View {
 
     private var dotColor: Color {
         switch tutor.state {
+        case .listening where tutor.work != .none: Color(uiColor: AgentMark.ink)
         case .listening: tutor.isMuted ? .gray : .green
         case .speaking: Color(uiColor: AgentMark.ink)
         case .connecting: .orange

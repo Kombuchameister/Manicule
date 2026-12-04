@@ -41,6 +41,22 @@ final class TutorSession: AudioSessionUser {
     }
 
     private(set) var state = State.off
+
+    /// What the assistant is busy with between hearing the user and answering, as far as the connection shows it.
+    /// Gemini does nothing between turns, so once a turn ends there is nothing left in the background.
+    enum Work: Equatable {
+        case none
+        /// Something was asked of it (the user stopped speaking, a button sent a request, a tool's answer went back)
+        /// and its reply hasn't started.
+        case thinking
+        /// It asked for tools, and the app is carrying them out.
+        case acting
+    }
+
+    private(set) var work = Work.none
+    @ObservationIgnored private var workCheck: Task<Void, Never>?
+    /// How long a request may go without a reply before the panel stops saying the assistant is on it.
+    private static let replyWait: Duration = .seconds(45)
     private(set) var lines: [Line] = []
     var isMuted = false { didSet { audio?.isMuted = isMuted } }
     /// Sends a new picture whenever the writing on the page settles, so the tutor can follow along.
@@ -241,6 +257,7 @@ final class TutorSession: AudioSessionUser {
         watcher = nil
         speakingCheck?.cancel()
         speakingCheck = nil
+        settle()
         watchesWriting = false
         if let stats = audio?.currentStats {
             TutorLog.write("Session ended. Mic chunks sent \(stats.chunksSent), tutor buffers queued \(stats.buffersQueued), played \(stats.buffersPlayed), engine rebuilds \(stats.rebuilds)\(stats.lastProblem.map { ", last problem: \($0)" } ?? "").")
@@ -340,8 +357,11 @@ final class TutorSession: AudioSessionUser {
             audioThisTurn += 1
             replyOpen = true
             speakingCheck?.cancel()
+            if work == .thinking { settle() }
             audio?.play(pcm)
             state = .speaking
+        case .heard(let started):
+            if started { settle() } else if !isMuted { awaitReply() }
         case .studentSaid(let text):
             if !studentTalking {
                 studentTalking = true
@@ -353,6 +373,7 @@ final class TutorSession: AudioSessionUser {
             append(text, by: .tutor)
         case .interrupted:
             TutorLog.write("The student interrupted.")
+            settle()
             replyOpen = false
             audio?.flush()
             state = .listening
@@ -361,6 +382,7 @@ final class TutorSession: AudioSessionUser {
             audioThisTurn = 0
             replyOpen = false
             studentTalking = false
+            if work != .acting { settle() }
             if audio?.isPlaying != true, isActive {
                 state = .listening
             } else {
@@ -368,6 +390,8 @@ final class TutorSession: AudioSessionUser {
             }
         case .toolCalls(let calls):
             TutorLog.write("Tool calls: \(calls.map { "\($0.name) \(Self.logText($0.args))" }.joined(separator: "; ")).")
+            settle()
+            work = .acting
             Task { await answer(calls) }
         case .toolCancelled:
             break
@@ -378,6 +402,7 @@ final class TutorSession: AudioSessionUser {
             resumeHandle = handle
         case .closed(let reason):
             TutorLog.write("Connection closed: \(reason ?? "by the app").")
+            settle()
             guard isActive else { return }
             if !setupDone, thinks, let reason, reason.localizedCaseInsensitiveContains("not supported"), reconnects < 3 {
                 // Gemini won't think harder with these tools: carry on without it rather than stop.
@@ -527,6 +552,7 @@ final class TutorSession: AudioSessionUser {
         show(notice: String(localized: focus == nil ? "Showed the assistant the page" : "Showed the assistant the boxed area"))
         Task {
             await sendPicture(force: true)
+            awaitReply()
             client?.sendText("(The student pressed Show the Page. Look at the newest picture and briefly say what you notice, or answer what they just asked about it.)")
         }
     }
@@ -568,6 +594,7 @@ final class TutorSession: AudioSessionUser {
                                    : String(localized: "Showed the assistant \(sent) pages"))
             await sendPicture(force: true)
             let more = skipped > 0 ? " \(skipped) later pages with writing were left out; ask the user to show them if needed." : ""
+            awaitReply()
             client?.sendText("(The user pressed Show All Pages. The last \(sent) pictures before the newest are every page of the notebook with something on it, in order, each labelled with its page number; blank pages were left out.\(more) The newest picture is what is on screen now, and tool coordinates refer to it. Take in the whole notebook, then briefly say what it covers, or answer what they just asked about it.)")
         }
     }
@@ -689,6 +716,27 @@ final class TutorSession: AudioSessionUser {
             responses.append((call.id, call.name, .object(response)))
         }
         client?.sendToolResponses(responses)
+        if work == .acting { awaitReply() }
+    }
+
+    /// Something is now waiting on the assistant's reply.
+    private func awaitReply() {
+        guard isActive else { return }
+        work = .thinking
+        workCheck?.cancel()
+        workCheck = Task { [weak self] in
+            try? await Task.sleep(for: Self.replyWait)
+            guard !Task.isCancelled, let self, self.work == .thinking else { return }
+            TutorLog.write("No reply came; the panel stops saying the assistant is thinking.")
+            self.work = .none
+        }
+    }
+
+    /// Nothing is waiting on the assistant any more.
+    private func settle() {
+        workCheck?.cancel()
+        workCheck = nil
+        if work != .none { work = .none }
     }
 
     private func run(_ call: GeminiLiveClient.Call) async -> JSONValue {

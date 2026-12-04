@@ -14,6 +14,8 @@ final class GeminiLiveClient {
         /// 16-bit little-endian PCM at 24 kHz, mono.
         case audio(Data)
         case studentSaid(String)
+        /// Gemini heard the user start (true) or stop (false) speaking.
+        case heard(Bool)
         case tutorSaid(String)
         case interrupted
         case turnComplete
@@ -124,15 +126,28 @@ final class GeminiLiveClient {
     }
 
     private static let known: Set<String> = ["setupComplete", "serverContent", "toolCall", "toolCallCancellation", "goAway",
-                                              "sessionResumptionUpdate", "usageMetadata"]
+                                              "sessionResumptionUpdate", "usageMetadata", "voiceActivity"]
+    private static let knownContent: Set<String> = ["modelTurn", "inputTranscription", "outputTranscription", "interrupted",
+                                                     "turnComplete", "generationComplete", "turnCompleteReason", "waitingForInput"]
 
     private func handle(_ message: [String: JSONValue]) {
         let unknown = Set(message.keys).subtracting(Self.known)
         if !unknown.isEmpty { TutorLog.write("Server sent: \(unknown.sorted().joined(separator: ", ")) \(String(describing: message).prefix(300))") }
         if let content = message["serverContent"]?.objectValue {
+            let odd = Set(content.keys).subtracting(Self.knownContent)
+            if !odd.isEmpty { TutorLog.write("Server content held: \(odd.sorted().joined(separator: ", ")) \(String(describing: odd.sorted().map { content[$0] }).prefix(300))") }
+            if let turn = content["modelTurn"]?.objectValue, Set(turn.keys) != ["parts"] {
+                TutorLog.write("Model turn held: \(turn.keys.sorted().joined(separator: ", ")).")
+            }
             let parts = content["modelTurn"]?.objectValue?["parts"]?.arrayValue ?? []
             for part in parts {
-                if let text = part.objectValue?["text"]?.stringValue { TutorLog.write("Model text part: \(text.prefix(200))") }
+                guard let part = part.objectValue else { continue }
+                if let text = part["text"]?.stringValue {
+                    TutorLog.write("Model \(part["thought"]?.boolValue == true ? "thought" : "text") part: \(text.prefix(200))")
+                }
+                // Anything besides voice and text, such as a function call written into the turn, is what Think Harder may be sending.
+                let other = Set(part.keys).subtracting(["inlineData", "text", "thought"])
+                if !other.isEmpty { TutorLog.write("Model part held: \(other.sorted().joined(separator: ", ")) \(String(describing: part).prefix(400))") }
             }
         }
         if message["setupComplete"] != nil { onEvent?(.setupComplete) }
@@ -156,6 +171,11 @@ final class GeminiLiveClient {
         }
         if let ids = message["toolCallCancellation"]?.objectValue?["ids"]?.arrayValue {
             onEvent?(.toolCancelled(ids.compactMap(\.stringValue)))
+        }
+        switch message["voiceActivity"]?.objectValue?["type"]?.stringValue {
+        case "ACTIVITY_START": onEvent?(.heard(true))
+        case "ACTIVITY_END": onEvent?(.heard(false))
+        default: break
         }
         if message["goAway"] != nil { onEvent?(.goAway) }
         if let update = message["sessionResumptionUpdate"]?.objectValue, update["resumable"]?.boolValue == true,
