@@ -37,13 +37,14 @@ Unit tests run as a native Mac (Catalyst) app through the `OwlLunaUnitTests` sch
 No simulator boots, so a targeted run takes under a minute, build included, and leaves nothing behind:
 
     xcodebuild test -project OwlLuna.xcodeproj -scheme OwlLunaUnitTests \
-      -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath build/mac \
+      -destination 'platform=macOS,variant=Mac Catalyst' -derivedDataPath build/mac -allowProvisioningUpdates \
       -parallel-testing-enabled NO -test-timeouts-enabled YES \
       -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 180 \
       -only-testing:OwlLunaTests/<Class>
 
 Use this for anything that isn't about touch, Pencil or iPad-only layout. Boot a simulator only for what the Mac
-can't show, such as UI tests and Pencil behaviour. Known Mac-only failure, 2026-12-04:
+can't show, such as UI tests and Pencil behaviour. `-allowProvisioningUpdates` is needed because the AppDeploy job
+deletes the cached signing profiles before each of its builds. Known Mac-only failure, 2026-12-04:
 `TextBoxStyleTests.testATapTicksABoxThatIsntBeingTypedInAndUndoTakesItBack`.
 
 On 2026-12-04 a single simulator test run took 15 minutes and kept the load above 50. The simulator's first boot
