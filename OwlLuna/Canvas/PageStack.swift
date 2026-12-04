@@ -54,6 +54,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private(set) var zoom: CGFloat = 1
     private(set) var minimumZoom: CGFloat = 1
     let maximumZoom: CGFloat = 5
+    /// Set while a pinch let go near the page's width is carried the rest of the way to it.
+    private var snapsToWidth = false
 
     private var slots: [UUID: PageSlotView] = [:]
     private var canvases: [UUID: PageCanvasView] = [:]
@@ -3163,6 +3165,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func changeCaughtItems(by change: CGAffineTransform, copying: Bool, actionName: String) -> [UUID: UUID] {
         let frames = stackFrames
         let scale = sqrt(abs(change.a * change.d - change.b * change.c))
+        let mirrors = change.a * change.d - change.b * change.c < 0
         let twist = atan2(change.b, change.a)
         var leaving: [UUID: Set<UUID>] = [:]
         var arriving: [UUID: [PageItem]] = [:]
@@ -3179,7 +3182,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
                 if copying { moved.id = UUID() }
                 moved.center = CGPoint(x: middle.x - origin.minX, y: middle.y - origin.minY)
                 moved.size = CGSize(width: item.size.width * scale, height: item.size.height * scale)
-                moved.rotation = item.rotation + twist
+                // Turned over, a box goes to its mirrored place but its words still read the right way round.
+                moved.rotation = mirrors ? -item.rotation : item.rotation + twist
                 if abs(scale - 1) > 1e-6, var box = moved.text {
                     box.fontSize = min(max(box.fontSize * scale, TextBox.fontSizes.lowerBound), TextBox.fontSizes.upperBound)
                     moved.content = .text(box)
@@ -3214,7 +3218,80 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         removeInkSelection(actionName: String(localized: "Delete Ink"))
     }
 
+    func mirrorInkSelection(horizontally: Bool) {
+        settleInkTrial()
+        guard !document.isReadOnly, !holdsInk,
+              let middle = InkLasso.box(of: inkSelection, turn: inkTurn, drawings: liveInk, frames: stackFrames)?.center else { return }
+        let flip = CGAffineTransform(translationX: -middle.x, y: -middle.y)
+            .concatenating(CGAffineTransform(scaleX: horizontally ? -1 : 1, y: horizontally ? 1 : -1))
+            .concatenating(CGAffineTransform(translationX: middle.x, y: middle.y))
+        changeInkSelection(by: flip, actionName: horizontally ? String(localized: "Mirror Horizontally") : String(localized: "Mirror Vertically"))
+    }
+
+    func pictureOfInkSelection() -> UIImage? {
+        settleInkTrial()
+        guard let ink = caughtInk() else { return nil }
+        let bounds = ink.bounds.insetBy(dx: -4, dy: -4)
+        guard !bounds.isNull, !bounds.isEmpty else { return nil }
+        // Kept as the ink is on light paper, whatever the page shows it as now.
+        var image: UIImage?
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            image = Self.picture(of: ink, in: bounds, scale: min(max(600 / max(bounds.width, bounds.height), 1), 4), appearance: .light)
+        }
+        return image
+    }
+
     // MARK: Shapes picked up by a tap
+
+    func restylePickedShape(_ style: ShapeChoice) {
+        settleInkTrial()
+        guard !document.isReadOnly, let picked = pickedStroke(), let record = pickedShape?.record,
+              let ink = document.loadedInk(picked.pageID), ink.strokes.indices.contains(picked.place) else { return }
+        let box = ShapeObjects.box(of: picked.shape)
+        let shape = style.shape(center: box.center, size: box.size, turn: box.turn)
+        guard let stroke = ShapeObjects.stroke(picked.stroke, reshapedAs: shape) else { return }
+        var strokes = ink.strokes
+        strokes[picked.place] = stroke
+        let action = String(localized: "Change Shape"), undo = document.undoManager
+        undo.beginUndoGrouping()
+        isMovingInk = true
+        let done = document.updateInk([picked.pageID: PKDrawing(strokes: strokes)], actionName: action)
+        isMovingInk = false
+        if done, record.kind != style.recordKind {
+            var changed = record
+            changed.kind = style.recordKind
+            document.updatePage(picked.pageID, actionName: action) { page in page.shapes = page.shapes.map { $0 == record ? changed : $0 } }
+            pickedShape = (picked.pageID, changed)
+        }
+        undo.endUndoGrouping()
+        undo.setActionName(action)
+        inkLasso?.drop()
+        setInkSelection(inkSelection, turn: ShapeObjects.turn(of: shape))
+        if done { AccessibilityNotification.Announcement(String(localized: "Changed to \(style.displayName)")).post() }
+    }
+
+    func addTextToPickedShape() {
+        settleInkTrial()
+        guard !document.isReadOnly, let picked = pickedShape, let places = inkSelection[picked.pageID],
+              let page = document.pages.first(where: { $0.id == picked.pageID }), let ink = document.loadedInk(picked.pageID) else { return }
+        let bounds = ink.keepingStrokes(at: Set(places)).bounds
+        guard !bounds.isNull, !bounds.isEmpty else { return }
+        var box = TextBox(string: "")
+        box.alignment = .center
+        let width = min(max(bounds.width * 0.8, 60), max(page.size.width - 24, 60))
+        let item = PageItem(content: .text(box), center: CGPoint(x: bounds.midX, y: bounds.midY), size: CGSize(width: width, height: box.height(width: width)))
+        let action = String(localized: "Add Text Box"), undo = document.undoManager, record = picked.record
+        var joined = record
+        joined.items.append(item.id)
+        undo.beginUndoGrouping()
+        document.updateItems(onPage: picked.pageID, actionName: action) { $0.append(item) }
+        document.updatePage(picked.pageID, actionName: action) { page in page.shapes = page.shapes.map { $0 == record ? joined : $0 } }
+        undo.endUndoGrouping()
+        undo.setActionName(action)
+        clearInkSelection()
+        select(ItemSelection(pageID: picked.pageID, itemID: item.id))
+        editText()
+    }
 
     /// A tap on a shape, one Draw and Hold or the shape strip made or a figure the assistant drew that was kept, picks
     /// it up whole, as one object, with the labels that go with it and nothing written over or beside it. It is then
@@ -3272,6 +3349,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// The box round a picked shape keeps the handles that suit it, and wears its points; caught ink has every handle.
     private func showPickedShape() {
+        let info = pickedShape.map { picked -> PickedShapeInfo in
+            let shape = pickedStroke()?.shape
+            let closed = shape.map { if case .polygon = $0 { true } else if case .ellipse = $0 { true } else { false } } ?? false
+            return PickedShapeInfo(style: shape.flatMap(ShapeChoice.init), canRestyle: closed && picked.record.isSingle)
+        }
+        if session.pickedShape != info { session.pickedShape = info }
         guard let overlay = inkLasso else { return }
         guard pickedShape != nil else {
             overlay.shownHandles = Set(InkHandle.allCases)
@@ -4878,6 +4961,22 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if fingersDraw { document.dismissNotices(.twoFingersScroll) }
     }
 
+    /// The zoom at which the page being read fills the width the pages have, with no margin either side, and its
+    /// frame in the stack: when `zoom` is within `reach` of it, from more than halfway up from fitting the stack's
+    /// width. A whiteboard has no width to fill.
+    private func widthSnap(near zoom: CGFloat, reach: CGFloat = 1.1) -> (zoom: CGFloat, frame: CGRect)? {
+        guard layout.solo == nil, fitScale > 0 else { return nil }
+        let index = currentPage
+        guard layout.frames.indices.contains(index), pages.indices.contains(index), !pages[index].isBoard else { return nil }
+        let frame = layout.frames[index], width = max(view.bounds.width - trayAside * 2, view.bounds.width / 2)
+        guard frame.width > 0 else { return nil }
+        let target = min(width / (frame.width * fitScale), maximumZoom)
+        // Halfway, as the eye judges it, between the stack fitted with its margins and the page filling the width.
+        let low = target > 1 ? sqrt(target) : target / reach
+        guard zoom >= low, zoom <= target * reach else { return nil }
+        return (target, frame)
+    }
+
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         guard !isBaking else { return }
         updateInsets()
@@ -4886,14 +4985,33 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        // A pinch let go near the page's own width is carried the rest of the way, so the page fills it edge to edge.
+        if !snapsToWidth, abs(scale - 1) > 0.001, let snap = widthSnap(near: effectiveScale / max(fitScale, 0.0001)) {
+            snapsToWidth = true
+            let ratio = snap.zoom / zoom, bounds = scrollView.bounds
+            let middleY = (scrollView.contentOffset.y + bounds.height / 2) / scrollView.zoomScale
+            let size = CGSize(width: bounds.width / ratio, height: bounds.height / ratio)
+            scrollView.zoom(to: CGRect(x: snap.frame.midX * bakedScale - size.width / 2, y: middleY - size.height / 2,
+                                       width: size.width, height: size.height), animated: true)
+            // The animation ends with another call here, which settles it; should it not, nothing is left half done.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.snapsToWidth, !scrollView.isZooming, !scrollView.isZoomBouncing else { return }
+                self.scrollViewDidEndZooming(scrollView, with: view, atScale: scrollView.zoomScale)
+            }
+            return
+        }
+        let snapped = snapsToWidth ? widthSnap(near: effectiveScale / max(fitScale, 0.0001), reach: .infinity) : nil
+        snapsToWidth = false
         let before = effectiveScale
         let offset = scrollView.contentOffset
         let inset = scrollView.contentInset
         catchUpWithWidth()
-        bake(zoom: before / fitScale)
+        bake(zoom: snapped?.zoom ?? before / fitScale)
         let ratio = bakedScale / before
-        scrollView.contentOffset = clamped(CGPoint(x: (offset.x + inset.left) * ratio - scrollView.contentInset.left,
-                                                   y: (offset.y + inset.top) * ratio - scrollView.contentInset.top))
+        var settled = CGPoint(x: (offset.x + inset.left) * ratio - scrollView.contentInset.left,
+                              y: (offset.y + inset.top) * ratio - scrollView.contentInset.top)
+        if let snapped { settled.x = snapped.frame.midX * bakedScale - scrollView.bounds.width / 2 }
+        scrollView.contentOffset = clamped(settled)
         updateWindow(force: true)
         trackInkDrag()
     }

@@ -45,6 +45,14 @@ protocol EditorCanvasControlling: AnyObject {
     /// Opens the card on the caught ink, as a tap on it does.
     func showInkMenu()
     func deleteInkSelection()
+    /// Turns what is caught over, left for right or top for bottom, about its middle, as one undo step.
+    func mirrorInkSelection(horizontally: Bool)
+    /// Draws the picked shape again as another, filling the same box at the same turn, as one undo step.
+    func restylePickedShape(_ style: ShapeChoice)
+    /// Puts a text box in the middle of the picked shape, which goes with it from then on, and starts typing in it.
+    func addTextToPickedShape()
+    /// A picture of what is caught, in its own colours on nothing, as a sticker is kept.
+    func pictureOfInkSelection() -> UIImage?
     func copyInkSelection()
     func cutInkSelection()
     var canPasteInk: Bool { get }
@@ -60,6 +68,14 @@ protocol EditorCanvasControlling: AnyObject {
     func setSelectingText(_ selecting: Bool)
     func selectAllText()
     func highlightSelectedText(_ color: HighlightColor)
+}
+
+/// What the card on a picked shape needs to know of it.
+struct PickedShapeInfo: Equatable {
+    /// What it reads as, when it is one of the styles it can be turned into.
+    var style: ShapeChoice?
+    /// Whether it is a closed shape with a box, which can be turned into another.
+    var canRestyle: Bool
 }
 
 struct ItemSelection: Equatable {
@@ -139,6 +155,8 @@ final class EditorSession {
     var inkMenu: InkMenu?
     /// Whether the round loop that started the selection can still be kept as the circle it reads as.
     var canKeepHeldLoop = false
+    /// The shape a tap picked up, while one is: what its card can offer for it. The canvas keeps it.
+    var pickedShape: PickedShapeInfo?
     /// The study tape that is lifted for now. It isn't saved: every strip is back in place when the notebook is opened again.
     private(set) var liftedTapes: Set<UUID> = []
     /// The recording being replayed with its ink, and what was said in it if it has been transcribed.
