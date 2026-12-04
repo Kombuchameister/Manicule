@@ -69,7 +69,7 @@ enum TutorSettings {
         var title: String {
             switch self {
             case .gemini: String(localized: "Gemini Pro")
-            case .chatGPT: String(localized: "ChatGPT Plan (GPT-6.2 Sol)")
+            case .chatGPT: String(localized: "ChatGPT Plan (\(ChatGPTPin.thinkHarder.model))")
             case .chatModel: String(localized: "Ask Your Notes Model (\(AISettings.chatProvider.title))")
             }
         }

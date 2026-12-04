@@ -226,9 +226,7 @@ struct DeepThinker: Sendable {
     /// Asks the model pinned for Think Harder, at its effort, once Codex's list shows the plan has it.
     static func answerWithChatGPT(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
         let pin = ChatGPTPin.thinkHarder
-        let tokens = try await ChatGPTAuth.current()
-        var headers = ["Authorization": "Bearer \(tokens.access)"]
-        if let account = tokens.accountID, !account.isEmpty { headers["ChatGPT-Account-Id"] = account }
+        let headers = try await ChatGPTAuth.headers()
         try await pin.check(headers: headers)
 
         var request = URLRequest(url: URL(string: ChatGPTAuth.responsesEndpoint)!, timeoutInterval: 240)

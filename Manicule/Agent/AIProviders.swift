@@ -305,9 +305,7 @@ struct AIClient: Sendable {
     /// Asks the model pinned for Ask Your Notes and Maths to TeX, at its effort, once Codex's list shows the plan has it.
     private func chatGPT(system: String, messages: [AIMessage]) async throws -> AIAnswer? {
         let pin = ChatGPTPin.notes
-        let tokens = try await ChatGPTAuth.current()
-        var headers = ["Authorization": "Bearer \(tokens.access)"]
-        if let account = tokens.accountID, !account.isEmpty { headers["ChatGPT-Account-Id"] = account }
+        let headers = try await ChatGPTAuth.headers()
         try await pin.check(headers: headers)
         var request = URLRequest(url: URL(string: ChatGPTAuth.responsesEndpoint)!, timeoutInterval: 180)
         request.httpMethod = "POST"
@@ -459,17 +457,70 @@ struct AIClient: Sendable {
     }
 }
 
-/// What a ChatGPT plan is asked with, for each use: a model by its slug in Codex's list, and a reasoning effort. The
-/// model is never swapped for another: when the plan's list doesn't have it, or ChatGPT turns it down, the answer fails
-/// with the model's name.
+/// What a ChatGPT plan is asked with, for each use: a model by its slug in Codex's list, and a reasoning effort, as set in
+/// Settings or else the defaults here. The model is never swapped for another: when the plan's list doesn't have it, or
+/// ChatGPT turns it down, the answer fails with the model's name.
 struct ChatGPTPin: Sendable, Hashable {
     let model: String
     let effort: String
 
-    /// Ask Your Notes, on Home and as Ask This Notebook…, and Maths to TeX.
-    static let notes = ChatGPTPin(model: "gpt-6-luna", effort: "medium")
-    /// Think Harder, when the live assistant hands it a problem.
-    static let thinkHarder = ChatGPTPin(model: "gpt-6.2-sol", effort: "high")
+    /// The two uses of the plan, each with its own model and effort.
+    enum Use: String, CaseIterable, Sendable {
+        /// Ask Your Notes, on Home and as Ask This Notebook…, and Maths to TeX.
+        case notes
+        /// Think Harder, when the live assistant hands it a problem.
+        case thinkHarder
+
+        var standard: ChatGPTPin {
+            switch self {
+            case .notes: ChatGPTPin(model: "gpt-6-luna", effort: "medium")
+            case .thinkHarder: ChatGPTPin(model: "gpt-6.2-sol", effort: "high")
+            }
+        }
+        var modelKey: String { "ai.chatgpt.\(rawValue).model" }
+        var effortKey: String { "ai.chatgpt.\(rawValue).effort" }
+
+        /// The model and effort set in Settings, or the standard ones.
+        var pin: ChatGPTPin {
+            func set(_ key: String) -> String? {
+                UserDefaults.standard.string(forKey: key).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            return ChatGPTPin(model: set(modelKey) ?? standard.model, effort: set(effortKey) ?? standard.effort)
+        }
+    }
+
+    static var notes: ChatGPTPin { Use.notes.pin }
+    static var thinkHarder: ChatGPTPin { Use.thinkHarder.pin }
+
+    /// A model in the plan's list: its slug, the name to show, and the reasoning efforts it offers.
+    struct Offered: Sendable, Hashable, Identifiable {
+        var slug: String
+        var name: String
+        var efforts: [String]
+        var id: String { slug }
+    }
+
+    /// The models the plan's Codex list shows, in its order; hidden ones are left out.
+    static func offered(in models: [JSONValue]) -> [Offered] {
+        models.filter { $0["visibility"]?.stringValue != "hide" }
+            .sorted { ($0["priority"]?.doubleValue ?? .infinity) < ($1["priority"]?.doubleValue ?? .infinity) }
+            .compactMap { model in
+                guard let slug = model["slug"]?.stringValue, !slug.isEmpty else { return nil }
+                let efforts = (model["supported_reasoning_levels"]?.arrayValue ?? []).compactMap { $0["effort"]?.stringValue ?? $0.stringValue }
+                return Offered(slug: slug, name: model["display_name"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? slug, efforts: efforts)
+            }
+    }
+
+    /// The signed-in plan's models, read from Codex's list.
+    static func offered() async throws -> [Offered] {
+        offered(in: try await list(headers: ChatGPTAuth.headers())["models"]?.arrayValue ?? [])
+    }
+
+    private static func list(headers: [String: String]) async throws -> JSONValue {
+        var components = URLComponents(string: ChatGPTAuth.modelsEndpoint)!
+        components.queryItems = [URLQueryItem(name: "client_version", value: ChatGPTAuth.clientVersion)]
+        return try await AIClient.get(components.url!, headers: headers)
+    }
 
     /// Why the plan whose Codex list is `models` can't be asked for this model at this effort, or nil when it can.
     func problem(in models: [JSONValue]) -> String? {
@@ -485,11 +536,9 @@ struct ChatGPTPin: Sendable, Hashable {
 
     /// Reads Codex's list of models for the plan, and fails, naming the model, unless it is there at this effort.
     func check(headers: [String: String]) async throws {
-        var components = URLComponents(string: ChatGPTAuth.modelsEndpoint)!
-        components.queryItems = [URLQueryItem(name: "client_version", value: ChatGPTAuth.clientVersion)]
         let list: JSONValue
         do {
-            list = try await AIClient.get(components.url!, headers: headers)
+            list = try await Self.list(headers: headers)
         } catch {
             throw AIFailure(message: String(localized: "ChatGPT's list of models couldn't be read to find \(model): \(error.localizedDescription)"))
         }

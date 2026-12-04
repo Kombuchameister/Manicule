@@ -8,7 +8,7 @@ struct AISettingsSection: View {
     @AppStorage(AISettings.customBaseURLKey) private var customURL = ""
 
     var body: some View {
-        SettingsSection("AI Models", note: "Ask Your Notes and Math to TeX send your question and the notes it needs straight to the provider chosen here, with your own key or sign-in; nothing goes through anyone else. On This iPad keeps everything on the device but can't read handwriting from pictures. Other works with any server that speaks OpenAI's Chat Completions, such as OpenRouter, Ollama, LM Studio, Groq, Mistral or xAI: give its address ending in /v1, the model's name, and a key if it needs one.") {
+        SettingsSection("AI Models", note: "Ask Your Notes and Math to TeX send your question and the notes it needs straight to the provider chosen here, with your own key or sign-in; nothing goes through anyone else. The ChatGPT plan offers the models and reasoning levels your plan lists once you're signed in. On This iPad keeps everything on the device but can't read handwriting from pictures. Other works with any server that speaks OpenAI's Chat Completions, such as OpenRouter, Ollama, LM Studio, Groq, Mistral or xAI: give its address ending in /v1, the model's name, and a key if it needs one.") {
             SettingsChoiceRow(title: "Ask Your Notes With", value: chatProvider.title, selection: $chatProvider) {
                 ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
             }
@@ -23,6 +23,7 @@ struct AISettingsSection: View {
                     .settingsRow()
             }
             ModelRow(provider: .gemini)
+            ChatGPTPlanRows(use: .notes)
             KeyRow(title: "OpenAI API Key", account: nil, provider: .openAI)
             ModelRow(provider: .openAI)
             KeyRow(title: "Anthropic API Key", account: nil, provider: .anthropic)
@@ -121,5 +122,92 @@ struct SettingsTextRow: View {
         }
         .padding(.vertical, Space.x2)
         .settingsRow()
+    }
+}
+
+/// The model and reasoning effort one use of the ChatGPT plan asks with, picked from the models the signed-in plan lists.
+/// Where the list can't be read the model's name can be typed instead.
+struct ChatGPTPlanRows: View {
+    let use: ChatGPTPin.Use
+    @State private var model = ""
+    @State private var effort = ""
+    @State private var offered: [ChatGPTPin.Offered] = []
+    @State private var problem: String?
+    @State private var signedIn = ChatGPTAuth.saved != nil
+
+    private var modelTitle: LocalizedStringKey { use == .notes ? "ChatGPT Plan Model" : "Think Harder Model" }
+    private var effortTitle: LocalizedStringKey { use == .notes ? "ChatGPT Plan Reasoning" : "Think Harder Reasoning" }
+
+    private var modelBinding: Binding<String> {
+        Binding(get: { model }, set: { new in
+            model = new
+            UserDefaults.standard.set(new == use.standard.model ? nil : new, forKey: use.modelKey)
+            // An effort the new model doesn't offer gives way to the nearest it does.
+            let efforts = self.efforts(for: new)
+            if !efforts.contains(effort) {
+                effortBinding.wrappedValue = efforts.contains(use.standard.effort) ? use.standard.effort : efforts.last ?? use.standard.effort
+            }
+        })
+    }
+
+    private var effortBinding: Binding<String> {
+        Binding(get: { effort }, set: { new in
+            effort = new
+            UserDefaults.standard.set(new == use.standard.effort ? nil : new, forKey: use.effortKey)
+        })
+    }
+
+    /// The efforts `slug` offers on the plan, or the usual ones while its list is unknown.
+    private func efforts(for slug: String) -> [String] {
+        let listed = offered.first { $0.slug == slug }?.efforts ?? []
+        return listed.isEmpty ? ["low", "medium", "high", "xhigh"] : listed
+    }
+
+    var body: some View {
+        Group {
+            if !signedIn {
+                Text(use == .notes ? "Sign in to ChatGPT in the Assistant section to choose the plan's model."
+                                   : "Sign in to ChatGPT to choose the model that thinks harder.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .settingsRow()
+            } else {
+                if offered.isEmpty {
+                    SettingsTextRow(title: modelTitle, prompt: use.standard.model, text: modelBinding,
+                                    identifier: "settings.ai.chatgpt.\(use.rawValue).model")
+                } else {
+                    SettingsChoiceRow(title: modelTitle, value: offered.first { $0.slug == model }?.name ?? model, selection: modelBinding) {
+                        ForEach(offered) { Text($0.name).tag($0.slug) }
+                        if !offered.contains(where: { $0.slug == model }) { Text(model).tag(model) }
+                    }
+                    .accessibilityIdentifier("settings.ai.chatgpt.\(use.rawValue).model")
+                }
+                SettingsChoiceRow(title: effortTitle, value: effort.capitalized, selection: effortBinding) {
+                    let efforts = efforts(for: model)
+                    ForEach(efforts, id: \.self) { Text($0.capitalized).tag($0) }
+                    if !efforts.contains(effort) { Text(effort.capitalized).tag(effort) }
+                }
+                .accessibilityIdentifier("settings.ai.chatgpt.\(use.rawValue).effort")
+                if let problem {
+                    Text("Your plan's list of models couldn't be read (\(problem)); type the model's name instead.")
+                        .font(.footnote)
+                        .foregroundStyle(Color.textSecondary)
+                        .settingsRow()
+                }
+            }
+        }
+        .task {
+            let pin = use.pin
+            model = pin.model
+            effort = pin.effort
+            signedIn = ChatGPTAuth.saved != nil
+            guard signedIn else { return }
+            do {
+                offered = try await ChatGPTPin.offered()
+                problem = nil
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
     }
 }

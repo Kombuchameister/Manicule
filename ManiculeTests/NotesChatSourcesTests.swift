@@ -185,6 +185,22 @@ final class NotesChatSourcesTests: XCTestCase {
         XCTAssertEqual(AIClient(.chatGPT).label, "ChatGPT Plan · gpt-6-luna")
     }
 
+    func testThePlansModelAndEffortCanBeChosenForEachUse() {
+        let defaults = UserDefaults.standard
+        defer { for use in ChatGPTPin.Use.allCases { defaults.removeObject(forKey: use.modelKey); defaults.removeObject(forKey: use.effortKey) } }
+        defaults.set("gpt-6.2-sol", forKey: ChatGPTPin.Use.notes.modelKey)
+        defaults.set("low", forKey: ChatGPTPin.Use.notes.effortKey)
+        XCTAssertEqual(ChatGPTPin.notes, ChatGPTPin(model: "gpt-6.2-sol", effort: "low"))
+        XCTAssertEqual(AIClient(.chatGPT).model, "gpt-6.2-sol", "Ask Your Notes and Maths to TeX ask the model chosen")
+        XCTAssertEqual(ChatGPTPin.thinkHarder, ChatGPTPin(model: "gpt-6.2-sol", effort: "high"), "Think Harder keeps its own")
+        defaults.set("  ", forKey: ChatGPTPin.Use.notes.modelKey)
+        XCTAssertEqual(ChatGPTPin.notes.model, "gpt-6-luna", "a blank name falls back to the standard model")
+
+        let offered = ChatGPTPin.offered(in: codexModels)
+        XCTAssertEqual(offered.map(\.slug), ["gpt-6.2-sol", "gpt-6-luna"], "in the list's order, the hidden one left out")
+        XCTAssertEqual(offered.last?.efforts, ["low", "medium", "high", "xhigh", "max"])
+    }
+
     /// Codex's list as it read on 2026-12-04, cut down: Sol before Luna, a hidden model, and Luna without "ultra".
     private let codexModels: [JSONValue] = [
         .object(["slug": .string("gpt-6.2-sol"), "priority": .number(1), "visibility": .string("list"),

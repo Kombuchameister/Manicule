@@ -174,6 +174,14 @@ enum ChatGPTAuth {
         save(renewed)
         return renewed
     }
+
+    /// The headers that ask ChatGPT's backend as the signed-in account.
+    static func headers() async throws -> [String: String] {
+        let tokens = try await current()
+        var headers = ["Authorization": "Bearer \(tokens.access)"]
+        if let account = tokens.accountID, !account.isEmpty { headers["ChatGPT-Account-Id"] = account }
+        return headers
+    }
 }
 
 /// Runs one sign-in: the listener for OpenAI's redirect and the system's sign-in sheet.
