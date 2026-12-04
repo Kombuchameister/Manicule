@@ -122,6 +122,9 @@ fileprivate struct EditorContent: View {
     @State private var presenterPanel: Bool?
     @State private var presentingSince = Date.now
     @State private var readingInk: InkToRead?
+    @State private var readingMath: MathToRead?
+    @State private var graphing: GraphTarget?
+    @State private var askingNotes: NotesChatTarget?
     @State private var hidesTranscript = false
     @State private var scanning = false
     @State private var takingPhotos = false
@@ -153,6 +156,20 @@ fileprivate struct EditorContent: View {
     private struct InkToRead: Identifiable {
         let id = UUID()
         let ink: [PKDrawing]
+    }
+
+    /// Ink to read as maths, and where the first of it is, for a graph to go beside it.
+    private struct MathToRead: Identifiable {
+        let id = UUID()
+        let ink: [PKDrawing]
+        let beside: (pageID: UUID, bounds: CGRect)?
+    }
+
+    /// A graph being made, or the selected one being edited.
+    private struct GraphTarget: Identifiable {
+        let id = UUID()
+        let graph: FunctionGraph
+        let editing: Bool
     }
 
     /// Notes and the next page sit beside the page while a second screen shows it, or when asked for.
@@ -534,6 +551,36 @@ fileprivate struct EditorContent: View {
             .presentationCornerRadius(Radius.sheet)
             .appModels()
         }
+        .sheet(item: $readingMath) { target in
+            InkMathSheet(ink: target.ink) { text in
+                guard let placed = session.canvas?.replaceInkSelection(with: text) else { return }
+                session.enter(.writing)
+                session.canvas?.select(placed)
+                announce(String(localized: "Handwriting replaced with maths"))
+            } plot: { functions in
+                session.canvas?.clearInkSelection()
+                session.enter(.writing)
+                session.addGraph(FunctionGraph(expressions: functions), beside: target.beside)
+                announce(String(localized: "Graph added"))
+            }
+            .presentationCornerRadius(Radius.sheet)
+            .appModels()
+        }
+        .sheet(item: $askingNotes) { target in
+            NotesChatView(chat: target.chat) { notebook, page in
+                guard notebook == document.id, let index = document.index(of: page) else { return }
+                session.go(to: index)
+            }
+            .presentationCornerRadius(Radius.sheet)
+            .appModels()
+        }
+        .sheet(item: $graphing) { target in
+            GraphSheet(target.graph, title: target.editing ? "Edit Graph" : "New Graph") { graph in
+                if target.editing { session.updateGraph(graph) } else { session.addGraph(graph) }
+            }
+            .presentationCornerRadius(Radius.sheet)
+            .appModels()
+        }
         .sheet(isPresented: $pickingBeside) {
             BesidePicker(current: document.id, exclude: Set(window?.tabs.map(\.id) ?? [])) { id in
                 guard window?.goesToItsWindow(id) != true else { return }
@@ -758,6 +805,7 @@ fileprivate struct EditorContent: View {
     private var isPresentingModal: Bool {
         showingPages || showingBoardGuide || showingRecordings || showingRecordingsSheet || pickingBeside || export != nil || importingPDF || showingPhotoPicker || renaming || goToPage || paperMode != nil
             || editingCover != nil || namingBookmark != nil || showingStickers || pickingLink || renamingLink || editingNotes != nil || readingInk != nil
+            || readingMath != nil || graphing != nil || askingNotes != nil
             || isCovered || scanning || takingPhotos || showingDeck || cardDraft != nil || studyGuide != nil || (pane != .secondary && window?.pickingTab == true) || tagging != nil
     }
 
@@ -1171,6 +1219,21 @@ fileprivate struct EditorContent: View {
                 .accessibilityIdentifier("editor.arrange.open")
                 arrangeButton("Rename Link", "pencil") { linkLabel = link.label; renamingLink = true }
             }
+            if let graph = item?.graph {
+                arrangeButton("Edit Graph", "chart.xyaxis.line") { graphing = GraphTarget(graph: graph, editing: true) }
+                    .accessibilityIdentifier("editor.arrange.graph")
+            }
+            if let box = item?.text, box.hasFormulas, let item, let page = session.selection?.pageID {
+                let functions = MathExpression.functions(in: box.string)
+                if !functions.isEmpty {
+                    arrangeButton("Plot", "chart.xyaxis.line") {
+                        let frame = CGRect(x: item.center.x - item.size.width / 2, y: item.center.y - item.size.height / 2,
+                                           width: item.size.width, height: item.size.height)
+                        session.addGraph(FunctionGraph(expressions: functions), beside: (page, frame))
+                    }
+                    .accessibilityIdentifier("editor.arrange.plot")
+                }
+            }
             if item?.assetFile != nil {
                 arrangeButton("Crop", "crop") { session.canvas?.beginCrop() }
                     .accessibilityIdentifier("editor.arrange.crop")
@@ -1286,6 +1349,11 @@ fileprivate struct EditorContent: View {
                     if let ink = session.canvas?.selectedInk(), !ink.isEmpty { readingInk = InkToRead(ink: ink) }
                 }
                 .accessibilityIdentifier("editor.ink.text")
+                arrangeButton("Maths to TeX", "function") {
+                    guard let pieces = session.canvas?.selectedInkByPage(), let first = pieces.first else { return }
+                    readingMath = MathToRead(ink: pieces.map(\.ink), beside: (first.pageID, first.ink.bounds))
+                }
+                .accessibilityIdentifier("editor.ink.math")
                 if flashcards.canChange(document.id) {
                     arrangeButton("Make Flashcard", "rectangle.on.rectangle.angled", action: makeCardFromInk)
                         .accessibilityIdentifier("editor.ink.card")
@@ -1623,6 +1691,10 @@ fileprivate struct EditorContent: View {
             Button { session.addText() } label: { Label("Text Box", systemImage: "character.textbox") }
             Button { pickingLink = true } label: { Label("Link…", systemImage: "link") }
             Button { session.addTape() } label: { Label("Study Tape", systemImage: "rectangle.dashed") }
+            Button { graphing = GraphTarget(graph: FunctionGraph(expressions: []), editing: false) } label: {
+                Label("Graph…", systemImage: "chart.xyaxis.line")
+            }
+            .accessibilityIdentifier("editor.add.graph")
             Button(action: addAgenda) { Label("Today's Events", systemImage: "calendar") }
         } label: {
             Label("Add", systemImage: "plus")
@@ -1650,6 +1722,12 @@ fileprivate struct EditorContent: View {
                 MenuBreak()
             }
             Button { enter(.finding) } label: { Label("Find in Notebook…", systemImage: "magnifyingglass") }
+            Button {
+                askingNotes = NotesChatTarget(chat: NotesChat(scope: document.title.orUntitled,
+                                                              notebooks: [(id: document.id, title: document.title.orUntitled, edited: nil)],
+                                                              root: document.package.root))
+            } label: { Label("Ask This Notebook…", systemImage: "sparkles") }
+            .accessibilityIdentifier("editor.more.ask")
             OwlLunaMenu { pageRows } label: { Label("Page", systemImage: "doc") }
                 .disabled(document.isReadOnly)
             OwlLunaMenu { viewRows } label: { Label("View", systemImage: "eye") }

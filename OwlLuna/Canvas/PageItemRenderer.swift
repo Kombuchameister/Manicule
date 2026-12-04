@@ -33,6 +33,8 @@ enum PageItemRenderer {
                 PageLinkArt.draw(title: title, kind: link.kind, resolved: links?.resolves(link) ?? true, in: ctx, rect: rect)
             case .tape(let color):
                 TapeArt.draw(color, in: ctx, rect: rect)
+            case .graph(let graph):
+                GraphArt.draw(graph, in: ctx, rect: rect, onDark: onDark)
             case .unknown:
                 break
             }

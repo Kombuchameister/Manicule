@@ -472,6 +472,30 @@ final class EditorSession {
         }
     }
 
+    // MARK: Graphs
+
+    /// Places a graph: beside `ink` on its page when given (to its right if there is room, else below it), else in the
+    /// middle of what shows of the current page.
+    func addGraph(_ graph: FunctionGraph, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
+        var size = FunctionGraph.defaultSize
+        guard let ink, let index = document.index(of: ink.pageID) else {
+            return addItem(.graph(graph), size: size, actionName: String(localized: "Add Graph"))
+        }
+        let page = document.pages[index].size
+        size = CGSize(width: min(size.width, page.width - 24), height: min(size.width, page.width - 24) * 0.75)
+        let right = ink.bounds.maxX + 16 + size.width <= page.width - 12
+        let centre = right ? CGPoint(x: ink.bounds.maxX + 16 + size.width / 2, y: min(max(ink.bounds.midY, size.height / 2 + 12), page.height - size.height / 2 - 12))
+                           : CGPoint(x: min(max(ink.bounds.minX + size.width / 2, size.width / 2 + 12), page.width - size.width / 2 - 12),
+                                     y: min(ink.bounds.maxY + 16 + size.height / 2, page.height - size.height / 2 - 12))
+        addItem(.graph(graph), size: size, onPage: index, at: centre, actionName: String(localized: "Add Graph"))
+    }
+
+    func updateGraph(_ graph: FunctionGraph) {
+        updateSelectedItem(actionName: String(localized: "Edit Graph")) { item in
+            if item.graph != nil { item.content = .graph(graph) }
+        }
+    }
+
     // MARK: Today's events
 
     /// Prints the day's events on the current page as a text box, which can then be moved, restyled or deleted.

@@ -76,6 +76,7 @@ struct OwlLunaSettingsView: View {
                     SettingsSection("App Icon") { AppIconPicker().settingsRow() }
                 }
                 if !Device.isMac { TutorSettingsSection() }
+                AISettingsSection()
                 recordingsSection
                 journalSection
                 historySection

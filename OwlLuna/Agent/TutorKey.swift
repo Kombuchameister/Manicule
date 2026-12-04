@@ -59,14 +59,17 @@ enum TutorSettings {
     static var voice: String { UserDefaults.standard.string(forKey: voiceKey) ?? defaultVoice }
     static var thinksHarder: Bool { UserDefaults.standard.bool(forKey: thinksKey) }
 
-    /// Who does Think Harder's thinking: a Gemini model on the same key, or a model on the user's ChatGPT plan.
+    /// Who does Think Harder's thinking: a Gemini model on the same key, a model on the user's ChatGPT plan, or the chat model.
     enum Thinker: String, CaseIterable, Identifiable {
         case gemini, chatGPT
+        /// The model chosen for chatting in Settings › AI Models: OpenAI, Claude, or any compatible server.
+        case chatModel
         var id: String { rawValue }
         var title: String {
             switch self {
             case .gemini: String(localized: "Gemini")
             case .chatGPT: String(localized: "ChatGPT")
+            case .chatModel: String(localized: "Chat Model (\(AISettings.chatProvider.title))")
             }
         }
     }
