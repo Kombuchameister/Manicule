@@ -108,6 +108,12 @@ final class TutorSession: AudioSessionUser {
     @ObservationIgnored private var speakingCheck: Task<Void, Never>?
     @ObservationIgnored private var noticeFade: Task<Void, Never>?
     @ObservationIgnored private var audioThisTurn = 0
+    /// Whether the assistant is partway through a reply, so a dropped connection knows it cut one off.
+    @ObservationIgnored private var replyOpen = false
+    /// A reply the connection cut off, still to be finished once it is back.
+    @ObservationIgnored private var cutReply = false
+    /// Set when a dropped connection couldn't be resumed: the new conversation gets the transcript so far.
+    @ObservationIgnored private var carryOver = false
 
     init(editor: EditorSession) {
         self.editor = editor
@@ -263,6 +269,21 @@ final class TutorSession: AudioSessionUser {
             setupDone = true
             reconnects = 0
             if audio == nil { startAudio() }
+            if state != .connecting, isActive {
+                // Back after a dropped connection.
+                let fresh = carryOver, cut = cutReply
+                carryOver = false
+                cutReply = false
+                guard fresh || cut else { return }
+                Task {
+                    await sendPicture(force: true)
+                    if fresh {
+                        client?.sendText(recap(cut: cut))
+                    } else {
+                        client?.sendText("(The connection dropped while you were answering and has just come back. Your last reply was cut off; finish what the user asked, without greeting them or apologising at length.)")
+                    }
+                }
+            }
             if state == .connecting {
                 state = .listening
                 Task {
@@ -282,6 +303,7 @@ final class TutorSession: AudioSessionUser {
         case .audio(let pcm):
             if audioThisTurn == 0 { TutorLog.write("The tutor's voice is arriving.") }
             audioThisTurn += 1
+            replyOpen = true
             speakingCheck?.cancel()
             audio?.play(pcm)
             state = .speaking
@@ -292,14 +314,17 @@ final class TutorSession: AudioSessionUser {
             }
             append(text, by: .student)
         case .tutorSaid(let text):
+            replyOpen = true
             append(text, by: .tutor)
         case .interrupted:
             TutorLog.write("The student interrupted.")
+            replyOpen = false
             audio?.flush()
             state = .listening
         case .turnComplete:
             TutorLog.write("Turn complete: \(audioThisTurn) pieces of voice\(audio.map { ", engine stats: mic chunks \($0.currentStats.chunksSent), queued \($0.currentStats.buffersQueued), played \($0.currentStats.buffersPlayed)" } ?? "").")
             audioThisTurn = 0
+            replyOpen = false
             studentTalking = false
             if audio?.isPlaying != true, isActive {
                 state = .listening
@@ -307,7 +332,7 @@ final class TutorSession: AudioSessionUser {
                 checkSpeakingEnds()
             }
         case .toolCalls(let calls):
-            TutorLog.write("Tool calls: \(calls.map(\.name).joined(separator: ", ")).")
+            TutorLog.write("Tool calls: \(calls.map { "\($0.name) \(Self.logText($0.args))" }.joined(separator: "; ")).")
             Task { await answer(calls) }
         case .toolCancelled:
             break
@@ -319,6 +344,17 @@ final class TutorSession: AudioSessionUser {
         case .closed(let reason):
             TutorLog.write("Connection closed: \(reason ?? "by the app").")
             guard isActive else { return }
+            if replyOpen {
+                // The rest of the reply is lost with the connection; say so rather than leave it hanging.
+                replyOpen = false
+                cutReply = true
+                audioThisTurn = 0
+                studentTalking = false
+                audio?.flush()
+                if let last = lines.indices.last, lines[last].speaker == .tutor { lines[last].text += " …" }
+                append(String(localized: "The connection dropped mid-reply; reconnecting."), by: .note)
+                if state == .speaking { state = .listening }
+            }
             if !setupDone, resumeHandle != nil, reconnects < 2 {
                 // The handle was refused, most likely because it ran out: carry on as a new conversation.
                 TutorLog.write("Couldn't resume; starting a new conversation.")
@@ -326,6 +362,10 @@ final class TutorSession: AudioSessionUser {
                 if resumingEarlier {
                     resumingEarlier = false
                     append(String(localized: "Couldn't pick up the earlier conversation, so this is a new one."), by: .note)
+                } else if lines.contains(where: { $0.speaker != .note }) {
+                    // Mid-session: the new conversation is told what was said, so it carries on instead of starting blank.
+                    carryOver = true
+                    append(String(localized: "Gemini lost the conversation, so a new one carries on from the transcript."), by: .note)
                 }
                 reconnect()
             } else if resumeHandle != nil, reconnects < 2 {
@@ -334,6 +374,35 @@ final class TutorSession: AudioSessionUser {
                 fail(reason ?? String(localized: "The connection to Gemini closed."))
             }
         }
+    }
+
+    /// A tool call's arguments for the log, cut short.
+    static func logText(_ args: [String: JSONValue]) -> String {
+        guard let data = try? JSONEncoder().encode(JSONValue.object(args)) else { return "" }
+        return String(decoding: data.prefix(800), as: UTF8.self)
+    }
+
+    /// For a conversation that replaces one Gemini lost: the transcript so far, latest last, cut to fit.
+    private func recap(cut: Bool) -> String {
+        var said: [String] = []
+        var length = 0
+        for line in lines.reversed() {
+            let who: String
+            switch line.speaker {
+            case .student: who = "User"
+            case .tutor: who = "You"
+            case .shown: who = "You showed in the panel"
+            case .note: continue
+            }
+            let entry = "\(who): \(line.text)"
+            length += entry.count
+            if length > 4_000 { break }
+            said.insert(entry, at: 0)
+        }
+        let ending = cut
+            ? "Your last reply was cut off by the drop. Answer the user's last request now, in full, without greeting them."
+            : "Don't greet them; say you're back in two or three words."
+        return "(The connection to the server was lost and this is a new conversation carrying on from the old one. The newest picture shows the page as it is now. The conversation so far:\n\(said.joined(separator: "\n"))\n\(ending))"
     }
 
     /// A connection lasts about ten minutes; the session carries on over a new one from where it was.
@@ -634,6 +703,11 @@ final class TutorSession: AudioSessionUser {
             }
             guard points.count > 1 else { return Self.badArguments }
             shape = .path(points)
+        case .figure:
+            guard let placed = await placeFigure(args, frame: frame) else { return Self.badArguments }
+            let id = layer.add(placed.shape, on: page)
+            append("(\(tool.spoken))", by: .note)
+            return .object(["id": .string(id), "placed": .string(placed.landed)])
         case .pointAt:
             guard let at = point("x", "y") else { return Self.badArguments }
             layer.point(at: at, on: page)
@@ -739,6 +813,21 @@ final class TutorSession: AudioSessionUser {
         layer.add(await placeText("\\sin 1 + \\cos 1 - 1", math: true, place: "continue", at: nil, width: nil, size: nil, frame: shown).shape, on: page.id)
         layer.add(await placeText("$a = 3$: add the two lines, then $b = -2$", math: false, place: "right", at: nil, width: nil, size: nil, frame: shown).shape, on: page.id)
         layer.add(await placeText("= 0.3818", math: true, place: "at", at: at(0.2, 0.2), width: nil, size: nil, frame: shown).shape, on: page.id)
+        // Every solid as the model would ask for it, small, the cube with three corners labelled.
+        func label(_ text: String, _ x: Double, _ y: Double, _ z: Double) -> JSONValue {
+            .object(["text": .string(text), "x": .number(x), "y": .number(y), "z": .number(z)])
+        }
+        for kind in FigureSolid.allCases {
+            var args: [String: JSONValue] = ["solid": .object(["kind": .string(kind.rawValue), "width": .number(1), "height": .number(kind == .box ? 0.6 : 1.2), "depth": .number(0.8)]),
+                                             "size": .string("small")]
+            if kind == .cube {
+                args["labels"] = .array([label("$A$", 0, 0, 0), label("$B$", 1, 0, 0), label("$G$", 1, 1, 1)])
+            }
+            if let placed = await placeFigure(args, frame: shown) {
+                layer.add(placed.shape, on: page.id)
+                TutorLog.write("Demo \(kind.rawValue): \(placed.landed)")
+            }
+        }
     }
     #endif
 
@@ -798,11 +887,7 @@ final class TutorSession: AudioSessionUser {
         case "large": 26
         default: line.map { min(max($0.letterHeight * 1.25, 14), 28) } ?? 18
         }
-        var obstacles = strokes.map(\.renderBounds)
-        if let page = document.pages.first(where: { $0.id == pageID }) {
-            obstacles += page.items.map { CGRect(x: $0.center.x - $0.size.width / 2, y: $0.center.y - $0.size.height / 2, width: $0.size.width, height: $0.size.height) }
-        }
-        obstacles += layer.marks(on: pageID).compactMap(\.bounds)
+        let obstacles = obstacles(on: pageID, strokes: strokes)
         // A boxed area can be narrow; the writing may still use the width of what's showing.
         let room = visible().flatMap { $0.page.id == pageID ? $0.rect : nil } ?? frame.rect
         let limit = min(max(frame.rect.width, room.width) * 0.9, pageSize.width - 16)
@@ -847,6 +932,127 @@ final class TutorSession: AudioSessionUser {
             guard space >= 140 else { return below("below: there was no room on the right") }
             return (text(display, from: CGPoint(x: x, y: reference.minY), within: space), "to the right of the writing")
         }
+    }
+
+    /// What new marks must not cover on a page: the user's ink, their text boxes and pictures, and the assistant's own marks.
+    private func obstacles(on pageID: UUID, strokes: [PKStroke]) -> [CGRect] {
+        var obstacles = strokes.map(\.renderBounds)
+        if let page = document.pages.first(where: { $0.id == pageID }) {
+            obstacles += page.items.map { CGRect(x: $0.center.x - $0.size.width / 2, y: $0.center.y - $0.size.height / 2, width: $0.size.width, height: $0.size.height) }
+        }
+        return obstacles + layer.marks(on: pageID).compactMap(\.bounds)
+    }
+
+    /// A figure drawn in its own square, 0 to 100 across and down, scaled to the size asked for and put on free space
+    /// below, beside or at the writing, like text.
+    private func placeFigure(_ args: [String: JSONValue], frame: Frame) async -> (shape: AgentMark.Shape, landed: String)? {
+        func pairs(_ value: JSONValue?) -> [CGPoint] {
+            let numbers = value?.arrayValue?.compactMap(\.doubleValue) ?? []
+            return stride(from: 0, to: numbers.count - 1, by: 2).map { CGPoint(x: numbers[$0], y: numbers[$0 + 1]) }
+        }
+        func stroke(_ object: [String: JSONValue], _ points: [CGPoint]) -> AgentMark.FigureStroke? {
+            guard points.count > 1 else { return nil }
+            var points = points
+            if object["closed"]?.boolValue == true, let first = points.first { points.append(first) }
+            return AgentMark.FigureStroke(points: points, dashed: object["dashed"]?.boolValue ?? false, arrow: object["arrow"]?.boolValue ?? false)
+        }
+        // A solid by name, drawn by the app; its projection also places 3D lines and labels.
+        let solidArgs = args["solid"]?.objectValue
+        let solid = solidArgs?["kind"]?.stringValue.flatMap { FigureSolid(rawValue: $0.lowercased()) }
+        let solidWidth = max(solidArgs?["width"]?.doubleValue ?? 1, 0.01)
+        let project = solid?.projection(width: solidWidth) ?? FigureSolid.oblique
+        var rawStrokes = solid?.strokes(width: solidWidth, height: max(solidArgs?["height"]?.doubleValue ?? 1, 0.01),
+                                        depth: max(solidArgs?["depth"]?.doubleValue ?? 1, 0.01)) ?? []
+        for item in args["strokes3d"]?.arrayValue ?? [] {
+            guard let object = item.objectValue else { continue }
+            let numbers = object["points"]?.arrayValue?.compactMap(\.doubleValue) ?? []
+            let points = stride(from: 0, to: numbers.count - 2, by: 3).map { project(numbers[$0], numbers[$0 + 1], numbers[$0 + 2]) }
+            if let line = stroke(object, points) { rawStrokes.append(line) }
+        }
+        let inSpace = !rawStrokes.isEmpty
+        for item in args["strokes"]?.arrayValue ?? [] {
+            guard let object = item.objectValue, let line = stroke(object, pairs(object["points"])) else { continue }
+            rawStrokes.append(line)
+        }
+        guard !rawStrokes.isEmpty else { return nil }
+        let rawLabels: [(text: String, at: CGPoint)] = (args["labels"]?.arrayValue ?? []).compactMap { item in
+            guard let object = item.objectValue, let text = object["text"]?.stringValue, !text.isEmpty,
+                  let x = object["x"]?.doubleValue, let y = object["y"]?.doubleValue else { return nil }
+            let at = inSpace ? project(x, y, object["z"]?.doubleValue ?? 0) : CGPoint(x: x, y: y)
+            return (Self.delimited(text), at)
+        }
+        let side: CGFloat = switch args["size"]?.stringValue {
+        case "small": 130
+        case "large": 320
+        default: 210
+        }
+        let labelSize = min(max(side / 13, 13), 20)
+        // The figure's own extent, labels' anchors included, scaled so its longer side is `side`.
+        let all = rawStrokes.flatMap(\.points) + rawLabels.map(\.at)
+        let minX = all.map(\.x).min()!, maxX = all.map(\.x).max()!, minY = all.map(\.y).min()!, maxY = all.map(\.y).max()!
+        let scale = side / max(maxX - minX, maxY - minY, 1)
+        func local(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - minX) * scale, y: (p.y - minY) * scale) }
+        var strokes = rawStrokes.map { AgentMark.FigureStroke(points: $0.points.map(local), dashed: $0.dashed, arrow: $0.arrow) }
+        // In 3D a label names a point, such as a vertex, so it is set just outside the figure from that point.
+        let figureCentre = local(CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2))
+        var labels = rawLabels.map { label -> AgentMark.FigureLabel in
+            let box = TextBox(string: label.text, fontSize: labelSize, tint: .tomato)
+            let width = max(box.naturalWidth(limit: side), 10)
+            var center = local(label.at)
+            if inSpace {
+                let dx = center.x - figureCentre.x, dy = center.y - figureCentre.y, length = max(hypot(dx, dy), 1)
+                center = CGPoint(x: center.x + dx / length * labelSize * 0.9, y: center.y + dy / length * labelSize * 0.9)
+            }
+            return AgentMark.FigureLabel(text: label.text, origin: CGPoint(x: center.x - width / 2, y: center.y - box.height(width: width) / 2),
+                                         width: width, size: labelSize)
+        }
+        // Its box, labels hanging over the edge included.
+        let extent = (strokes.flatMap(\.points).map { CGRect(origin: $0, size: .zero) } + labels.map(\.rect))
+            .reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -AgentMark.lineWidth, dy: -AgentMark.lineWidth)
+
+        let pageID = frame.pageID
+        let pageSize = document.pages.first { $0.id == pageID }?.size ?? CGSize(width: frame.rect.maxX, height: frame.rect.maxY)
+        let ink = await document.ink(pageID)
+        let obstacles = obstacles(on: pageID, strokes: ink.strokes)
+        let point: CGPoint? = {
+            guard let x = args["x"]?.doubleValue, let y = args["y"]?.doubleValue else { return nil }
+            return frame.point(x, y)
+        }()
+        var place = args["place"]?.stringValue.flatMap { Placement(rawValue: $0.lowercased()) } ?? (point == nil ? .below : .at)
+        if place == .at, point == nil { place = .below }
+        if place == .continue { place = .right }
+        let boxed = focus.flatMap { $0.pageID == pageID ? $0.rect : nil }
+        let seed = place == .at ? nil : point.flatMap { Self.stroke(near: $0, in: ink.strokes) }
+        let line = seed.map { Self.line(from: $0, among: ink.strokes) } ?? Self.latestLine(of: ink.strokes, within: frame.rect)
+        let beside = seed == nil ? (boxed ?? line.map { Self.block(around: $0, in: ink.strokes) }) : line.map { Self.block(around: $0, in: ink.strokes) }
+        var start: CGPoint
+        var landed: String
+        switch place {
+        case .at:
+            start = point!
+            landed = "at the point given, moved down only if it would have covered writing"
+        case .right where beside != nil:
+            let reference = beside!
+            start = CGPoint(x: reference.maxX + 24, y: reference.minY)
+            landed = "to the right of the writing"
+            if start.x + extent.width > pageSize.width - 8 {
+                start = CGPoint(x: reference.minX, y: reference.maxY + 16)
+                landed = "below the writing: there was no room on the right"
+            }
+        default:
+            let reference = seed == nil ? (boxed ?? line?.rect) : line?.rect
+            start = reference.map { CGPoint(x: $0.minX, y: $0.maxY + 16) }
+                ?? CGPoint(x: frame.rect.minX + frame.rect.width * 0.08, y: frame.rect.minY + frame.rect.height * 0.3)
+            landed = "below the writing"
+        }
+        let origin = Self.freeSpot(for: extent.size, from: start, avoiding: obstacles, page: pageSize)
+        let shift = CGSize(width: origin.x - extent.minX, height: origin.y - extent.minY)
+        func moved(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + shift.width, y: p.y + shift.height) }
+        strokes = strokes.map { AgentMark.FigureStroke(points: $0.points.map(moved), dashed: $0.dashed, arrow: $0.arrow) }
+        labels = labels.map { AgentMark.FigureLabel(text: $0.text, origin: moved($0.origin), width: $0.width, size: $0.size) }
+        let drawn = solid.map { "a \($0.rawValue) drawn by the app" + ($0.isRound ? ", seen from a little above" : " in oblique projection, front face square-on, depth going up and to the right at 30 degrees, hidden edges dashed") }
+            ?? "your lines as given"
+        return (.figure(strokes: strokes, labels: labels), "\(drawn), \(landed)")
     }
 
     /// The line the user wrote last on the part of the page showing: the newest stroke and the strokes beside it.
@@ -910,15 +1116,29 @@ final class TutorSession: AudioSessionUser {
     /// The first place at or below `start` where a box of `size` covers nothing, kept on the page.
     static func freeSpot(for size: CGSize, from start: CGPoint, avoiding obstacles: [CGRect], page: CGSize) -> CGPoint {
         let margin: CGFloat = 8
-        var origin = CGPoint(x: min(max(start.x, margin), max(page.width - size.width - margin, margin)), y: max(start.y, margin))
-        for _ in 0..<80 {
-            let room = CGRect(origin: origin, size: size).insetBy(dx: -6, dy: -6)
-            let hits = obstacles.filter { $0.intersects(room) }
-            guard let lowest = hits.map(\.maxY).max() else { return origin }
-            origin.y = lowest + margin
-            if origin.y + size.height > page.height - margin { break }
+        let firstX = min(max(start.x, margin), max(page.width - size.width - margin, margin))
+        /// Going down from `start` at one x, the first place that covers nothing, if the page has one.
+        func down(from x: CGFloat) -> (spot: CGPoint?, stop: CGFloat) {
+            var origin = CGPoint(x: x, y: max(start.y, margin))
+            for _ in 0..<80 {
+                let room = CGRect(origin: origin, size: size).insetBy(dx: -6, dy: -6)
+                let hits = obstacles.filter { $0.intersects(room) }
+                guard let lowest = hits.map(\.maxY).max() else { return (origin, origin.y) }
+                origin.y = lowest + margin
+                if origin.y + size.height > page.height - margin { break }
+            }
+            return (nil, origin.y)
         }
-        return CGPoint(x: origin.x, y: min(origin.y, max(page.height - size.height - margin, margin)))
+        let first = down(from: firstX)
+        if let spot = first.spot { return spot }
+        // No room below: try columns further right, then back from the left, before pinning it to the bottom.
+        let step = max(size.width / 2, 40)
+        let columns = stride(from: firstX + step, through: page.width - size.width - margin, by: step).map { $0 }
+            + stride(from: margin, to: firstX, by: step).map { $0 }
+        for x in columns {
+            if let spot = down(from: x).spot { return spot }
+        }
+        return CGPoint(x: firstX, y: min(first.stop, max(page.height - size.height - margin, margin)))
     }
 
     private static let badArguments = JSONValue.object(["error": .string("Missing or invalid arguments.")])
@@ -935,7 +1155,7 @@ final class TutorSession: AudioSessionUser {
             defer { isKeeping = false }
             // A page's ink has to be in memory before it can change; a page never written on may not be.
             var inks: [UUID: PKDrawing] = [:]
-            for (pageID, marks) in kept where marks.contains(where: { $0.item == nil }) {
+            for (pageID, marks) in kept where marks.contains(where: \.hasInk) {
                 inks[pageID] = await document.ink(pageID)
             }
             let date = Date()
@@ -944,9 +1164,9 @@ final class TutorSession: AudioSessionUser {
             undo.beginUndoGrouping()
             var inkChanges: [UUID: PKDrawing] = [:]
             for (pageID, marks) in kept {
-                let items = marks.compactMap(\.item)
+                let items = marks.flatMap(\.items)
                 if !items.isEmpty { document.updateItems(onPage: pageID, actionName: name) { $0.append(contentsOf: items) } }
-                let strokes = marks.flatMap { $0.item == nil ? $0.strokes(at: date) : [] }
+                let strokes = marks.flatMap { $0.hasInk ? $0.strokes(at: date) : [] }
                 if !strokes.isEmpty, let ink = document.loadedInk(pageID) ?? inks[pageID] {
                     inkChanges[pageID] = PKDrawing(strokes: ink.strokes + strokes)
                 }
@@ -1000,6 +1220,7 @@ final class TutorSession: AudioSessionUser {
         case rectangle = "draw_rectangle"
         case highlight = "highlight"
         case path = "draw_path"
+        case figure = "draw_figure"
         case pointAt = "point_at"
         case erase = "erase_mark"
         case clear = "clear_marks"
@@ -1016,6 +1237,7 @@ final class TutorSession: AudioSessionUser {
             case .rectangle: "drew a box"
             case .highlight: "highlighted something"
             case .path: "drew a sketch"
+            case .figure: "drew a figure"
             case .pointAt: "pointed"
             case .erase: "erased a mark"
             case .clear: "cleared its marks"
@@ -1095,6 +1317,42 @@ final class TutorSession: AudioSessionUser {
                     ["points": .object(["type": .string("ARRAY"), "items": .object(["type": .string("NUMBER")]),
                                         "description": .string("Flat list x1, y1, x2, y2, … each 0 to 1000.")])],
                     required: ["points"]),
+            declare(.figure, "Draw a figure or diagram on the page in red; the app scales it and places it on free space like write_math, never over the user's writing. For a solid, give solid: the app draws it correctly, hidden edges dashed. For other 3D figures (axes, vectors, a solid with extra lines) use strokes3d in the solid's space: x right, y up, z back into the page. For flat figures (graphs, free-body diagrams, circuits, constructions) use strokes in a square 0 to 100 across and down, y down. Labels name points in the same space as the lines. Returns the mark's id and what was drawn where.",
+                    ["solid": .object(["type": .string("OBJECT"), "description": .string("Optional. A solid drawn by the app. It fills x 0 to width, y 0 to height, z 0 to depth."),
+                                       "properties": .object([
+                                           "kind": .object(["type": .string("STRING"), "enum": .array(FigureSolid.allCases.map { .string($0.rawValue) })]),
+                                           "width": number("Optional, default 1. For a cylinder, cone or sphere, the diameter."),
+                                           "height": number("Optional, default 1. Ignored for a cube."),
+                                           "depth": number("Optional, default 1. Ignored for a cube and round solids."),
+                                       ]), "required": .array([.string("kind")])]),
+                     "strokes3d": .object(["type": .string("ARRAY"), "description": .string("Optional. Lines in 3D, drawn in the same projection as the solid."),
+                                           "items": .object(["type": .string("OBJECT"), "properties": .object([
+                                              "points": .object(["type": .string("ARRAY"), "items": .object(["type": .string("NUMBER")]),
+                                                                 "description": .string("Flat list x1, y1, z1, x2, y2, z2, …")]),
+                                              "closed": .object(["type": .string("BOOLEAN")]),
+                                              "dashed": .object(["type": .string("BOOLEAN")]),
+                                              "arrow": .object(["type": .string("BOOLEAN")]),
+                                           ]), "required": .array([.string("points")])])]),
+                     "strokes": .object(["type": .string("ARRAY"), "description": .string("Optional. Flat lines, in a square 0 to 100 across and down."),
+                                         "items": .object(["type": .string("OBJECT"), "properties": .object([
+                                            "points": .object(["type": .string("ARRAY"), "items": .object(["type": .string("NUMBER")]),
+                                                               "description": .string("Flat list x1, y1, x2, y2, … in the figure's square, 0 to 100; enough points that curves look smooth.")]),
+                                            "closed": .object(["type": .string("BOOLEAN"), "description": .string("Optional. Joins the last point back to the first.")]),
+                                            "dashed": .object(["type": .string("BOOLEAN"), "description": .string("Optional. Dashed, for hidden edges or guide lines.")]),
+                                            "arrow": .object(["type": .string("BOOLEAN"), "description": .string("Optional. An arrowhead at the last point.")]),
+                                         ]), "required": .array([.string("points")])])]),
+                     "labels": .object(["type": .string("ARRAY"), "description": .string("Optional. Short labels, TeX between dollar signs. With a solid or strokes3d a label names a 3D point, such as a vertex, and sits just outside the figure there; otherwise it is centred on its flat point."),
+                                        "items": .object(["type": .string("OBJECT"), "properties": .object([
+                                            "text": .object(["type": .string("STRING")]), "x": number("Across."), "y": number("Up in 3D, down when flat."),
+                                            "z": number("Optional. Back into the page, in 3D."),
+                                        ]), "required": .array([.string("text"), .string("x"), .string("y")])])]),
+                     "place": .object(["type": .string("STRING"), "enum": .array([.string("below"), .string("right"), .string("at")]),
+                                       "description": .string("Optional. Below the writing it is about, to its right, or at x, y.")]),
+                     "x": number("Optional. With place at: the left edge. Otherwise a point on the writing it is about. 0 to 1000 across the picture."),
+                     "y": number("Optional. With place at: the top edge. Otherwise a point on the writing it is about. 0 to 1000 down the picture."),
+                     "size": .object(["type": .string("STRING"), "enum": .array([.string("small"), .string("medium"), .string("large")]),
+                                      "description": .string("Optional. Medium by default.")])],
+                    required: []),
             declare(.pointAt, "Point at a spot for a few seconds, without leaving a mark.",
                     ["x": number("0 to 1000 across."), "y": number("0 to 1000 down.")], required: ["x", "y"]),
             declare(.erase, "Erase one of your marks by its id.", ["id": .object(["type": .string("STRING")])], required: ["id"]),
@@ -1147,6 +1405,13 @@ final class TutorSession: AudioSessionUser {
     The app finds free space there and never covers their writing; the answer tells you where it went, so say so if it differs \
     from what they asked. Coordinates run from 0 to 1000 across the width and down the height of the latest picture, strip \
     included, from its top left corner. Circle, highlight, point or draw arrows sparingly.
+
+    Drawing: you can draw. When the user asks for a figure, a shape, a solid, a graph or a diagram, draw it with draw_figure \
+    in one call; never say you can't draw. For a cube, box, pyramid, prism, tetrahedron, cylinder, cone or sphere, give solid \
+    and let the app draw it; add strokes3d only for extra lines such as a diagonal or axes, and labels for its vertices, for \
+    example a cube of width 1 has corners (0,0,0) at front bottom left to (1,1,1) at back top right. Use strokes for flat \
+    figures. The answer says what was drawn. If a picture shows your drawing came out wrong, say so plainly and draw it again; \
+    don't explain a wrong drawing away.
 
     Tools: call show_math, write_math or write_text before you talk about the result, and don't repeat what you said before a \
     tool call after it.

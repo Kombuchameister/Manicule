@@ -11,6 +11,8 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         case rectangle(CGRect)
         case highlight(CGRect)
         case path([CGPoint])
+        /// A drawing made of strokes and small labels, like a cube, a graph or a free-body diagram. It moves and is kept as one.
+        case figure(strokes: [FigureStroke], labels: [FigureLabel])
 
         func offset(by d: CGSize) -> Shape {
             func moved(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + d.width, y: p.y + d.height) }
@@ -21,8 +23,29 @@ struct AgentMark: Identifiable, Hashable, Sendable {
             case .rectangle(let rect): return .rectangle(rect.offsetBy(dx: d.width, dy: d.height))
             case .highlight(let rect): return .highlight(rect.offsetBy(dx: d.width, dy: d.height))
             case .path(let points): return .path(points.map(moved))
+            case .figure(let strokes, let labels):
+                return .figure(strokes: strokes.map { FigureStroke(points: $0.points.map(moved), dashed: $0.dashed, arrow: $0.arrow) },
+                               labels: labels.map { FigureLabel(text: $0.text, origin: moved($0.origin), width: $0.width, size: $0.size) })
             }
         }
+    }
+
+    /// One line of a figure: dashed for a hidden edge or a guide, with an arrowhead at its end for an axis or a force.
+    struct FigureStroke: Hashable, Sendable {
+        var points: [CGPoint]
+        var dashed = false
+        var arrow = false
+    }
+
+    /// A short label in a figure, like a vertex name or an axis, with TeX between dollar signs.
+    struct FigureLabel: Hashable, Sendable {
+        var text: String
+        var origin: CGPoint
+        var width: CGFloat
+        var size: CGFloat
+
+        var box: TextBox { TextBox(string: text, fontSize: size, tint: .tomato) }
+        var rect: CGRect { CGRect(x: origin.x, y: origin.y, width: width, height: box.height(width: width)) }
     }
 
     let id: String
@@ -44,18 +67,29 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         return CGRect(x: origin.x, y: origin.y, width: width, height: box.height(width: width))
     }
 
-    /// Each line drawn, as points: an arrow is its shaft and the two strokes of its head.
+    /// The two strokes of an arrowhead at `to`, coming from `from`.
+    static func head(from: CGPoint, to: CGPoint, length: CGFloat = headLength) -> [CGPoint] {
+        let angle = atan2(to.y - from.y, to.x - from.x)
+        let wing = { (turn: CGFloat) in CGPoint(x: to.x - length * cos(angle + turn), y: to.y - length * sin(angle + turn)) }
+        return [wing(.pi / 7), to, wing(-.pi / 7)]
+    }
+
+    /// Each solid line drawn, as points: an arrow is its shaft and the two strokes of its head.
     var polylines: [[CGPoint]] {
         switch shape {
         case .text, .highlight:
             return []
         case .line(let from, let to, let arrow):
-            guard arrow else { return [[from, to]] }
-            let angle = atan2(to.y - from.y, to.x - from.x)
-            let wing = { (turn: CGFloat) in
-                CGPoint(x: to.x - Self.headLength * cos(angle + turn), y: to.y - Self.headLength * sin(angle + turn))
+            return arrow ? [[from, to], Self.head(from: from, to: to)] : [[from, to]]
+        case .figure(let strokes, _):
+            return strokes.flatMap { stroke -> [[CGPoint]] in
+                guard stroke.points.count > 1 else { return [] }
+                var lines = stroke.dashed ? Self.dashes(of: stroke.points) : [stroke.points]
+                if stroke.arrow, let to = stroke.points.last {
+                    lines.append(Self.head(from: stroke.points[stroke.points.count - 2], to: to, length: Self.headLength * 0.8))
+                }
+                return lines
             }
-            return [[from, to], [wing(.pi / 7), to, wing(-.pi / 7)]]
         case .ellipse(let rect):
             let steps = 64
             return [(0...steps).map { step in
@@ -70,16 +104,45 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// A dashed line as its dashes, so it is drawn and kept as separate strokes.
+    static func dashes(of points: [CGPoint], dash: CGFloat = 7, gap: CGFloat = 5) -> [[CGPoint]] {
+        var result: [[CGPoint]] = []
+        var current: [CGPoint] = []
+        var drawing = true, left = dash
+        if let first = points.first { current = [first] }
+        for (a, b) in zip(points, points.dropFirst()) {
+            var start = a
+            var length = hypot(b.x - a.x, b.y - a.y)
+            while length > 0 {
+                let step = min(left, length)
+                let t = step / max(hypot(b.x - start.x, b.y - start.y), .ulpOfOne)
+                let end = CGPoint(x: start.x + (b.x - start.x) * t, y: start.y + (b.y - start.y) * t)
+                if drawing { current.append(end) }
+                left -= step
+                length -= step
+                start = end
+                if left <= 0 {
+                    if drawing, current.count > 1 { result.append(current) }
+                    drawing.toggle()
+                    left = drawing ? dash : gap
+                    current = drawing ? [end] : []
+                }
+            }
+        }
+        if drawing, current.count > 1 { result.append(current) }
+        return result
+    }
+
     /// What the mark covers on the page, for keeping new writing off it.
     var bounds: CGRect? {
         switch shape {
         case .text: return textRect
         case .highlight(let rect): return rect
         default:
-            let points = polylines.flatMap { $0 }
-            guard let first = points.first else { return nil }
-            return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
-                .insetBy(dx: -Self.lineWidth, dy: -Self.lineWidth)
+            var rects = polylines.flatMap { $0 }.map { CGRect(origin: $0, size: .zero) }
+            if case .figure(_, let labels) = shape { rects += labels.map(\.rect) }
+            guard let first = rects.first else { return nil }
+            return rects.dropFirst().reduce(first) { $0.union($1) }.insetBy(dx: -Self.lineWidth, dy: -Self.lineWidth)
         }
     }
 
@@ -102,6 +165,9 @@ struct AgentMark: Identifiable, Hashable, Sendable {
                 ctx.addLines(between: line)
                 ctx.strokePath()
             }
+            if case .figure(_, let labels) = shape {
+                for label in labels { label.box.draw(in: ctx, rect: label.rect, onDark: onDark) }
+            }
         }
     }
 
@@ -116,10 +182,19 @@ struct AgentMark: Identifiable, Hashable, Sendable {
         return polylines.map { Self.stroke($0, ink: PKInk(.pen, color: Self.ink), width: Self.lineWidth * 1.6, date: date) }
     }
 
-    /// The mark as a text box on the page, for keeping it.
-    var item: PageItem? {
-        guard let box = textBox, let rect = textRect else { return nil }
-        return PageItem(content: .text(box), center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)
+    /// The mark's words as text boxes on the page, for keeping them: a text mark's own, or a figure's labels.
+    var items: [PageItem] {
+        if case .figure(_, let labels) = shape {
+            return labels.map { PageItem(content: .text($0.box), center: CGPoint(x: $0.rect.midX, y: $0.rect.midY), size: $0.rect.size) }
+        }
+        guard let box = textBox, let rect = textRect else { return [] }
+        return [PageItem(content: .text(box), center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)]
+    }
+
+    /// Whether keeping the mark adds ink, as every mark but plain text does.
+    var hasInk: Bool {
+        if case .text = shape { return false }
+        return true
     }
 
     static func stroke(_ points: [CGPoint], ink: PKInk, width: CGFloat, date: Date) -> PKStroke {
