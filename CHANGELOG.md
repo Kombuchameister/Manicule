@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- A Mac build that never expires, for a free Apple developer account: `Config/Signing.local.xcconfig.example` shows how to sign it without a provisioning profile. Without a profile there are no widgets and no AI features on the Mac (the live assistant, Ask Your Notes, Maths to TeX and AI Models), since the keychain that keeps their API keys can't be reached.
+- Sync through a folder you choose in iCloud Drive, for a copy of the app built without the iCloud capability, such as one signed with a free Apple developer account. In Settings › iCloud, choose Sync Folder… and pick the same folder on your iPad and your Mac. Notebooks, folders, stickers and pens then sync through it as they would through the app's own iCloud storage. The folder is looked at every half minute, and when the app comes to the front.
 - Pulling past the last page adds a page like it. With pages in a stack, pull up past the foot of the last page: a thread under it fills as you pull, and letting go once it is full adds the page and scrolls to it. One page at a time, swipe past the last page and the edge of the next sheet slides in, in the same paper, with Release on it once letting go would add it. A short pull falls back and adds nothing, and so does a quick flick, so flicking to the end of a notebook doesn't add pages. Undo takes the page away. VoiceOver has Add Page in the last page's actions. The pull is off on a Mac, while presenting, in a notebook that can only be read, and on an open whiteboard.
 
 ### Changed

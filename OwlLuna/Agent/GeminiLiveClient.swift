@@ -2,31 +2,9 @@ import Foundation
 
 /// One connection to the Gemini Live API over a WebSocket: JSON messages out, events back on the main actor.
 @MainActor
-final class GeminiLiveClient {
-    struct Call: Sendable {
-        let id: String
-        let name: String
-        let args: [String: JSONValue]
-    }
-
-    enum Event {
-        case setupComplete
-        /// 16-bit little-endian PCM at 24 kHz, mono.
-        case audio(Data)
-        case studentSaid(String)
-        /// Gemini heard the user start (true) or stop (false) speaking.
-        case heard(Bool)
-        case tutorSaid(String)
-        case interrupted
-        /// `more` is Gemini saying the turn ended but it means to carry on with another of its own (interactionStatus
-        /// IN_PROGRESS), as it does while it thinks harder; IDLE, or no status, is a finished reply.
-        case turnComplete(more: Bool)
-        case toolCalls([Call])
-        case toolCancelled([String])
-        case goAway
-        case resumable(String)
-        case closed(String?)
-    }
+final class GeminiLiveClient: LiveVoiceClient {
+    typealias Call = LiveVoiceCall
+    typealias Event = LiveVoiceEvent
 
     static let endpoint = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
 

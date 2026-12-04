@@ -72,6 +72,19 @@ struct InkCard: View {
                 .accessibilityIdentifier("editor.ink.delete")
             OwlLunaMenu(Text("More")) {
                 if !session.document.isReadOnly {
+                    OwlLunaMenu(Text("Convert")) {
+                        Button { convert(.text) } label: { Label("Text", systemImage: "text.viewfinder") }
+                            .accessibilityIdentifier("editor.ink.convert.text")
+                        if AIFeatures.areAvailable {
+                            Button { convert(.math) } label: { Label("Math", systemImage: "function") }
+                                .accessibilityIdentifier("editor.ink.convert.math")
+                            Button { convert(.graph) } label: { Label("Graph", systemImage: "chart.xyaxis.line") }
+                                .accessibilityIdentifier("editor.ink.convert.graph")
+                        }
+                    } label: {
+                        Label("Convert", systemImage: "wand.and.stars")
+                    }
+                    .accessibilityIdentifier("editor.ink.convert")
                     Button { session.canvas?.mirrorInkSelection(horizontally: true) } label: {
                         Label("Mirror Horizontally", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
                     }
@@ -88,6 +101,12 @@ struct InkCard: View {
             }
             .accessibilityIdentifier("editor.ink.more")
         }
+    }
+
+    /// Closes the card and has the editor turn the caught ink into text, maths or a graph.
+    private func convert(_ kind: InkConversion) {
+        session.inkMenu = nil
+        session.inkConversion = kind
     }
 
     /// Keeps a picture of the caught ink among the user's own stickers, for any notebook's sticker drawer.

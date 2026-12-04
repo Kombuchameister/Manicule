@@ -253,6 +253,17 @@ struct DeepThinker: Sendable {
         return (text, model)
     }
 
+    /// Asks the model chosen for chatting in Settings › AI Models.
+    static func answerWithChatModel(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
+        let client = AIClient(AISettings.chatProvider)
+        var asked = question
+        if !context.isEmpty { asked += "\n\nWhat the conversation so far makes relevant:\n\(context)" }
+        if !pictures.isEmpty, !seen.isEmpty, client.provider.seesPictures { asked += "\n\n\(seen)" }
+        let shown = client.provider.seesPictures ? pictures : []
+        let text = try await client.reply(system: brief, messages: [AIMessage(role: .user, text: asked, pictures: shown)], maxTokens: 16_000)
+        return (text, client.label)
+    }
+
     private func get(_ url: URL) async throws -> JSONValue {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")

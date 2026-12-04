@@ -405,6 +405,27 @@ enum ToolExtra: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// How the lasso is drawn: round the ink by hand, or dragged out as a box from one corner to the other.
+enum LassoShape: String, Codable, CaseIterable, Identifiable {
+    case freeform, boxed
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .freeform: String(localized: "Freeform")
+        case .boxed: String(localized: "Boxed")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .freeform: "lasso"
+        case .boxed: "rectangle.dashed"
+        }
+    }
+}
+
 /// The tools at the foot of the editor, the same in every notebook and window: the pens on the shelf, the eraser
 /// and the lasso, which of them is in hand, and the shortcuts kept beside them.
 @MainActor
@@ -418,11 +439,14 @@ final class Toolbox {
         var choice: ToolChoice?
         var eraser: Eraser?
         var extras: [String]?
+        var lassoShape: LassoShape?
     }
 
     let shelf: ToolShelf
     private(set) var choice: ToolChoice
     private(set) var eraser: Eraser
+    /// Whether the lasso is drawn round the ink by hand or dragged out as a box.
+    private(set) var lassoShape: LassoShape
     /// The shortcuts in the tray. They stand in the order `ToolExtra` lists them.
     private(set) var extras: Set<ToolExtra>
     var isRulerActive = false {
@@ -463,6 +487,7 @@ final class Toolbox {
         shelf.restock()
         let saved = store?.data(forKey: SettingsKey.toolbox).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
         eraser = saved?.eraser ?? Eraser()
+        lassoShape = saved?.lassoShape ?? .freeform
         extras = saved?.extras.map { Set($0.compactMap(ToolExtra.init(rawValue:))) } ?? Set(ToolExtra.starters)
         unknownExtras = saved?.extras?.filter { ToolExtra(rawValue: $0) == nil } ?? []
         let pens = shelf.usable
@@ -545,6 +570,12 @@ final class Toolbox {
         memory.select(choice, isEraser: choice == .eraser)
         save()
         post()
+    }
+
+    func setLassoShape(_ new: LassoShape) {
+        guard new != lassoShape else { return }
+        lassoShape = new
+        save()
     }
 
     func setEraser(_ new: Eraser) {
@@ -633,7 +664,8 @@ final class Toolbox {
     }
 
     private func save() {
-        let saved = Saved(choice: choice, eraser: eraser, extras: ToolExtra.allCases.filter(extras.contains).map(\.rawValue) + unknownExtras)
+        let saved = Saved(choice: choice, eraser: eraser, extras: ToolExtra.allCases.filter(extras.contains).map(\.rawValue) + unknownExtras,
+                          lassoShape: lassoShape)
         guard let defaults, let data = try? JSONEncoder().encode(saved) else { return }
         defaults.set(data, forKey: SettingsKey.toolbox)
     }

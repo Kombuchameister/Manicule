@@ -153,6 +153,8 @@ final class EditorSession {
     var inkLook: InkLook?
     /// The card open on the page for ink, on what is caught or where bare paper was tapped. The canvas opens it.
     var inkMenu: InkMenu?
+    /// What the caught ink's card asked it to be turned into; the editor takes it up and opens the sheet for it.
+    var inkConversion: InkConversion?
     /// Whether the round loop that started the selection can still be kept as the circle it reads as.
     var canKeepHeldLoop = false
     /// The shape a tap picked up, while one is: what its card can offer for it. The canvas keeps it.
@@ -472,6 +474,30 @@ final class EditorSession {
         }
     }
 
+    // MARK: Graphs
+
+    /// Places a graph: beside `ink` on its page when given (to its right if there is room, else below it), else in the
+    /// middle of what shows of the current page.
+    func addGraph(_ graph: FunctionGraph, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
+        var size = FunctionGraph.defaultSize
+        guard let ink, let index = document.index(of: ink.pageID) else {
+            return addItem(.graph(graph), size: size, actionName: String(localized: "Add Graph"))
+        }
+        let page = document.pages[index].size
+        size = CGSize(width: min(size.width, page.width - 24), height: min(size.width, page.width - 24) * 0.75)
+        let right = ink.bounds.maxX + 16 + size.width <= page.width - 12
+        let centre = right ? CGPoint(x: ink.bounds.maxX + 16 + size.width / 2, y: min(max(ink.bounds.midY, size.height / 2 + 12), page.height - size.height / 2 - 12))
+                           : CGPoint(x: min(max(ink.bounds.minX + size.width / 2, size.width / 2 + 12), page.width - size.width / 2 - 12),
+                                     y: min(ink.bounds.maxY + 16 + size.height / 2, page.height - size.height / 2 - 12))
+        addItem(.graph(graph), size: size, onPage: index, at: centre, actionName: String(localized: "Add Graph"))
+    }
+
+    func updateGraph(_ graph: FunctionGraph) {
+        updateSelectedItem(actionName: String(localized: "Edit Graph")) { item in
+            if item.graph != nil { item.content = .graph(graph) }
+        }
+    }
+
     // MARK: Today's events
 
     /// Prints the day's events on the current page as a text box, which can then be moved, restyled or deleted.
@@ -741,4 +767,14 @@ final class EditorSession {
         document.insertPages([.board(template: .dotted, color: paper.paperColor)], at: position, actionName: String(localized: "Add Whiteboard"))
         go(to: position)
     }
+}
+
+/// What caught handwriting can be turned into from its card's Convert menu.
+enum InkConversion: Equatable {
+    /// Typed text in a text box.
+    case text
+    /// Maths, read as TeX and typeset.
+    case math
+    /// A graph of the functions written.
+    case graph
 }

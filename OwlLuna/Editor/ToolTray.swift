@@ -77,6 +77,7 @@ struct ToolTray: View {
     @State private var hidden: Edge.Set = []
     @State private var editing: UUID?
     @State private var editingEraser = false
+    @State private var editingLasso = false
     @State private var customising = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -353,8 +354,12 @@ struct ToolTray: View {
 
     private var lassoButton: some View {
         let inHand = toolbox.choice == .lasso
-        return Button { take(.lasso, named: String(localized: "Lasso")) } label: { Label("Lasso", systemImage: "lasso") }
+        return Button { if inHand { editingLasso = true } else { take(.lasso, named: String(localized: "Lasso")) } } label: {
+            Label("Lasso", systemImage: toolbox.lassoShape.symbol)
+        }
             .buttonStyle(TrayIconStyle(isOn: inHand))
+            .panel("Lasso", isPresented: $editingLasso) { LassoOptions(toolbox: toolbox) }
+            .accessibilityValue(Text(toolbox.lassoShape.displayName))
             .accessibilityAddTraits(inHand ? .isSelected : [])
             .accessibilityIdentifier("editor.tools.lasso")
     }

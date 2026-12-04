@@ -2885,7 +2885,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
                 trackInkDrag()
             } else if draws {
                 setInkSelection([:])
-                overlay.begin(at: start)
+                overlay.begin(at: start, boxed: toolbox.lassoShape == .boxed)
                 overlay.add(point)
             }
         case .changed:
