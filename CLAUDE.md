@@ -8,9 +8,11 @@ ten minutes and more while its own system services start up, and it stays booted
 
 - **Use your own simulator.** Before booting one, see what is already up:
   `xcrun simctl list devices | grep Booted` and `pgrep -fl xcodebuild`. Never boot, shut down, reset or test on a
-  simulator another session booted. If none is free for you, create one
-  (`xcrun simctl create "Notes – <your session>" com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4 com.apple.CoreSimulator.SimRuntime.iOS-27-2`)
-  and keep it, shut down, for later runs. Its first boot is slow; later ones are quick.
+  simulator another session booted. Use the one named after your branch, and create it if it isn't there:
+  `xcrun simctl create "Notes – <your branch>" com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M4 com.apple.CoreSimulator.SimRuntime.iOS-27-0`
+  (on main: "Notes – main"). Never use one named after another branch, even when it is shut down: its owner may boot
+  it any moment. Keep yours, shut down, for later runs; its first boot is slow, later ones are quick. iOS 27.2's
+  simulator runtime crashed here on 2026-12-04; 27.0 works.
 - **One heavy job at a time.** If another session's `xcodebuild` or test run is going, wait or build only; don't start
   a simulator test run on top of it. Say in your report that the tests were skipped and why.
 - **Shut down what you booted, in the same turn.** When your simulator work is done (screenshots taken, tests run),
