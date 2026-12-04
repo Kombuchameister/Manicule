@@ -3,8 +3,8 @@ import CoreGraphics
 import CoreText
 import ImageIO
 
-// Generates the app icon sets, the Settings previews and docs/icon-sheet.png from Shared/OwlLunaArt.swift.
-// swiftc -O Scripts/AppIcon/*.swift Shared/OwlLunaArt.swift -o .build/make-icon && .build/make-icon OwlLuna/Assets.xcassets docs
+// Generates the app icon sets, the Settings previews and docs/icon-sheet.png from Shared/ManiculeArt.swift.
+// swiftc -O Scripts/AppIcon/*.swift Shared/ManiculeArt.swift -o .build/make-icon && .build/make-icon Manicule/Assets.xcassets docs
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("make-icon: \(message)\n".utf8))
@@ -98,12 +98,12 @@ func text(_ string: String, size: CGFloat, bold: Bool = false, color: CGColor, a
     CTLineDraw(line, ctx)
 }
 
-func sheet(_ icons: [OwlLunaTheme: [OwlLunaAppearance: CGImage]]) -> CGImage {
+func sheet(_ icons: [ManiculeTheme: [ManiculeAppearance: CGImage]]) -> CGImage {
     let margin: CGFloat = 56, nameWidth: CGFloat = 180, large: CGFloat = 224, gap: CGFloat = 28
     let small: [CGFloat] = [152, 120, 80, 58, 40]
     let rowHeight = large + 48, header: CGFloat = 132
     let width = margin * 2 + nameWidth + (large + gap) * 3 + small.reduce(0, +) + CGFloat(small.count - 1) * 24
-    let height = margin * 2 + header + rowHeight * CGFloat(OwlLunaTheme.allCases.count)
+    let height = margin * 2 + header + rowHeight * CGFloat(ManiculeTheme.allCases.count)
     let ctx = bitmap(Int(width), Int(height), opaque: true)
     ctx.setFillColor(rgb(0xF1EDE4))
     ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
@@ -118,7 +118,7 @@ func sheet(_ icons: [OwlLunaTheme: [OwlLunaAppearance: CGImage]]) -> CGImage {
         ctx.restoreGState()
     }
 
-    text("OwlLuna · app icon", size: 40, bold: true, color: ink, at: CGPoint(x: margin, y: height - margin - 40), in: ctx)
+    text("Manicule · app icon", size: 40, bold: true, color: ink, at: CGPoint(x: margin, y: height - margin - 40), in: ctx)
     let columns = ["Light", "Dark", "Tinted"]
     for (index, title) in columns.enumerated() {
         text(title.uppercased(), size: 17, color: secondary,
@@ -127,7 +127,7 @@ func sheet(_ icons: [OwlLunaTheme: [OwlLunaAppearance: CGImage]]) -> CGImage {
     text("HOME SCREEN SIZES, LIGHT (PX)", size: 17, color: secondary,
          at: CGPoint(x: margin + nameWidth + (large + gap) * 3, y: height - margin - header + 22), in: ctx)
 
-    for (row, theme) in OwlLunaTheme.allCases.enumerated() {
+    for (row, theme) in ManiculeTheme.allCases.enumerated() {
         let top = margin + header + rowHeight * CGFloat(row)
         text(theme.name, size: 30, bold: true, color: ink, at: CGPoint(x: margin, y: height - top - large / 2 - 10), in: ctx)
         guard let set = icons[theme] else { continue }
@@ -152,11 +152,11 @@ let catalog = URL(fileURLWithPath: arguments[1], isDirectory: true)
 let docs = URL(fileURLWithPath: arguments[2], isDirectory: true)
 
 let info: [String: Any] = ["author": "xcode", "version": 1]
-var rendered: [OwlLunaTheme: [OwlLunaAppearance: CGImage]] = [:]
-for theme in OwlLunaTheme.allCases {
+var rendered: [ManiculeTheme: [ManiculeAppearance: CGImage]] = [:]
+for theme in ManiculeTheme.allCases {
     let set = folder(catalog.appending(path: "\(theme.setName).appiconset"))
     var images: [[String: Any]] = []
-    for appearance in OwlLunaAppearance.allCases {
+    for appearance in ManiculeAppearance.allCases {
         let image = icon(theme, appearance)
         rendered[theme, default: [:]][appearance] = image
         let file = appearance == .light ? "\(theme.setName).png" : "\(theme.setName)-\(appearance.rawValue.capitalized).png"
@@ -176,4 +176,4 @@ for theme in OwlLunaTheme.allCases {
                "info": info], to: previews.appending(path: "Contents.json"))
 }
 write(sheet(rendered), to: folder(docs).appending(path: "icon-sheet.png"))
-print("make-icon: wrote \(OwlLunaTheme.allCases.count) icon sets, previews and \(docs.lastPathComponent)/icon-sheet.png")
+print("make-icon: wrote \(ManiculeTheme.allCases.count) icon sets, previews and \(docs.lastPathComponent)/icon-sheet.png")

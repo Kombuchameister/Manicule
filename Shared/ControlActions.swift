@@ -9,7 +9,7 @@ enum ControlRelay {
 
     static func post(_ action: String, to defaults: UserDefaults? = ControlRelay.defaults) {
         defaults?.set(action, forKey: key)
-        NotificationCenter.default.post(name: .owlLunaControlAction, object: nil)
+        NotificationCenter.default.post(name: .maniculeControlAction, object: nil)
     }
 
     /// The action waiting, if any. Taking it clears it, so it is carried out once.
@@ -21,7 +21,7 @@ enum ControlRelay {
 }
 
 extension Notification.Name {
-    static let owlLunaControlAction = Notification.Name("OwlLunaControlAction")
+    static let maniculeControlAction = Notification.Name("ManiculeControlAction")
 }
 
 struct QuickNoteControlIntent: AppIntent {

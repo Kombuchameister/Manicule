@@ -1,10 +1,10 @@
 // Signing for the app, its widgets and the tests. Put your own values in Signing.local.xcconfig, copied from Signing.local.xcconfig.example.
-DEVELOPMENT_TEAM = 7QU5DP6N9B
-BUNDLE_ID_PREFIX = com.owais
-APP_GROUP = group.$(BUNDLE_ID_PREFIX).OwlLuna
-ICLOUD_CONTAINER = iCloud.$(BUNDLE_ID_PREFIX).OwlLuna
-APP_ENTITLEMENTS = Config/OwlLuna-iCloud.entitlements
-MAC_APP_ENTITLEMENTS = Config/OwlLuna-iCloud-Mac.entitlements
+DEVELOPMENT_TEAM = BHC7FZU23P
+BUNDLE_ID_PREFIX = com.freyphilipp
+APP_GROUP = group.$(BUNDLE_ID_PREFIX).Manicule
+ICLOUD_CONTAINER = iCloud.$(BUNDLE_ID_PREFIX).Manicule
+APP_ENTITLEMENTS = Config/Manicule-iCloud.entitlements
+MAC_APP_ENTITLEMENTS = Config/Manicule-iCloud-Mac.entitlements
 APP_CODE_SIGN_STYLE = Automatic
 
 #include? "Signing.local.xcconfig"
