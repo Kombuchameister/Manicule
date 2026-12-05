@@ -121,10 +121,9 @@ struct SettingsChoiceRow<Value: Hashable, Options: View>: View {
                 .overlay { chip.strokeBorder(Color.hairline) }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
-                .contentShape(.hoverEffect, chip)
+                .hoverPlate(chip)
             }
             .buttonStyle(.plain)
-            .hoverEffect(.highlight)
             .accessibilityLabel(Text(title))
             .accessibilityValue(Text(value))
         }
@@ -198,7 +197,7 @@ struct SettingsRowButtonStyle: ButtonStyle {
                 .settingsRow()
                 .background { if configuration.isPressed { Color.well } }
                 .contentShape(Rectangle())
-                .hoverEffect(.highlight)
+                .hoverPlate()
         }
     }
 

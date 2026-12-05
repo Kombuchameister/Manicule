@@ -557,9 +557,9 @@ struct ShelfView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
+                .hoverPlate(RoundedRectangle.plate)
             }
             .buttonStyle(.plain)
-            .hoverEffect(.highlight)
             .accessibilityLabel(Text("Continue writing \(recent.title), page \(recent.currentPage + 1) of \(recent.pageCount)"))
             .accessibilityHint(Text("Opens at this page"))
         }
@@ -578,8 +578,8 @@ struct ShelfView: View {
                         }
                     }
                     .buttonStyle(ShelfListRowStyle(isSelected: false))
+                    .hoverPlate()
                     .overlay(alignment: .top) { ShelfRule() }
-                    .hoverEffect(.highlight)
                     .accessibilityLabel(Text(hit.label(in: record.title)))
                     .accessibilityHint(Text("Opens the notebook at this page"))
                 }

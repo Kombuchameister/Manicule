@@ -53,7 +53,6 @@ struct OnThisDayCard: View {
             }
         }
         .buttonStyle(DeskCardButtonStyle())
-        .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(memory.number.map { Text("\(memory.resurfaced.headline): \(notebookTitle), page \($0)") }
                             ?? Text("\(memory.resurfaced.headline) you started \(notebookTitle)"))

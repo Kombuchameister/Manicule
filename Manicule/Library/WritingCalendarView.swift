@@ -144,9 +144,9 @@ struct WritingCalendarView: View {
                             if isSelected { RoundedRectangle.plate.strokeBorder(Color.accentColor, lineWidth: 2).padding(3) }
                         }
                         .contentShape(Rectangle())
+                        .hoverPlate(RoundedRectangle.plate.inset(by: 3))
                 }
                 .buttonStyle(.plain)
-                .hoverEffect(.highlight)
                 .accessibilityLabel(dayLabel(date, pages: pages))
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             }

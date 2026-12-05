@@ -56,11 +56,10 @@ struct ManiculeToggleStyle: ToggleStyle {
                 .overlay { cloth.opacity(isOn ? 1 : 0) }
                 .overlay { if differentiate || UIAccessibility.isOnOffSwitchLabelsEnabled { marks } }
                 .overlay(alignment: isOn ? .trailing : .leading) { knobView.padding(3) }
+                .hoverPlate(track)
                 .opacity(isEnabled ? 1 : 0.5)
                 .frame(minWidth: 54, minHeight: 44)
                 .contentShape(Rectangle())
-                .contentShape(.hoverEffect, track)
-                .hoverEffect(.highlight)
                 .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84), value: isOn)
                 .animation(reduceMotion ? nil : Motion.quick, value: pressed)
         }

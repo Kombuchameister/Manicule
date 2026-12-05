@@ -42,10 +42,9 @@ struct ManiculeSegmentedPicker<Value: Hashable, Label: View>: View {
                         .padding(.vertical, wraps ? Space.x3 : (inBar ? 0 : Space.x1))
                         .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
                         .contentShape(Rectangle())
-                        .contentShape(.hoverEffect, RoundedRectangle.thumb.inset(by: inBar ? BarMetrics.inset + 3 : 4))
+                        .hoverPlate(RoundedRectangle.thumb.inset(by: inBar ? BarMetrics.inset + 3 : 4))
                 }
                 .buttonStyle(.plain)
-                .hoverEffect(.highlight)
                 .matchedGeometryEffect(id: option, in: thumb)
                 .modifier(BarLimit(active: inBar))
                 .accessibilityAddTraits(selected ? .isSelected : [])

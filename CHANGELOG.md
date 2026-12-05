@@ -28,6 +28,7 @@ Manicule began as a fork of [OwlLuna](https://github.com/owaisazmal/OwlLuna) aft
 
 ### Fixed
 
+- The highlight a hovering Apple Pencil or a pointer puts on a button no longer stays up after the Pencil is lifted away, under the camera or a card the button opened, or where the button stood before the bar moved it, and it now has the button's own outline. The app draws it itself in place of the system's.
 - Ask Your Notes answers from every page: imported PDFs, scanned pages and photos, handwriting, typed text and pictures. Before, it saw only pages the library had already read for search, so a PDF whose pages that never reached gave it nothing. Pages not yet read are read when you ask, for up to 15 seconds; the rest are read in the background, and the answer says how many it left out.
 - On an iPhone Duo, Ruler, Shapes and Handwriting to Text can be reached from a Tools plate after Lasso in the rail or in the band across the top. Its card has Ruler, Shapes, Handwriting to Text and Zoom Window, then Picture, Text Box, Sticker, Link and Study Tape, and the plate turns mustard while Ruler, Shapes or Handwriting to Text is on. The shapes stand in a column beside the rail, or in a row under the band. Before, these were only shortcuts in the tray, which the Duo doesn't have.
 - Closing a sheet in a notebook, such as the Whiteboard Guide or Pages, and tapping beside it straight away no longer drops you back to the library without saving. If iOS ever closes a notebook some other way, Manicule saves it first.

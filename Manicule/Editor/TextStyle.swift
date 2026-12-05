@@ -214,10 +214,9 @@ struct TextStylePanel: View {
                         .frame(minWidth: 44, minHeight: 44)
                         .background { if on { SegmentThumb() } }
                         .contentShape(Rectangle())
-                        .contentShape(.hoverEffect, RoundedRectangle.thumb.inset(by: 4))
+                        .hoverPlate(RoundedRectangle.thumb.inset(by: 4), behind: true)
                 }
                 .buttonStyle(.plain)
-                .hoverEffect(.highlight)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("editor.text.\(emphasis.rawValue)")
             }

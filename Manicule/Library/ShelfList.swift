@@ -149,8 +149,8 @@ struct NotebookCatalogueRow: View {
             }
         }
         .buttonStyle(CatalogueRowStyle(isSelected: isSelected))
+        .hoverPlate()
         .overlay(alignment: .bottom) { ShelfRule() }
-        .hoverEffect(.highlight)
     }
 
     private var filing: some View {
@@ -275,8 +275,8 @@ struct NotebookLedgerRow: View {
             }
         }
         .buttonStyle(ShelfListRowStyle(isSelected: isSelected))
+        .hoverPlate()
         .overlay(alignment: .top) { ShelfRule() }
-        .hoverEffect(.highlight)
     }
 }
 

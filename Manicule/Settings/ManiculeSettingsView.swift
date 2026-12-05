@@ -546,8 +546,8 @@ private struct Colophon: View {
                 .foregroundStyle(Color.ink)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
+                .hoverPlate(RoundedRectangle.plate)
             }
-            .hoverEffect(.highlight)
             .accessibilityIdentifier("settings.about.author")
         }
         .frame(maxWidth: 440)

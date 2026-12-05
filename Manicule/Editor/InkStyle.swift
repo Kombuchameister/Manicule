@@ -230,7 +230,7 @@ private struct BlotStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .hoverEffect(.highlight)
+            .hoverPlate(RoundedRectangle.plate, behind: true)
     }
 }
 

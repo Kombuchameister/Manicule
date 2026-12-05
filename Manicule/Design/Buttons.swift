@@ -58,8 +58,8 @@ struct ManiculeButtonStyle: ButtonStyle {
                 .background { if cloth { filled(pressed: pressed) } }
                 .modifier(Ground(kind: cloth ? .none : (inBar ? .plate : .board), shape: shape, pressed: pressed, flat: !isEnabled))
                 .scaleEffect(pressed && !reduceMotion ? 0.97 : 1)
-                .contentShape([.hoverEffect, .accessibility], shape)
-                .hoverEffect(.highlight)
+                .contentShape(.accessibility, shape)
+                .hoverPlate(shape)
                 .padding(.vertical, (44 - height) / 2)
                 .contentShape(Rectangle())
                 .animation(Motion.quick, value: pressed)
@@ -125,8 +125,7 @@ private extension View {
 
     /// An icon button's hover plate, its cap on text size, and its whole label for the Large Content Viewer.
     func iconFinish(showing label: ButtonStyleConfiguration.Label) -> some View {
-        contentShape(.hoverEffect, RoundedRectangle.plate.inset(by: BarMetrics.inset))
-            .hoverEffect(.highlight)
+        hoverPlate(RoundedRectangle.plate.inset(by: BarMetrics.inset))
             .dynamicTypeSize(...barTextLimit)
             .accessibilityShowsLargeContentViewer { label.labelStyle(.titleAndIcon) }
     }

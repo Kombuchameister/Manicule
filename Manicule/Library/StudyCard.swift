@@ -41,7 +41,6 @@ struct StudyCard: View {
             }
         }
         .buttonStyle(DeskCardButtonStyle())
-        .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(due.isEmpty ? Text("Flashcards: all caught up. \(detail)") : Text("Flashcards: \(due.count) cards to review"))
         .accessibilityHint(Text("Opens the cards to study"))

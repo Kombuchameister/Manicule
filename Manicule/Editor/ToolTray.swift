@@ -202,7 +202,7 @@ struct ToolTray: View {
             .foregroundStyle(Color.textSecondary)
             .frame(width: sideways ? Self.button : Self.grip, height: sideways ? Self.grip : Self.button)
             .contentShape(Rectangle())
-            .hoverEffect(.highlight)
+            .hoverPlate(RoundedRectangle.plate.inset(by: 1), behind: true)
             // In the window's space: the tray moves under the finger, so its own space would move with it.
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { move.changed($0.translation) }
@@ -446,10 +446,9 @@ private struct NewPenButtonStyle: ButtonStyle {
                 .overlay {
                     ToolSwatch.shape.strokeBorder(Color.ink.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 }
+                .hoverPlate(ToolSwatch.shape)
                 .frame(width: turned ? ToolTray.button : ToolTray.slot, height: turned ? ToolTray.slot : ToolTray.button)
                 .contentShape(Rectangle())
-                .contentShape(.hoverEffect, RoundedRectangle.plate.inset(by: 1))
-                .hoverEffect(.highlight)
                 .accessibilityShowsLargeContentViewer { configuration.label.labelStyle(.titleAndIcon) }
         }
     }

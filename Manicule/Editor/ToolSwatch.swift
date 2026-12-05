@@ -87,11 +87,10 @@ struct ToolSwatchButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .hoverPlate(ToolSwatch.shape)
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
             .frame(width: turned ? ToolTray.button : ToolTray.slot, height: turned ? ToolTray.slot : ToolTray.button)
             .contentShape(Rectangle())
-            .contentShape(.hoverEffect, RoundedRectangle.plate.inset(by: 1))
-            .hoverEffect(.highlight)
     }
 }
 
@@ -130,10 +129,9 @@ struct TrayIconStyle: ButtonStyle {
                     }
                 }
                 .overlay { if isOn { ToolSwatch.shape.strokeBorder(Color.accentColor, lineWidth: 2) } }
+                .hoverPlate(ToolSwatch.shape)
                 .frame(width: width, height: ToolTray.button)
                 .contentShape(Rectangle())
-                .contentShape(.hoverEffect, RoundedRectangle.plate.inset(by: 1))
-                .hoverEffect(.highlight)
                 // The tray stays one height; its options, opened from here, grow with the text size.
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .accessibilityShowsLargeContentViewer { configuration.label.labelStyle(.titleAndIcon) }

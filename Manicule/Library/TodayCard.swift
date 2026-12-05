@@ -210,7 +210,6 @@ struct TodayCard: View {
             }
         }
         .buttonStyle(DeskCardButtonStyle())
-        .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(todayIndex == nil ? Text("Start today's page in \(title)")
                             : isWritten ? Text("Today's page in \(title), \(dayText), written") : Text("Today's page in \(title), \(dayText)"))
@@ -268,7 +267,6 @@ struct StartJournalCard: View {
             }
         }
         .buttonStyle(DeskCardButtonStyle())
-        .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Start a daily journal"))
         .accessibilityHint(Text("Creates a journal and opens today's page"))
@@ -405,6 +403,7 @@ struct DeskCardButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
+            .hoverPlate(RoundedRectangle.plate)
             .animation(Motion.adaptive(Motion.quick, reduceMotion: reduceMotion), value: configuration.isPressed)
     }
 }

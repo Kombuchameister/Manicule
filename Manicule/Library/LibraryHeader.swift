@@ -71,9 +71,9 @@ struct WeekStrip: View {
                 .padding(.bottom, 1)
             }
             .contentShape(Rectangle())
+            .hoverPlate(RoundedRectangle.plate)
         }
         .buttonStyle(.plain)
-        .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(week.accessibilityLabel)
         .accessibilityHint(Text("Opens your writing calendar"))
@@ -152,9 +152,9 @@ struct WeekSummaryRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
+                .hoverPlate(RoundedRectangle.plate)
             }
             .buttonStyle(.plain)
-            .hoverEffect(.highlight)
             .accessibilityLabel(activity.week.accessibilityLabel)
             .accessibilityHint(Text("Opens your writing calendar"))
             .accessibilityIdentifier("writing.week")

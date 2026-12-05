@@ -223,10 +223,9 @@ struct TypeStrip: View {
                         .frame(minHeight: 44, maxHeight: .infinity)
                         .background { if on { SegmentThumb().padding(.vertical, 1) } }
                         .contentShape(Rectangle())
-                        .contentShape(.hoverEffect, RoundedRectangle.thumb.inset(by: 5))
+                        .hoverPlate(RoundedRectangle.thumb.inset(by: 5), behind: true)
                 }
                 .buttonStyle(.plain)
-                .hoverEffect(.highlight)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityShowsLargeContentViewer { Label(emphasis.title, systemImage: emphasis.rawValue) }
                 .accessibilityIdentifier("editor.type.\(emphasis.rawValue)")
@@ -358,8 +357,8 @@ private struct WordStyle: ButtonStyle {
                         RoundedRectangle.thumb.fill(Color.well).padding(3)
                     }
                 }
-                .contentShape([.hoverEffect, .accessibility], shape)
-                .hoverEffect(.highlight)
+                .contentShape(.accessibility, shape)
+                .hoverPlate(shape)
                 .padding(.vertical, BarMetrics.inset)
                 .contentShape(Rectangle())
         }

@@ -74,9 +74,9 @@ struct NotebookContents: View {
                 .frame(width: 44)
                 .frame(minHeight: 44, maxHeight: .infinity)
                 .contentShape(Rectangle())
+                .hoverPlate(RoundedRectangle.thumb.inset(by: 4), behind: true)
         }
         .buttonStyle(.plain)
-        .hoverEffect(.highlight)
         .accessibilityLabel(folded ? Text("Show Sections Under \(entry.title)") : Text("Hide Sections Under \(entry.title)"))
     }
 }

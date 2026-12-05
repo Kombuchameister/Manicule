@@ -184,6 +184,6 @@ private struct CardRowStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background { if configuration.isPressed { Color.well } }
-            .hoverEffect(.highlight)
+            .hoverPlate()
     }
 }

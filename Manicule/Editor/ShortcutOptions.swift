@@ -70,11 +70,11 @@ private struct ShortcutTag: View {
             .frame(minHeight: 32)
             .background(isShown ? Color.mustard : ToolSwatch.paper(onDark: false, night: night), in: shape)
             .overlay { shape.strokeBorder(Color.hairline, lineWidth: 1) }
+            .hoverPlate(shape)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(extra.title)
         .accessibilityAddTraits(isShown ? [.isButton, .isSelected] : .isButton)

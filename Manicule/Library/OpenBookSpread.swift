@@ -48,7 +48,7 @@ struct OpenBookSpread: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         }
         .buttonStyle(.plain)
-        .hoverEffect(.highlight)
+        .hoverPlate(RoundedRectangle.plate)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Continue writing \(title), page \(pageNumber) of \(record.pageCount)"))
         .accessibilityHint(Text("Opens at this page"))

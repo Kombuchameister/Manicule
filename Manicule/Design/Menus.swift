@@ -124,7 +124,7 @@ private struct SplitCloth<Label: View>: View {
         .fixedSize()
         .clipShape(RoundedRectangle.plate)
         .background { if isEnabled { ClothFill() } else { RoundedRectangle.plate.fill(Color.well) } }
-        .contentShape([.hoverEffect, .accessibility], RoundedRectangle.plate)
+        .contentShape(.accessibility, RoundedRectangle.plate)
         .padding(.vertical, beside ? (44 - BarMetrics.height) / 2 : 0)
         .contentShape(Rectangle())
         .modifier(BarLimit(active: true))
@@ -139,7 +139,7 @@ private struct ClothSegment: ButtonStyle {
         configuration.label
             .contentShape(Rectangle())
             .background { if configuration.isPressed { Color.black.opacity(scheme == .dark ? 0.12 : 0.16) } }
-            .hoverEffect(.highlight)
+            .hoverPlate()
             .animation(Motion.quick, value: configuration.isPressed)
     }
 }
@@ -420,7 +420,7 @@ private struct MenuRowBody: ButtonStyle {
             .background { if configuration.isPressed { Color.well } }
             .overlay(alignment: .leading) { if chosen { Rectangle().fill(Color.accentColor).frame(width: 3) } }
             .contentShape(Rectangle())
-            .hoverEffect(.highlight)
+            .hoverPlate()
             .accessibilityAddTraits(chosen ? .isSelected : [])
         }
     }

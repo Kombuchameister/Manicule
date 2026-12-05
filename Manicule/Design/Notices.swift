@@ -205,9 +205,9 @@ private struct NoticePlateStyle: ButtonStyle {
             .padding(.horizontal, Space.x3)
             .frame(minWidth: 44, minHeight: 34)
             .plate(in: RoundedRectangle.plate, pressed: configuration.isPressed)
+            .hoverPlate(RoundedRectangle.plate)
             .padding(.vertical, 5)
             .contentShape(Rectangle())
-            .hoverEffect(.highlight)
     }
 }
 

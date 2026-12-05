@@ -126,8 +126,7 @@ struct TabStrip: View {
             .accessibilityShowsLargeContentViewer { Label("Close \(title)", systemImage: "xmark") }
             .accessibilityIdentifier("tabs.close.\(title)")
         }
-        .contentShape(.hoverEffect, RoundedRectangle.thumb.inset(by: 4))
-        .hoverEffect(.highlight)
+        .hoverPlate(RoundedRectangle.thumb.inset(by: 4), behind: true)
         .overlay { if dropTarget == id, dragging != id { insertionRule(at: index, of: count) } }
         .heldMenu(Text(title), draggable: true) { menu(for: id, record: record, at: index, of: count) }
         .onDrag {

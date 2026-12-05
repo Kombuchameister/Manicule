@@ -266,7 +266,7 @@ private struct HomeCardStyle: ButtonStyle {
             }
         }
         .opacity(isEnabled ? 1 : 0.5)
-        .hoverEffect(.highlight)
+        .hoverPlate(RoundedRectangle.bar)
         .animation(Motion.quick, value: configuration.isPressed)
     }
 }

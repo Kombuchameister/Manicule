@@ -75,11 +75,11 @@ struct TagChipButton: View {
     var body: some View {
         Button(action: action) {
             TagChip(name: name, isChosen: isChosen, isMixed: isMixed, symbol: symbol)
+                .hoverPlate(RoundedRectangle.plate)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .hoverEffect(.highlight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(name)
         .accessibilityAddTraits(isChosen ? [.isButton, .isSelected] : .isButton)
