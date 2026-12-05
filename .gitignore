@@ -10,3 +10,4 @@ build/
 .build/
 Config/Signing.local.xcconfig
 docs/DEVICE-CHECKS.md
+.illuminate/
