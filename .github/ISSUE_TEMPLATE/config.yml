@@ -1,5 +1,5 @@
-# Blank issues stay on for what neither form fits, such as a correction to a translation.
-blank_issues_enabled: true
+# Bug reports only: the project takes no feature requests or contributions (see the README's Status).
+blank_issues_enabled: false
 contact_links:
   - name: Getting started and privacy
     url: https://github.com/Kombuchameister/NotetakingApp#readme

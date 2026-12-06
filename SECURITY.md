@@ -33,6 +33,6 @@ Not security problems:
 
 ## What happens next
 
-Manicule has one developer, working on it alongside other things. Expect a first reply within two weeks. You'll hear how it's going in the report, and before anything is made public.
+Manicule is a personal project with one developer and no maintenance schedule, so there's no promised reply time. Reports are read, and you'll hear in the report how it's going, and before anything is made public.
 
 Please keep the problem private until a fix is out. If you'd like credit in the advisory, say how you'd like to be named.

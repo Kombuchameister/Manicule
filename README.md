@@ -2,28 +2,31 @@
 
 [![CI](https://github.com/Kombuchameister/NotetakingApp/actions/workflows/ci.yml/badge.svg)](https://github.com/Kombuchameister/NotetakingApp/actions/workflows/ci.yml)
 
-**A free, open-source handwritten notes app for iPad, iPhone and Mac. No subscriptions, no ads, no tracking.**
+**Work it out by hand, with an assistant that reads the page and does the grunt work. A free, open-source notes app for iPad, iPhone and Mac.**
 
-Manicule is built only on Apple frameworks (SwiftUI, PencilKit, PDFKit, Vision, SwiftData), with no third-party packages. Your notes stay on your device, with a copy in your own private iCloud storage if you turn sync on. The one exception is the assistant: if you connect an AI provider, what you ask it about goes to that provider (see [Privacy](#privacy)).
+Manicule is for scientists, engineers and students who still think best with a pen: deriving, sketching, checking units, filling a page with an expansion. The assistant sits beside the page like a colleague at the next desk. You write; it looks at what you wrote when you ask, and answers straight away: the integral done, the algebra checked, the sign error found, a graph or a diagram drawn. You keep the parts you want and wipe the rest.
 
-## Where it comes from
+There is no subscription and no Manicule account. You connect your own AI provider and pay it directly, or use none at all; without one, Manicule is a complete handwriting app on its own.
 
-Manicule began as a fork of [OwlLuna](https://github.com/owaisazmal/OwlLuna) by Owais Khan, and has grown its own way since: a live assistant that reads along and answers beside your notes, Ask Your Notes, handwritten maths to TeX, function graphs and more. OwlLuna's MIT license and copyright notice come with it, in [LICENSE](LICENSE) and in the app's Settings › About › Acknowledgements.
-
-A manicule is the little pointing hand ☞ readers once drew in the margins of books: *look here, this matters*.
-
-To build it yourself, see [Getting started](#getting-started).
-
-## Features
-
-### Assistant
+## The assistant
 
 On iPad and iPhone (not in the Mac build):
 
-- A live assistant that reads along as you write and answers beside your notes, by voice or in a panel. Its answers sit on a layer of their own that you keep or dismiss.
-- Ask Your Notes: questions answered from your notebooks, naming the model that answered.
-- Handwritten maths to TeX.
-- Bring your own provider in Settings: Gemini, the OpenAI API, Claude (Anthropic) or any OpenAI-compatible service. Keys are kept in the device's keychain.
+- **Talk to it about the page.** Start a session and ask out loud. It sees still pictures of the page, never your camera, and looks again when you ask about something new. Box an area to keep it to the part you mean, or turn on Follow My Writing and it keeps up as you go.
+- **Answers in TeX, beside your ink.** Working and results appear in a floating panel as typeset maths, one step per line. The panel moves, folds and resizes, and can be pushed partly off the screen to leave you the page.
+- **It writes on the page only when you ask.** Formulas, notes, arrows, boxes and highlights go in red on a layer of their own, on free space below or beside your writing and never over it. Keep a mark and it takes the colour you chose; dismiss it and it's gone.
+- **Graphs and figures.** Ask for a plot and you get a real graph of the function that you can move and edit. Ask for a figure and it draws free-body diagrams, circuits, constructions, or solids in 3D with their hidden edges dashed.
+- **Think Harder.** For a problem the voice model shouldn't rush, it hands the question to a stronger reasoning model (Gemini Pro, a model on your ChatGPT plan, or your chat model) and puts the full answer in the panel or on the page.
+- **Ask Your Notes.** Questions answered from your notebooks and imported PDFs, with the sources, and the model that answered named.
+- **Handwritten maths to TeX.** Lasso an equation and get its LaTeX.
+- **Tutor mode, if you want it.** By default the assistant gives results. Switch its style to Tutor in Settings and it guides you with hints and questions before giving the answer.
+- **Your provider, your key.** The live assistant runs on Gemini Live, OpenAI's Realtime API or another Realtime-compatible server (such as xAI's Grok voice). Ask Your Notes works with Gemini, the OpenAI API, Claude (Anthropic), a ChatGPT plan, any OpenAI-compatible server (OpenRouter, Ollama, LM Studio and others), or Apple's on-device model. Keys stay in the device's keychain, and requests go straight from your device to the provider.
+
+## Everything else
+
+Manicule is built only on Apple frameworks (SwiftUI, PencilKit, PDFKit, Vision, SwiftData), with no third-party packages, no ads and no tracking. Your notes stay on your device, with a copy in your own private iCloud storage if you turn sync on. The one exception is the assistant: if you connect an AI provider, what you ask it about goes to that provider (see [Privacy](#privacy)).
+
+To build it yourself, see [Getting started](#getting-started).
 
 ### Writing
 
@@ -93,7 +96,7 @@ On iPad and iPhone (not in the Mac build):
 
 ### Everywhere else
 
-- English, Spanish, French and German. The translations are machine-made and not yet checked by native speakers; corrections are welcome.
+- English, Spanish, French and German. The translations are machine-made and not yet checked by native speakers.
 - Home Screen and Lock Screen widgets, Control Center buttons, and Shortcuts and Siri.
 
 ## Requirements
@@ -165,9 +168,15 @@ The main decisions, with measurements, are in [docs/ARCHITECTURE.md](docs/ARCHIT
 - **One document per notebook.** Every window shares it. Closing waits for recordings, imports and the last save, and a failed save keeps the editor open.
 - **The index is a cache.** SwiftData indexes the library for sorting and search, and can always be rebuilt from the manifests.
 
-## Contributing
+## Where it comes from
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Bugs and feature requests go in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues). Questions and ideas can go there too. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+Manicule began as a fork of [OwlLuna](https://github.com/owaisazmal/OwlLuna) by Owais Khan, and has grown its own way since, most of all with the assistant. OwlLuna's MIT license and copyright notice come with it, in [LICENSE](LICENSE) and in the app's Settings › About › Acknowledgements.
+
+A manicule is the little pointing hand ☞ readers once drew in the margins of books: *look here, this matters*.
+
+## Status
+
+Manicule is a personal project, shared as it is. It isn't maintained on any schedule, and pull requests aren't accepted. You're welcome to fork it and make it your own; that's what the MIT license is for. Bug reports in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues) are read, but there's no promise of a fix. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

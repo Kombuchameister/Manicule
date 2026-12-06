@@ -11,3 +11,7 @@ build/
 Config/Signing.local.xcconfig
 docs/DEVICE-CHECKS.md
 .illuminate/
+
+# Notes for coding agents on this Mac; kept local, out of the public repo.
+CLAUDE.md
+AGENTS.md
