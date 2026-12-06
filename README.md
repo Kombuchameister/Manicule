@@ -1,3 +1,5 @@
+<img src="docs/logo.png" alt="Manicule's app icon: a pointing hand with a spark at its fingertip" width="128" align="right">
+
 # Manicule
 
 [![CI](https://github.com/Kombuchameister/Manicule/actions/workflows/ci.yml/badge.svg)](https://github.com/Kombuchameister/Manicule/actions/workflows/ci.yml)
