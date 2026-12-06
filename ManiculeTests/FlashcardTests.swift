@@ -23,6 +23,20 @@ final class FlashcardTests: XCTestCase {
         Flashcard(front: CardSide(text: question), back: CardSide(text: answer), now: monday, calendar: calendar)
     }
 
+    /// A review, a restore and a sync each read the file, merge and write it back. Done at once from many threads, none
+    /// writes over cards another has just added.
+    func testCardsWrittenFromManyPlacesAtOnceAreAllKept() async throws {
+        let root = temporaryRoot(self)
+        let package = root.package(try await makeNotebook(root).id)
+        let cards = (0..<40).map { card("Q\($0)", "A") }
+        await withTaskGroup(of: Void.self) { group in
+            for card in cards {
+                group.addTask { try? CardFiles.save(CardFiles.Deck(cards: [card]), to: package) }
+            }
+        }
+        XCTAssertEqual(Set(CardFiles.read(package).cards.map(\.id)), Set(cards.map(\.id)))
+    }
+
     private var tenDayCard: Flashcard {
         var card = card("Q", "A")
         card.interval = 10

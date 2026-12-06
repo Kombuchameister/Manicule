@@ -941,10 +941,18 @@ enum LibrarySync {
                     if try isPresent(CardFiles.imageURL(name, in: package)) { try copy(CardFiles.imageURL(name, in: package), over: CardFiles.imageURL(name, in: herePackage)) }
                 }
             }
-            if changesThere {
-                try CardFiles.write(merged, to: herePackage)
-            } else {
-                try coordinated(reading: thereFile) { try copy($0, over: hereFile) }
+            // Under the lock a review's writes take. A card answered since the file here was read is kept, and goes up
+            // with the next pass.
+            try CardFiles.withFileLock {
+                let now = fileManager.fileExists(atPath: hereFile.path(percentEncoded: false)) ? try Data(contentsOf: hereFile) : nil
+                if now != hereData {
+                    guard let current = deck(now) else { return }
+                    try CardFiles.write(current.merged(with: merged), to: herePackage)
+                } else if changesThere {
+                    try CardFiles.write(merged, to: herePackage)
+                } else {
+                    try coordinated(reading: thereFile) { try copy($0, over: hereFile) }
+                }
             }
         }
         if changesThere {

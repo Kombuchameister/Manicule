@@ -361,18 +361,23 @@ extension LibraryBackup {
     /// clippings. Returns whether the library's cards changed.
     fileprivate static func addCards(from backup: URL, to package: URL) throws -> Bool {
         let fileManager = FileManager.default
-        let incoming = CardFiles.read(backup), current = CardFiles.read(package)
-        guard !incoming.isReadOnly, !current.isReadOnly else { return false }
-        let merged = current.merged(with: incoming)
-        guard merged != current else { return false }
-        for name in merged.clippings {
-            let source = CardFiles.imageURL(name, in: backup), target = CardFiles.imageURL(name, in: package)
-            guard !fileManager.fileExists(atPath: target.path(percentEncoded: false)), fileManager.fileExists(atPath: source.path(percentEncoded: false)) else { continue }
-            try fileManager.createDirectory(at: CardFiles.directory(in: package), withIntermediateDirectories: true)
-            try fileManager.moveItem(at: source, to: target)
+        let incoming = CardFiles.read(backup)
+        guard !incoming.isReadOnly else { return false }
+        // Under the lock a review's writes take, so a card answered while the restore runs is neither lost nor loses these.
+        return try CardFiles.withFileLock {
+            let current = CardFiles.read(package)
+            guard !current.isReadOnly else { return false }
+            let merged = current.merged(with: incoming)
+            guard merged != current else { return false }
+            for name in merged.clippings {
+                let source = CardFiles.imageURL(name, in: backup), target = CardFiles.imageURL(name, in: package)
+                guard !fileManager.fileExists(atPath: target.path(percentEncoded: false)), fileManager.fileExists(atPath: source.path(percentEncoded: false)) else { continue }
+                try fileManager.createDirectory(at: CardFiles.directory(in: package), withIntermediateDirectories: true)
+                try fileManager.moveItem(at: source, to: target)
+            }
+            try CardFiles.write(merged, to: package)
+            return true
         }
-        try CardFiles.write(merged, to: package)
-        return true
     }
 }
 

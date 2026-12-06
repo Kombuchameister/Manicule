@@ -167,7 +167,7 @@ The main decisions, with measurements, are in [docs/ARCHITECTURE.md](docs/ARCHIT
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Bugs and feature requests go in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues). Questions, ideas and anything else go in [GitHub Discussions](https://github.com/Kombuchameister/NotetakingApp/discussions). Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Bugs and feature requests go in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues). Questions and ideas can go there too. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

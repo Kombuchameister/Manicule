@@ -199,12 +199,20 @@ final class ChatGPTSignIn: NSObject, ASWebAuthenticationPresentationContextProvi
     private var session: ASWebAuthenticationSession?
     private var listener: NWListener?
     private var waiting: CheckedContinuation<String, Error>?
+    /// The window the sign-in sheet shows over, chosen before it starts.
+    private var anchor: ASPresentationAnchor?
 
     func signIn() async throws -> ChatGPTAuth.Tokens {
         let state = ChatGPTAuth.randomState(), pkce = ChatGPTAuth.PKCE.make()
         defer { finish() }
         let code = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             waiting = continuation
+            // The key window, or else a new one in the app's scene: a window made without a scene is deprecated on the Mac.
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first.map({ UIWindow(windowScene: $0) }) else {
+                return resume(.failure(ChatGPTAuth.Failure(message: "The sign-in sheet needs a window to open over.")))
+            }
+            anchor = window
             do {
                 try listen(state: state)
             } catch {
@@ -283,10 +291,11 @@ final class ChatGPTSignIn: NSObject, ASWebAuthenticationPresentationContextProvi
         listener = nil
         session?.cancel()
         session = nil
+        anchor = nil
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        guard let anchor else { preconditionFailure("signIn() chooses the window before the sheet starts") }
+        return anchor
     }
 }
