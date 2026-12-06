@@ -23,7 +23,9 @@ struct TutorSettingsSection: View {
     @FocusState private var keyFocused: Bool
 
     var body: some View {
-        SettingsSection("Assistant", note: "The assistant talks with you about the page on screen, using Google's Gemini 4 Live, OpenAI's Realtime API, or another server that speaks the Realtime protocol, such as xAI's Grok voice at wss://api.x.ai/v1/realtime. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger model that thinks them through, which can take a minute or two: a Gemini model on the same key, or a model you choose on your ChatGPT Plus or Pro plan (GPT-6.2 Sol at high reasoning unless you pick another), counted against that plan's limits.") {
+        SettingsSection("Assistant", note: ChatGPTAuth.isOffered
+                        ? "The assistant talks with you about the page on screen, using Google's Gemini 4 Live, OpenAI's Realtime API, or another server that speaks the Realtime protocol, such as xAI's Grok voice at wss://api.x.ai/v1/realtime. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger model that thinks them through, which can take a minute or two: a Gemini model on the same key, or a model you choose on your ChatGPT Plus or Pro plan (GPT-6.2 Sol at high reasoning unless you pick another), counted against that plan's limits."
+                        : "The assistant talks with you about the page on screen, using Google's Gemini 4 Live, OpenAI's Realtime API, or another server that speaks the Realtime protocol, such as xAI's Grok voice at wss://api.x.ai/v1/realtime. It sees still pictures of the page, not your camera. As Assistant it answers directly, like a colleague; as Tutor it guides you with hints and questions before giving answers. Get a key at aistudio.google.com/apikey; it stays in this iPad's keychain. On Gemini's free tier, Google may use what you send to improve its products. With Think Harder on, the assistant hands hard problems to a stronger model that thinks them through, which can take a minute or two: a Gemini model on the same key, or the model Ask Your Notes uses when that is OpenAI, Claude or another server.") {
             VStack(alignment: .leading, spacing: Space.x2) {
                 Text(hasKey ? "Gemini API Key: saved" : "Gemini API Key")
                 HStack(spacing: Space.x2) {
@@ -112,7 +114,7 @@ struct TutorSettingsSection: View {
 
     /// The thinker in use: a chat model no longer offered shows as the provider it stood for.
     private var shownThinker: TutorSettings.Thinker {
-        thinker == .chatModel && !TutorSettings.Thinker.offered.contains(.chatModel) ? TutorSettings.thinker : thinker
+        TutorSettings.Thinker.offered.contains(thinker) ? thinker : TutorSettings.thinker
     }
 
     /// Signed in to ChatGPT, with which plan, or a button to sign in.

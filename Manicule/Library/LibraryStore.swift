@@ -55,6 +55,8 @@ final class LibraryStore {
     @ObservationIgnored var onPermanentlyDeleted: (([UUID]) -> Void)?
     /// Called after every change to the index made on this device, so a sync can follow it.
     @ObservationIgnored var onIndexSaved: (() -> Void)?
+    /// Called when notebooks are locked or unlocked here, so the widgets drop a locked one's title and cover at once.
+    @ObservationIgnored var onLocksChanged: (() -> Void)?
     /// Called when the words read from a notebook change.
     @ObservationIgnored var onSearchTextChanged: ((UUID) -> Void)?
     /// Called with this device's journal when it gave way to one begun earlier on another device.
@@ -341,6 +343,7 @@ final class LibraryStore {
     func setLocked(_ locked: Bool, for records: [NotebookRecord]) {
         changeLibraryState(records, index: { $0.isLocked = locked }) { $0.isLocked = locked }
         searchVersion &+= 1
+        onLocksChanged?()
     }
 
     func setTags(_ tags: [String], for records: [NotebookRecord]) {
@@ -972,9 +975,15 @@ extension LibraryStore {
         for document in DocumentRegistry.shared.openDocuments where !(await document.flush()) { unsaved.append(document.title) }
         guard unsaved.isEmpty else { throw LibraryBackup.Failure.unsaved(unsaved) }
         await finishWritingShelves()
+        // A title, folder or lock just changed on a closed notebook goes in as it is now, not as it was.
+        await finishWritingNotebooks()
         let root = root, journal = dailyJournal?.id, holdsLocked = hasLockedNotebooks
-        let url = try await Task.detached(priority: .userInitiated) { try LibraryBackup.create(root: root, journal: journal) }.value
-        if holdsLocked || hasLockedNotebooks { backupsHoldingLocked.insert(url) }
+        // The backup is made from the packages on disk, so their own locks count too, such as one a sync brought in
+        // that the index hasn't taken in yet.
+        let (url, packagesLocked) = try await Task.detached(priority: .userInitiated) {
+            (try LibraryBackup.create(root: root, journal: journal), LibraryBackup.holdsLockedNotebook(root: root))
+        }.value
+        if holdsLocked || packagesLocked || hasLockedNotebooks { backupsHoldingLocked.insert(url) }
         return url
     }
 
@@ -982,12 +991,17 @@ extension LibraryStore {
     /// locked notebooks in full, so with any in the library, or in `made` when it was written, this first asks what
     /// opening one would. Nil when refused.
     func backupToShare(_ made: URL? = nil) async throws -> URL? {
-        if hasLockedNotebooks || made.map(backupsHoldingLocked.contains) == true {
+        func mayShare() async throws -> Bool {
             guard NotebookLock.shared.isAvailable else { throw LibraryBackup.Failure.needsPasscode }
-            guard await NotebookLock.shared.confirm(String(localized: "Back up your library, including locked notebooks")) else { return nil }
+            return await NotebookLock.shared.confirm(String(localized: "Back up your library, including locked notebooks"))
         }
+        let asked = hasLockedNotebooks || made.map(backupsHoldingLocked.contains) == true
+        if asked { guard try await mayShare() else { return nil } }
         if let made { return made }
-        return try await makeBackup()
+        let url = try await makeBackup()
+        // The packages on disk may hold a lock the index doesn't know of yet, such as one a sync just brought in.
+        if !asked, backupsHoldingLocked.contains(url) { guard try await mayShare() else { return nil } }
+        return url
     }
 
     /// Notebooks, folders or stickers were changed on disk by something other than this store (a sync): read them again.

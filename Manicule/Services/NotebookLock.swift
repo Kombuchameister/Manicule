@@ -97,9 +97,11 @@ final class NotebookLock {
 }
 
 extension LibraryStore {
-    /// Whether any notebook is locked, ones in Recently Deleted included: a backup holds those too.
+    /// Whether any notebook is locked, ones in Recently Deleted included: a backup holds those too. When the index can't
+    /// be asked, the answer is yes, since a backup is made from the packages on disk whatever the index says.
     var hasLockedNotebooks: Bool {
-        ((try? context.fetch(FetchDescriptor<NotebookRecord>(predicate: #Predicate { $0.isLocked }))) ?? []).isEmpty == false
+        guard let locked = try? context.fetchCount(FetchDescriptor<NotebookRecord>(predicate: #Predicate { $0.isLocked })) else { return true }
+        return locked > 0
     }
 
     /// Locks a notebook, or takes its lock off, once whoever is holding the iPad has shown it is theirs.

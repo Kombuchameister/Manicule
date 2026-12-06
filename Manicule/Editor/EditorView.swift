@@ -1762,11 +1762,11 @@ fileprivate struct EditorContent: View {
             Button { enter(.finding) } label: { Label("Find in Notebook…", systemImage: "magnifyingglass") }
             if AIFeatures.areAvailable {
                 Button {
-                    let id = document.id
+                    let id = document.id, library = store
                     askingNotes = NotesChatTarget(chat: NotesChat(scope: document.title.orUntitled,
                                                                   notebooks: [(id: id, title: document.title.orUntitled, edited: nil)],
-                                                                  root: document.package.root) { [weak store] notebook, text in
-                        store?.updateSearchText(text, for: notebook)
+                                                                  root: document.package.root) { [weak library] notebook, text in
+                        library?.updateSearchText(text, for: notebook)
                     })
                 } label: { Label("Ask This Notebook…", systemImage: "sparkles") }
                 .accessibilityIdentifier("editor.more.ask")

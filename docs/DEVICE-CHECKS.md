@@ -366,7 +366,7 @@ Expect: Manicule is offered where PDFs are shared. A shared PDF, or one dropped 
 
 Sharing from Files to Manicule on the iPad Pro 11-inch simulator (iOS 27.0) made the notebook, emptied the inbox and left the file in Files. The card has only had a stand-in share (`-sharePDF`) on the simulator. The drops haven't been tried outside unit tests.
 
-For [issue 26](https://github.com/Kombuchameister/NotetakingApp/issues/26), also run the checks in [PDF-IMPORT-26.md](PDF-IMPORT-26.md#device-checks-still-needed): an iCloud PDF whose download was removed, the same offline, and a retry once it can be reached.
+For [issue 26](https://github.com/Kombuchameister/NotetakingApp/issues/26), also check an iCloud PDF whose download was removed, the same offline, and a retry once it can be reached.
 
 ## SVG export
 

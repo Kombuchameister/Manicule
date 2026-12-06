@@ -32,7 +32,10 @@ enum CardFiles {
 
     static func file(in package: URL) -> URL { package.appending(path: "cards.json") }
     static func directory(in package: URL) -> URL { package.appending(path: "cards", directoryHint: .isDirectory) }
-    static func imageURL(_ name: String, in package: URL) -> URL { directory(in: package).appending(path: name) }
+    /// A clipping's file. A name in `cards.json` that isn't a plain file name resolves to one that is never there.
+    static func imageURL(_ name: String, in package: URL) -> URL {
+        directory(in: package).appending(path: NotebookPackage.isPlainFileName(name) ? name : NotebookPackage.rejectedFileName)
+    }
 
     private static var encoder: JSONEncoder {
         let encoder = JSONEncoder()

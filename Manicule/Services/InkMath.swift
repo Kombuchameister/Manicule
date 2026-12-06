@@ -33,17 +33,16 @@ enum InkMath {
             return Reading(latex: scripted, functions: MathExpression.functions(in: scripted), model: "Scripted")
         }
         #endif
-        let providers = AISettings.mathProviders
-        guard !providers.isEmpty else {
-            throw AIFailure(message: String(localized: "Reading maths needs a model that sees pictures. Add a Gemini, OpenAI or Anthropic key, or sign in to ChatGPT, in Settings."))
+        guard let provider = AISettings.mathProvider else {
+            throw AIFailure(message: String(localized: "Reading maths needs the provider chosen under Read Maths With in Settings › AI Models to be set up first."))
         }
         let shots = await Task.detached(priority: .userInitiated) { Self.pictures(of: pieces) }.value
         guard !shots.isEmpty else { throw AIFailure(message: String(localized: "There's no ink to read.")) }
         let note = shots.count > 1 ? "The \(shots.count) pictures are parts of the same notes, in order." : "Read the handwriting in the picture."
         let messages = [AIMessage(role: .user, text: note, pictures: shots)]
-        // A busy model (Gemini's "high demand", a rate limit, a dropped connection) is asked once more after a pause when
-        // it is the only one; otherwise the next provider that is set up is asked straight away.
-        let attempts = providers.count == 1 ? [providers[0], providers[0]] : providers
+        // A busy model (Gemini's "high demand", a rate limit, a dropped connection) is asked once more after a pause. Only
+        // the chosen provider is ever asked.
+        let attempts = [provider, provider]
         var failures: [(AIProvider, Error)] = []
         for (index, provider) in attempts.enumerated() {
             try Task.checkCancellation()

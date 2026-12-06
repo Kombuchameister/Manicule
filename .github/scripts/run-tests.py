@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Usage: run-tests.py <name> [--beautify] --select "<-only-testing and -skip-testing flags>" [-- <more xcodebuild flags>]
 # Runs the selection on $SIMULATOR_UDID from $XCTESTRUN. A run that fails has its failed tests run once more in a fresh
-# test runner on a rebooted simulator, and fails the step only if they fail again. Leaves <name>-1 and <name>-2 in $RUNNER_TEMP.
+# test runner on a rebooted simulator, and fails the step only if they fail again. A run cut short (a test that started
+# and never finished) has the whole selection run again, since the tests after it never ran. Leaves <name>-1 and <name>-2 in $RUNNER_TEMP.
 
 import os
 import re
@@ -32,7 +33,7 @@ def run(name, attempt, selection, options, beautify):
     return done.returncode == 0, log
 
 
-def failed_tests(log):
+def last_states(log):
     # The last word on each test: one that passed on xcodebuild's own retry has passed, one cut short has not.
     last = {}
     with open(log, errors="replace") as lines:
@@ -40,7 +41,7 @@ def failed_tests(log):
             if match := TEST_CASE.search(line):
                 target, suite, test, state = match.groups()
                 last[f"{target}/{suite}/{test}"] = state
-    return [test for test, state in last.items() if state in ("started", "failed")]
+    return last
 
 
 def reboot():
@@ -62,8 +63,10 @@ def main():
     passed, log = run(name, 1, selection, options, beautify)
     if passed:
         return 0
-    failed = failed_tests(log)
-    some = 0 < len(failed) <= MOST
+    states = last_states(log)
+    failed = [test for test, state in states.items() if state in ("started", "failed")]
+    cut_short = any(state == "started" for state in states.values())
+    some = 0 < len(failed) <= MOST and not cut_short
     again = [f"-only-testing:{test}" for test in failed] if some else selection
     what = ", ".join(test.split("/", 1)[1] for test in failed) if some else "the whole selection"
     print(f"::warning title={name} run again::The first run failed, so these run once more in a fresh test runner "

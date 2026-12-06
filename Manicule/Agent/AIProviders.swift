@@ -22,6 +22,9 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
+    /// The providers this build offers: the ChatGPT plan only where it is built in.
+    static var offered: [AIProvider] { allCases.filter { $0 != .chatGPT || ChatGPTAuth.isOffered } }
+
     var title: String {
         switch self {
         case .gemini: String(localized: "Gemini")
@@ -60,7 +63,7 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .gemini, .openAI, .anthropic: AIKeys.read(self) != nil
         case .custom: AISettings.customBaseURL != nil && !AISettings.model(for: .custom).isEmpty
-        case .chatGPT: ChatGPTAuth.saved != nil
+        case .chatGPT: ChatGPTAuth.isOffered && ChatGPTAuth.saved != nil
         case .onDevice: StudyGuide.status == .ready
         }
     }
@@ -128,19 +131,15 @@ enum AISettings {
         UserDefaults.standard.string(forKey: chatProviderKey).flatMap(AIProvider.init) ?? .gemini
     }
 
-    /// Who reads handwritten maths first: the one chosen (the ChatGPT plan unless another is), if it is set up.
-    static var mathProvider: AIProvider? { mathProviders.first }
+    /// Who reads handwritten maths when none is chosen: the ChatGPT plan where the build offers it, as it reads maths best
+    /// and isn't throttled like Gemini's free tier; Gemini otherwise.
+    static var defaultMathProvider: AIProvider { ChatGPTAuth.isOffered ? .chatGPT : .gemini }
 
-    /// Every provider that can read handwritten maths, in the order to ask them: the one chosen, the chat provider, then
-    /// the rest. When one is busy or fails, the next is asked.
-    static var mathProviders: [AIProvider] {
-        // The ChatGPT plan reads maths best and isn't throttled like Gemini's free tier, so it is asked first by default.
-        let chosen = UserDefaults.standard.string(forKey: mathProviderKey).flatMap(AIProvider.init) ?? .chatGPT
-        var order: [AIProvider] = []
-        for provider in [chosen, chatProvider].compactMap({ $0 }) + AIProvider.allCases where !order.contains(provider) {
-            order.append(provider)
-        }
-        return order.filter { $0.seesPictures && $0.isConfigured }
+    /// Who reads handwritten maths: the one chosen, and no other, so handwriting never goes to (or is charged by) a
+    /// provider that wasn't picked for it. Nil until that one is set up.
+    static var mathProvider: AIProvider? {
+        let chosen = UserDefaults.standard.string(forKey: mathProviderKey).flatMap(AIProvider.init) ?? defaultMathProvider
+        return chosen.seesPictures && chosen.isConfigured ? chosen : nil
     }
 
     /// The model set for a provider, or its default.

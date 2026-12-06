@@ -187,9 +187,10 @@ enum NotesRetrieval {
     }
 
     /// The passages that bear on `question`, best first, until `budget` characters of them are taken. Each long passage
-    /// is cut to the part about the question. With nothing in the notes matching, the first passages are given instead,
-    /// so a question like "what did I write lately?" still has notes to go on.
-    static func best(_ passages: [NotePassage], for question: String, budget: Int) -> [NotePassage] {
+    /// is cut to the part about the question. With nothing in the notes matching, the first passages are given instead
+    /// only when asking `broadly` (about one notebook), so a question like "what did I write lately?" still has notes to
+    /// go on; across the library a question that matches nothing sends nothing, rather than notes it isn't about.
+    static func best(_ passages: [NotePassage], for question: String, budget: Int, broadly: Bool = true) -> [NotePassage] {
         let asked = Array(Set(terms(question)))
         let documents = passages.map { terms($0.text) }
         let count = Double(max(documents.count, 1))
@@ -212,7 +213,7 @@ enum NotesRetrieval {
             return (index, score + Double(asked.filter(title.contains).count) * 0.8)
         }
         let matching = scored.filter { $0.score > 0 }.sorted { $0.score > $1.score }
-        let order = matching.isEmpty ? scored.map(\.index) : matching.map(\.index)
+        let order = matching.isEmpty ? (broadly ? scored.map(\.index) : []) : matching.map(\.index)
         var taken: [NotePassage] = [], used = 0
         for index in order {
             var passage = passages[index]
@@ -336,16 +337,30 @@ final class NotesChat {
         self.onIndexed = onIndexed
     }
 
-    /// The notebooks asked about changed, as the library's do: they are read again before the next question.
+    /// The notebooks asked about changed, as the library's do: they are read again before the next question. A notebook
+    /// that left (locked or deleted) takes its passages with it, and the conversation from its first use on, since a later
+    /// answer may repeat what an earlier one said about it.
     func update(notebooks: [NotesRetrieval.Notebook]) {
         guard notebooks.map(\.id) != self.notebooks.map(\.id) || notebooks.map(\.edited) != self.notebooks.map(\.edited) else { return }
+        let gone = Set(self.notebooks.map(\.id)).subtracting(notebooks.map(\.id))
         self.notebooks = notebooks
         readAt = .distantPast
+        guard !gone.isEmpty else { return }
+        passages = passages?.filter { !gone.contains($0.notebookID) }
+        passageCount = passages?.count ?? 0
+        if let first = turns.firstIndex(where: { $0.sources.contains { gone.contains($0.notebookID) } }) {
+            if isAnswering {
+                asking?.cancel()
+                asking = nil
+                isAnswering = false
+            }
+            turns.removeSubrange(first...)
+        }
     }
 
     /// The providers that can answer now, the chosen one first.
     var providers: [AIProvider] {
-        AIProvider.allCases.filter { $0.isConfigured || $0 == provider }
+        AIProvider.offered.filter { $0.isConfigured || $0 == provider }
     }
 
     /// How many characters of notes go with a question: the model on the device takes in far less.
@@ -390,10 +405,15 @@ final class NotesChat {
         asking = Task { [weak self] in
             guard let self else { return }
             await self.load()
-            let all = self.passages ?? []
+            // New Chat, or a notebook locked while the notes were read, may have taken this turn away meanwhile.
+            guard !Task.isCancelled, self.turns.indices.contains(index), self.turns[index].question == question else { return }
+            // Only notebooks still asked about: one locked while its pages were read is left out.
+            let asked = Set(self.notebooks.map(\.id))
+            let all = (self.passages ?? []).filter { asked.contains($0.notebookID) }
             // A follow-up such as "and why?" is looked up with the question before it.
             let earlier = index > 0 ? self.turns[index - 1].question : ""
-            let sources = NotesRetrieval.best(all, for: question + " " + earlier, budget: self.budget)
+            let sources = NotesRetrieval.best(all, for: question + " " + earlier, budget: self.budget,
+                                              broadly: self.notebooks.count <= 1)
             let client = AIClient(self.provider)
             self.turns[index].sources = sources
             self.turns[index].unread = self.stillReading
@@ -423,7 +443,9 @@ final class NotesChat {
             messages.append(AIMessage(role: .assistant, text: answer))
         }
         let turn = turns[index]
-        let notes = turn.sources.isEmpty ? "(Nothing has been read from these notes yet.)"
+        let notes = turn.sources.isEmpty
+            ? (passageCount > 0 ? "(No passage in these notes uses the question's words, so none is given. Say so, and suggest naming the notebook or using words from the notes.)"
+                                : "(Nothing has been read from these notes yet.)")
             : turn.sources.enumerated().map { number, passage in
                 let when = passage.edited.map { "; last edited \($0.formatted(date: .abbreviated, time: .omitted))" } ?? ""
                 return "[\(number + 1)] \(passage.place) (\(passage.source)\(when)):\n\(passage.text)"

@@ -10,6 +10,15 @@ import UIKit
 /// http://localhost:1455/auth/callback, and a listener in the app, which stays in front behind the sheet, takes the code.
 /// The tokens stay in this iPad's keychain.
 enum ChatGPTAuth {
+    /// Whether this build offers signing in with a ChatGPT plan at all. Off unless the build defines CHATGPT_PLAN (see
+    /// Config/Signing.local.xcconfig.example): the sign-in borrows the OAuth client of OpenAI's own coding tools, which
+    /// OpenAI hasn't approved for this app, so release builds leave it out.
+    #if CHATGPT_PLAN
+    static let isOffered = true
+    #else
+    static let isOffered = false
+    #endif
+
     static let clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
     static let issuer = "https://auth.openai.com"
     static let port: UInt16 = 1455

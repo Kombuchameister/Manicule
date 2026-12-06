@@ -481,14 +481,14 @@ final class TutorSession: AudioSessionUser {
         let fresh = lines[min(loggedLines, lines.count)...]
         loggedLines = lines.count
         for line in fresh where line.speaker == .student || line.speaker == .tutor {
-            TutorLog.write("\(line.speaker == .student ? "User" : "Assistant") said: \(line.text.prefix(400))")
+            TutorLog.write("\(line.speaker == .student ? "User" : "Assistant") said: \(TutorLog.quote(line.text, limit: 400))")
         }
     }
 
     /// A tool call's arguments for the log, cut short.
     static func logText(_ args: [String: JSONValue]) -> String {
         guard let data = try? JSONEncoder().encode(JSONValue.object(args)) else { return "" }
-        return String(decoding: data.prefix(800), as: UTF8.self)
+        return TutorLog.quote(String(decoding: data, as: UTF8.self), limit: 800)
     }
 
     /// For a conversation that replaces one Gemini lost: the transcript so far, latest last, cut to fit.
@@ -767,7 +767,7 @@ final class TutorSession: AudioSessionUser {
         var responses: [(id: String, name: String, response: JSONValue)] = []
         for call in calls {
             let output = await run(call)
-            var response: [String: JSONValue] = ["output": output]
+            let response: [String: JSONValue] = ["output": output]
             responses.append((call.id, call.name, .object(response)))
         }
         client?.sendToolResponses(responses)
@@ -811,7 +811,7 @@ final class TutorSession: AudioSessionUser {
             pictures.append(shot.jpeg)
             if seen.isEmpty { seen = "The picture is the part of the page on screen now." }
         }
-        TutorLog.write("Thinking harder, with \(pictures.count) picture\(pictures.count == 1 ? "" : "s"), about: \(question.prefix(200))")
+        TutorLog.write("Thinking harder, with \(pictures.count) picture\(pictures.count == 1 ? "" : "s"), about: \(TutorLog.quote(question, limit: 200))")
         do {
             let (text, model) = switch TutorSettings.thinker {
             case .chatGPT:

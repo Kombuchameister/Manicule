@@ -29,6 +29,8 @@ enum LibraryBackup {
         var unchanged = 0
         /// Notebooks the library has with the same pages, which took cards, answers or deletions from the backup.
         var cardsMerged = 0
+        /// Notebooks the library has as they are in the backup but with files missing, which took them from the backup.
+        var repaired = 0
         var unreadable = 0
         var folders = 0
         var stickers = 0
@@ -37,7 +39,7 @@ enum LibraryBackup {
         /// The notebook the backup's library used as its daily journal, if it was restored under its own ID.
         var journal: UUID?
 
-        var isEmpty: Bool { added + copies + cardsMerged + folders + stickers + papers + smartShelves == 0 }
+        var isEmpty: Bool { added + copies + cardsMerged + repaired + folders + stickers + papers + smartShelves == 0 }
     }
 
     enum Failure: LocalizedError, Equatable {
@@ -83,6 +85,16 @@ enum LibraryBackup {
     }
 
     /// Writes a backup to a temporary file, reads it back, and returns it. Open notebooks should be saved first.
+    /// Whether any notebook in the library is locked by its own manifest or the copy kept before it.
+    static func holdsLockedNotebook(root: StorageRoot) -> Bool {
+        root.packageIDs().contains { id in
+            let package = NotebookPackage(root: root, id: id)
+            return [package.manifestURL, package.previousManifestURL].contains { url in
+                (try? Data(contentsOf: url)).flatMap { try? ManifestCodec.decode($0, fallbackID: id).manifest.library.isLocked } == true
+            }
+        }
+    }
+
     static func create(root: StorageRoot, journal: UUID? = nil, now: Date = .now,
                        through disk: (ArchiveByteStream) -> ArchiveByteStream? = { $0 }) throws -> URL {
         do {
@@ -241,7 +253,10 @@ enum LibraryBackup {
             }
             let current = try? await NotebookPackage(root: root, id: id).readManifest().manifest
             if let current, current.modifiedAt == incoming.modifiedAt, current.pages.map(\.id) == incoming.pages.map(\.id) {
-                if try addCards(from: source, to: root.package(id)) { summary.cardsMerged += 1 } else { summary.unchanged += 1 }
+                // The same notebook, but a page's ink or a PDF, picture or recording it names may have gone missing here.
+                let repaired = try addMissingFiles(of: current, from: source, to: root.package(id)) > 0
+                if repaired { summary.repaired += 1 }
+                if try addCards(from: source, to: root.package(id)) { summary.cardsMerged += 1 } else if !repaired { summary.unchanged += 1 }
                 continue
             }
             let copy = UUID()
@@ -308,6 +323,26 @@ enum LibraryBackup {
 }
 
 extension LibraryBackup {
+    /// Moves into `package` each page's ink and each asset `manifest` names that the package lacks and `backup` has.
+    /// Nothing already there is replaced. Returns how many files it moved.
+    fileprivate static func addMissingFiles(of manifest: NotebookManifest, from backup: URL, to package: URL) throws -> Int {
+        let fileManager = FileManager.default
+        let assets = manifest.pages.compactMap(\.background.assetFile) + manifest.unfinishedRecordings.map(\.file)
+            + manifest.recordings.flatMap { [$0.file] + [$0.transcriptFile].compactMap { $0 } }
+        let wanted = manifest.pages.filter { $0.inkHash != nil }.map(\.inkFile)
+            + assets.filter(NotebookPackage.isPlainFileName).map { "assets/\($0)" }
+        var added = 0
+        for relative in Set(wanted) {
+            let source = backup.appending(path: relative), target = package.appending(path: relative)
+            guard !fileManager.fileExists(atPath: target.path(percentEncoded: false)),
+                  fileManager.fileExists(atPath: source.path(percentEncoded: false)) else { continue }
+            try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fileManager.moveItem(at: source, to: target)
+            added += 1
+        }
+        return added
+    }
+
     /// Moves each file in `source` that `accepts` takes and `target` lacks into `target`, and returns how many it moved.
     fileprivate static func addFiles(from source: URL, to target: URL, accepting accepts: (URL) -> Bool = { _ in true }) throws -> Int {
         let fileManager = FileManager.default
@@ -371,6 +406,7 @@ extension LibraryBackup.Summary {
         if copies > 0 { parts.append(String(localized: "\(copies) notebooks differ from the ones in your library, so they came back beside them as copies.")) }
         if unchanged > 0 { parts.append(String(localized: "\(unchanged) notebooks were already here.")) }
         if cardsMerged > 0 { parts.append(String(localized: "\(cardsMerged) notebooks were already here, and took in flashcards and reviews from the backup.")) }
+        if repaired > 0 { parts.append(String(localized: "\(repaired) notebooks were already here but missing files, which came back from the backup.")) }
         if folders > 0 { parts.append(String(localized: "\(folders) folders were added.")) }
         if stickers > 0 { parts.append(String(localized: "\(stickers) stickers were added.")) }
         if papers > 0 { parts.append(String(localized: "\(papers) papers were added.")) }

@@ -16,7 +16,7 @@ extension RecordingEntry {
 
     /// The file among the assets that holds what was said, once the recording has been transcribed.
     var transcriptFile: String? {
-        get { extra["transcript"]?.stringValue }
+        get { extra["transcript"]?.stringValue.flatMap { NotebookPackage.isPlainFileName($0) ? $0 : nil } }
         set { extra["transcript"] = newValue.map(JSONValue.string) }
     }
 

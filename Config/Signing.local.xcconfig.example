@@ -18,3 +18,7 @@ BUNDLE_ID_PREFIX = com.example
 // APP_CODE_SIGN_STYLE[sdk=macosx*] = Manual
 // CODE_SIGN_IDENTITY[sdk=macosx*] = Apple Development
 // PROVISIONING_PROFILE_SPECIFIER[sdk=macosx*] =
+
+// Signing in with a ChatGPT plan (for Think Harder, Ask Your Notes and Math to TeX) borrows the OAuth client of OpenAI's
+// own coding tools, which OpenAI hasn't approved for this app, so builds leave it out unless they ask for it here.
+// SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) CHATGPT_PLAN
