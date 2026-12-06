@@ -15,7 +15,8 @@ extension XCTestCase {
         let sheetTexts = sheet.flatMap { $0.exists ? $0.staticTexts.allElementsBoundByIndex.map(\.frame) : nil } ?? []
         let listFrame = list.flatMap { $0.exists ? $0.frame : nil }
         // On an iPhone Duo the thumb index and the search row over the shelf are the library's bar.
-        let duoIndex = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'index.'")).allElementsBoundByIndex.map(\.frame)
+        let duoTabs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'index.'")).allElementsBoundByIndex
+        let duoIndex = duoTabs.map(\.frame)
         let duoSearch = app.descendants(matching: .any)["library.search"].firstMatch
         let duoBar = duoIndex.isEmpty ? [] : duoIndex + (duoSearch.exists ? [duoSearch.frame] : [])
         var recheck: [(identifier: String, label: String, frame: CGRect)] = []
@@ -58,6 +59,13 @@ extension XCTestCase {
             // the dimmed page shows. It is checked in the pass that scrolls it into sight.
             if let listFrame, issue.auditType == .contrast || issue.auditType == .textClipped, let element, !listFrame.contains(element.frame) {
                 print("AUDIT [\(screen)] ignored, scrolled out of its list: \(element.label)")
+                return true
+            }
+            // The Duo's thumb index scrolls once its places outgrow the column; a tab scrolled past its foot is reported
+            // where New or Settings stands over it, and is checked when it is scrolled into sight.
+            if issue.auditType == .contrast || issue.auditType == .textClipped, let element,
+               let tab = duoTabs.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(element.frame) }), !tab.isHittable {
+                print("AUDIT [\(screen)] ignored, scrolled out of the thumb index: \(element.label)")
                 return true
             }
             // A notebook's line of small print and a page's number are part of their buttons, so the audit measures them over the

@@ -262,8 +262,15 @@ final class ParityTests: XCTestCase {
         session.showsTools = true
         controller.toolTrayDidChange()
         controller.fit(.page)
-        XCTAssertLessThanOrEqual(try a5OnScreen().maxY, controller.view.bounds.maxY - ToolTray.height - ToolTray.gap + 1,
-                                 "with the tools out, the whole page is above the tray")
+        let tray = ToolTray.height + ToolTray.gap
+        if TrayEdge.current == .top {
+            XCTAssertGreaterThanOrEqual(try a5OnScreen().minY, controller.view.safeAreaInsets.top + tray - 1,
+                                        "with the tools out along the top, the whole page is below the tray")
+            XCTAssertLessThanOrEqual(try a5OnScreen().maxY, controller.view.bounds.maxY + 1, "and on the screen")
+        } else if TrayEdge.current == .bottom {
+            XCTAssertLessThanOrEqual(try a5OnScreen().maxY, controller.view.bounds.maxY - tray + 1,
+                                     "with the tools out, the whole page is above the tray")
+        }
         session.showsTools = false
         controller.toolTrayDidChange()
 

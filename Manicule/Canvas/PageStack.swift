@@ -788,9 +788,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         return area
     }
 
-    /// The part of it pages can be read in: clear of the tool tray as well. A page is fitted into this.
+    /// The part of it pages can be read in: clear of the tool tray as well, at the top or the foot. A page is fitted into this.
     private var readableArea: CGRect {
         var area = pageArea
+        let top = min(toolsObscuredTop, max(area.height - 80, 0))
+        area.origin.y += top
+        area.size.height -= top
         area.size.height = max(min(area.height, view.bounds.maxY - toolsObscured - area.minY), 80)
         return area
     }
@@ -798,10 +801,11 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// How far below the app's bar the bar for a selected item and the page ribbons reach over the pages.
     private static let barsDepth: CGFloat = 62
 
-    /// What the tool tray takes of the foot of the view while it shows: itself, the gap under it and what it stands on,
-    /// the home indicator's margin or the zoom window.
+    /// How far a tray along the top pushes those bars down: they keep below it, as the editor lays them out.
+    private var barsTrayClearance: CGFloat { toolsObscuredTop > 0 ? ToolTray.height + ToolTray.gap : 0 }
+
     /// Under a tray along the top.
-    private var toolsObscuredTop: CGFloat {
+    var toolsObscuredTop: CGFloat {
         guard session.showsToolTray, !session.toolsInRail, TrayEdge.current == .top else { return 0 }
         return ToolTray.height + ToolTray.gap * 2
     }
@@ -813,7 +817,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         return TrayEdge.current == .leading ? (width, 0) : (0, width)
     }
 
-    /// Under a tray along the bottom.
+    /// What the tool tray takes of the foot of the view while it shows: itself, the gap under it and what it stands on,
+    /// the home indicator's margin or the zoom window.
     private var toolsObscured: CGFloat {
         guard session.showsToolTray, !session.toolsInRail, TrayEdge.current == .bottom else { return 0 }
         return ToolTray.height + ToolTray.gap + max(view.safeAreaInsets.bottom, zoomPanel.map { view.bounds.maxY - $0.frame.minY } ?? 0)
@@ -1617,7 +1622,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         slot.bringSubviewToFront(view)
         view.pageSize = slot.page.size
         view.scale = bakedScale
-        view.covered = max(0, self.view.safeAreaInsets.top + Self.barsDepth - scrollView.contentInset.top - slot.frame.minY)
+        view.covered = max(0, self.view.safeAreaInsets.top + barsTrayClearance + Self.barsDepth - scrollView.contentInset.top - slot.frame.minY)
         view.naturalAspect = { [weak slot, id = item.id] in slot?.itemViews[id]?.naturalAspect }
         if !view.isChanging { view.show(item) }
         view.onChange = { [weak self] item, final in self?.selectedItemChanged(item, final: final) }
