@@ -277,9 +277,15 @@ final class SyncCenter {
         }
     }
 
+    /// Returns once the sync is done. Asked while a pass is running, it has that one go round again and waits for it,
+    /// so whoever awaits it, as choosing a folder does, finds the pass finished.
     func syncNow() async {
         guard canSync else { return }
-        guard !isSyncing else { wantsAnotherPass = true; return }
+        guard !isSyncing else {
+            wantsAnotherPass = true
+            while isSyncing { try? await Task.sleep(for: .milliseconds(20)) }
+            return
+        }
         isSyncing = true
         defer {
             isSyncing = false
