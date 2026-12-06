@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting this. Manicule is a personal project with no maintenance schedule, so a report is read but may not be fixed. Look through the [existing issues](https://github.com/Kombuchameister/NotetakingApp/issues) first, in case yours is already known.
+        Thanks for reporting this. Manicule is a personal project with no maintenance schedule, so a report is read but may not be fixed. Look through the [existing issues](https://github.com/Kombuchameister/Manicule/issues) first, in case yours is already known.
 
-        **Issues are public.** Anyone can read what you post here, so leave out anything private, such as a page from your notebook. A security problem, or a privacy question about your own notes, goes in a private report instead: [SECURITY.md](https://github.com/Kombuchameister/NotetakingApp/blob/main/SECURITY.md) says how.
+        **Issues are public.** Anyone can read what you post here, so leave out anything private, such as a page from your notebook. A security problem, or a privacy question about your own notes, goes in a private report instead: [SECURITY.md](https://github.com/Kombuchameister/Manicule/blob/main/SECURITY.md) says how.
 
   - type: input
     id: ipad-model

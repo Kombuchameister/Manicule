@@ -1,6 +1,6 @@
 # Device checks
 
-These are the checks the simulator can't do. Unless a check says it has passed, it has only run in the simulator or in tests. Work through a section, then report the results in a [GitHub issue](https://github.com/Kombuchameister/NotetakingApp/issues) with what it asks you to keep.
+These are the checks the simulator can't do. Unless a check says it has passed, it has only run in the simulator or in tests. Work through a section, then report the results in a [GitHub issue](https://github.com/Kombuchameister/Manicule/issues) with what it asks you to keep.
 
 You need:
 
@@ -366,7 +366,7 @@ Expect: Manicule is offered where PDFs are shared. A shared PDF, or one dropped 
 
 Sharing from Files to Manicule on the iPad Pro 11-inch simulator (iOS 27.0) made the notebook, emptied the inbox and left the file in Files. The card has only had a stand-in share (`-sharePDF`) on the simulator. The drops haven't been tried outside unit tests.
 
-For [issue 26](https://github.com/Kombuchameister/NotetakingApp/issues/26), also check an iCloud PDF whose download was removed, the same offline, and a retry once it can be reached.
+For [OwlLuna issue 26](https://github.com/owaisazmal/OwlLuna/issues/26), also check an iCloud PDF whose download was removed, the same offline, and a retry once it can be reached.
 
 ## SVG export
 

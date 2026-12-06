@@ -10,7 +10,7 @@ Fixes go into `main` only. Build from the latest `main` first and check the prob
 
 Don't use a public issue. Use GitHub's private reporting:
 
-1. Open the repository's [Security](https://github.com/Kombuchameister/NotetakingApp/security) tab.
+1. Open the repository's [Security](https://github.com/Kombuchameister/Manicule/security) tab.
 2. Choose **Report a vulnerability**.
 3. Say what you did and what happened, with your iPad model, iPadOS version, and the app's version and build.
 
@@ -29,7 +29,7 @@ Not security problems:
 
 - A lock doesn't encrypt a notebook's files beyond what iPadOS does for every app, and backups and iCloud copies hold locked notebooks like any other. That's by design, and the [README](README.md#privacy) says so.
 - Problems in iPadOS, iCloud or Face ID go to [Apple](https://security.apple.com), and problems in an AI provider's own service go to that provider.
-- Crashes and bugs that don't expose your notes go in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues).
+- Crashes and bugs that don't expose your notes go in [GitHub Issues](https://github.com/Kombuchameister/Manicule/issues).
 
 ## What happens next
 

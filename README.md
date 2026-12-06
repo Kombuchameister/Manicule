@@ -1,6 +1,6 @@
 # Manicule
 
-[![CI](https://github.com/Kombuchameister/NotetakingApp/actions/workflows/ci.yml/badge.svg)](https://github.com/Kombuchameister/NotetakingApp/actions/workflows/ci.yml)
+[![CI](https://github.com/Kombuchameister/Manicule/actions/workflows/ci.yml/badge.svg)](https://github.com/Kombuchameister/Manicule/actions/workflows/ci.yml)
 
 **Work it out by hand, with an assistant that reads the page and does the grunt work. A free, open-source notes app for iPad, iPhone and Mac.**
 
@@ -120,11 +120,11 @@ The widgets read a small snapshot the app writes to its shared container on the 
 ## Getting started
 
 ```bash
-git clone https://github.com/Kombuchameister/NotetakingApp.git
+git clone https://github.com/Kombuchameister/Manicule.git
 ```
 
 ```bash
-cd NotetakingApp && open Manicule.xcodeproj
+cd Manicule && open Manicule.xcodeproj
 ```
 
 To run on your iPad, copy the signing settings, which git ignores:
@@ -176,7 +176,7 @@ A manicule is the little pointing hand ☞ readers once drew in the margins of b
 
 ## Status
 
-Manicule is a personal project, shared as it is. It isn't maintained on any schedule, and pull requests aren't accepted. You're welcome to fork it and make it your own; that's what the MIT license is for. Bug reports in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues) are read, but there's no promise of a fix. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+Manicule is a personal project, shared as it is. It isn't maintained on any schedule, and pull requests aren't accepted. You're welcome to fork it and make it your own; that's what the MIT license is for. Bug reports in [GitHub Issues](https://github.com/Kombuchameister/Manicule/issues) are read, but there's no promise of a fix. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

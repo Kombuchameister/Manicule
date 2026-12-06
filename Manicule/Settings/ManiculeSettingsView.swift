@@ -59,7 +59,7 @@ struct ManiculeSettingsView: View {
         let url: URL
     }
 
-    private let repository = URL(string: "https://github.com/Kombuchameister/NotetakingApp")!
+    private let repository = URL(string: "https://github.com/Kombuchameister/Manicule")!
     private let author = URL(string: "https://github.com/Kombuchameister")!
 
     var body: some View {
@@ -433,7 +433,7 @@ struct ManiculeSettingsView: View {
     private var aboutSection: some View {
         SettingsSection("About") {
             Colophon(author: author)
-            SettingsLinkRow(title: "Privacy", systemImage: "hand.raised", destination: URL(string: "https://github.com/Kombuchameister/NotetakingApp#privacy")!)
+            SettingsLinkRow(title: "Privacy", systemImage: "hand.raised", destination: URL(string: "https://github.com/Kombuchameister/Manicule#privacy")!)
                 .accessibilityIdentifier("settings.about.privacy")
             SettingsLinkRow(title: "Source Code on GitHub", systemImage: "chevron.left.forwardslash.chevron.right", destination: repository)
             SettingsLinkRow(title: "Report a Problem or Request a Feature", systemImage: "exclamationmark.bubble",
