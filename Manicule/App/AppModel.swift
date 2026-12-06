@@ -63,6 +63,10 @@ final class AppModel {
             sync.schedule()
             if let library { spotlight.schedule(library) }
         }
+        library.onLocksChanged = { [weak self] in
+            guard let self else { return }
+            Task { await WidgetBridge.update(self) }
+        }
         library.onSearchTextChanged = { [spotlight] in spotlight.noteTextChanged($0) }
         library.onJournalSetAside = { [sync] in sync.noteJournalSetAside($0) }
         flashcards.onSaved = { [sync] in sync.schedule() }

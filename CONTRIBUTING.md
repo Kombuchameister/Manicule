@@ -14,7 +14,7 @@ Thanks for helping. Everyone taking part follows the [Code of Conduct](CODE_OF_C
 
 Every pull request runs [CI](.github/workflows/ci.yml): a Debug build, the unit tests and one UI test on an iPad, an iPhone Duo and an iPhone simulator, and Release builds for iPad and iPhone and for the Mac. Warnings fail the builds. A test that fails is run once more on a rebooted simulator and fails the check only if it fails again. Each night with a new commit on `main`, the whole UI suite and the accessibility audits run. CI has no iPadOS 18 simulator, since Xcode 27.2 doesn't offer that runtime for download, so the oldest iPadOS the app supports is checked by hand. A change under `.github/` also runs [actionlint](.github/workflows/lint.yml) on the workflows.
 
-CI builds with Xcode 27.2. When the app moves to a newer Xcode, change `DEVELOPER_DIR` in `ci.yml` and `release.yml` too.
+CI builds with Xcode 27.2. When the app moves to a newer Xcode, change `DEVELOPER_DIR` in `ci.yml` too.
 
 ## Code style
 
@@ -32,6 +32,6 @@ Manicule collects no data. Don't add analytics, tracking or ads. Notes leave the
 
 Use the bug report form in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues/new/choose). Include your iPad model, iPadOS version, the app's version and build, the steps, and what you expected. For drawing bugs, say whether you used Apple Pencil or a finger.
 
-A question about how something works, or an idea that isn't worked out yet, goes in [GitHub Discussions](https://github.com/Kombuchameister/NotetakingApp/discussions).
+A question about how something works, or an idea that isn't worked out yet, can be an issue too.
 
-Issues and Discussions are public. Report security problems, or privacy questions about your own notes, privately: see [SECURITY.md](SECURITY.md).
+Issues are public. Report security problems, or privacy questions about your own notes, privately: see [SECURITY.md](SECURITY.md).

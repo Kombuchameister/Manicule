@@ -23,7 +23,7 @@ On iPad and iPhone (not in the Mac build):
 - A live assistant that reads along as you write and answers beside your notes, by voice or in a panel. Its answers sit on a layer of their own that you keep or dismiss.
 - Ask Your Notes: questions answered from your notebooks, naming the model that answered.
 - Handwritten maths to TeX.
-- Bring your own provider in Settings: Gemini, a ChatGPT plan, the OpenAI API, Claude (Anthropic) or any OpenAI-compatible service. Keys are kept in the device's keychain.
+- Bring your own provider in Settings: Gemini, the OpenAI API, Claude (Anthropic) or any OpenAI-compatible service. Keys are kept in the device's keychain.
 
 ### Writing
 
@@ -110,9 +110,9 @@ The assistant is the only part of the app that sends your notes anywhere, and on
 
 Everything else happens on the device. Handwriting, speech and printed text are read there. Transcription runs only when you ask, and only if the device can do it without a server. Translation and study guides also run on the device. The calendar is read only for today's events, and the camera only while you scan.
 
-On a device that has never synced, iCloud sync copies nothing until you allow it in Settings › iCloud. With it on, your library goes to the app's private container in your own iCloud. The writing history (`Library/activity.json`) is never synced, though your backups include it; Settings › Writing History turns it off or clears it.
+On a device that has never synced, iCloud sync copies nothing until you allow it in Settings › iCloud. With it on, your library goes to the app's private container in your own iCloud. A build without the iCloud capability, such as one signed with a free developer account, syncs through a folder you pick in Files instead: anyone who can read that folder, such as people it is shared with or the service that holds it, can read the copy, locked notebooks included, so pick a folder only you can reach. The writing history (`Library/activity.json`) is never synced, though your backups include it; Settings › Writing History turns it off or clears it.
 
-The widgets read a small snapshot the app writes to its shared container on the device. A locked notebook's title and cover are never in it, nor in Spotlight, and its name isn't offered to Siri. A lock keeps a notebook closed in the app but doesn't encrypt it beyond what the system does for every app, so a backup or iCloud copy holds it like any other.
+The widgets read a small snapshot the app writes to its shared container on the device. A locked notebook's title and cover are never in it, nor in Spotlight, and its name isn't offered to Siri. A lock keeps a notebook closed in the app but doesn't encrypt it beyond what the system does for every app, so a backup, iCloud copy or sync folder holds it like any other.
 
 ## Getting started
 
@@ -130,7 +130,7 @@ To run on your iPad, copy the signing settings, which git ignores:
 cp Config/Signing.local.xcconfig.example Config/Signing.local.xcconfig
 ```
 
-Set your team ID and a bundle ID prefix you own. The bundle IDs, App Group and iCloud container follow the prefix (`<prefix>.Manicule`, `group.<prefix>.Manicule`, `iCloud.<prefix>.Manicule`); set `APP_GROUP` or `ICLOUD_CONTAINER` if yours differ. Set the team there, not in Signing & Capabilities, which writes it into the project. A free developer account can't sign the iCloud capability: uncomment `APP_ENTITLEMENTS` and `MAC_APP_ENTITLEMENTS` in the same file and the app runs with sync shown as unavailable.
+Set your team ID and a bundle ID prefix you own. The bundle IDs, App Group and iCloud container follow the prefix (`<prefix>.Manicule`, `group.<prefix>.Manicule`, `iCloud.<prefix>.Manicule`); set `APP_GROUP` or `ICLOUD_CONTAINER` if yours differ. Set the team there, not in Signing & Capabilities, which writes it into the project. A free developer account can't sign the iCloud capability: uncomment `APP_ENTITLEMENTS` and `MAC_APP_ENTITLEMENTS` in the same file, and the app syncs through a folder you choose instead (Settings › iCloud › Choose Sync Folder…).
 
 Pick your iPad and run. Only the Apple Pencil draws at first; **⋯ › Draw With › Pencil and Finger** lets a finger draw too.
 
@@ -167,7 +167,7 @@ The main decisions, with measurements, are in [docs/ARCHITECTURE.md](docs/ARCHIT
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Bugs and feature requests go in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues). Questions, ideas and anything else go in [GitHub Discussions](https://github.com/Kombuchameister/NotetakingApp/discussions). Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md). Bugs and feature requests go in [GitHub Issues](https://github.com/Kombuchameister/NotetakingApp/issues). Questions and ideas can go there too. Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

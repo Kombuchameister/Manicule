@@ -1,7 +1,8 @@
 import Foundation
 
 /// A plain log of what the tutor's connection and audio did, for finding out why a session misbehaved.
-/// Kept in Application Support as TutorDebug.log, cut back when it grows past half a megabyte. It holds no audio or pictures.
+/// Kept in Application Support as TutorDebug.log, cut back when it grows past half a megabyte. It holds no audio or
+/// pictures, and in a release build nothing that was said, asked or written either: `quote` gives only its length there.
 @MainActor
 enum TutorLog {
     static var url: URL? {
@@ -14,6 +15,16 @@ enum TutorLog {
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return formatter
     }()
+
+    /// What was said, asked or written, for a log line: the text itself, cut to `limit`, in a debug build; only how long
+    /// it is in a release build, so the log on someone's device never holds their conversations or notes.
+    nonisolated static func quote(_ text: some StringProtocol, limit: Int) -> String {
+        #if DEBUG
+        String(text.prefix(limit))
+        #else
+        "(\(text.count) characters)"
+        #endif
+    }
 
     static func write(_ message: String) {
         guard let url else { return }

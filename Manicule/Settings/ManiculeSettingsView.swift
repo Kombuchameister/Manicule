@@ -395,7 +395,7 @@ struct ManiculeSettingsView: View {
                 }
                 .accessibilityIdentifier("settings.sync.folder.forget")
             } else if sync.offersFolder {
-                Text("Without the iCloud capability, sync goes through a folder you choose in iCloud Drive. Choose the same folder on your iPad and your Mac.")
+                Text("Without the iCloud capability, sync goes through a folder you choose in iCloud Drive. Choose the same folder on your iPad and your Mac. Anyone who can read the folder can read your notes in it, locked notebooks included, so choose one that isn't shared.")
                     .syncStatusRow("settings.sync.folder.note")
                 SettingsActionRow(title: "Choose Sync Folder…", systemImage: "folder.badge.plus") { choosingSyncFolder = true }
                     .accessibilityIdentifier("settings.sync.folder.choose")

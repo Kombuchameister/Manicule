@@ -135,10 +135,11 @@ enum ManifestCodec {
             guard let template = object["template"]?.stringValue else { return .unknown(raw) }
             return .template(template)
         case "pdf":
-            guard let file = object["file"]?.stringValue, let index = object["index"]?.intValue, index >= 0 else { return .unknown(raw) }
+            guard let file = object["file"]?.stringValue, NotebookPackage.isPlainFileName(file),
+                  let index = object["index"]?.intValue, index >= 0 else { return .unknown(raw) }
             return .pdf(file: file, index: index)
         case "image":
-            guard let file = object["file"]?.stringValue else { return .unknown(raw) }
+            guard let file = object["file"]?.stringValue, NotebookPackage.isPlainFileName(file) else { return .unknown(raw) }
             return .image(file: file)
         default:
             return .unknown(raw)
@@ -202,7 +203,7 @@ enum ManifestCodec {
     static func decodeRecording(_ raw: JSONValue) -> RecordingEntry? {
         guard let object = raw.objectValue,
               let id = object["id"]?.uuidValue,
-              let file = object["file"]?.stringValue else { return nil }
+              let file = object["file"]?.stringValue, NotebookPackage.isPlainFileName(file) else { return nil }
         var reader = ObjectReader(object)
         _ = reader.take("id")
         _ = reader.take("file")

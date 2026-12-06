@@ -61,6 +61,15 @@ actor NotebookPackage {
 
     static let manifestFile = "manifest.json"
 
+    /// Whether a name read from a notebook's files names a file directly in its folder: no folders, no "." or "..".
+    nonisolated static func isPlainFileName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\u{0}")
+            && name.utf8.count <= 255
+    }
+
+    /// What a name that isn't plain resolves to instead. Nothing is ever written under it.
+    nonisolated static let rejectedFileName = ".rejected-name"
+
     nonisolated var manifestURL: URL { url.appending(path: Self.manifestFile) }
     nonisolated var previousManifestURL: URL { url.appending(path: "manifest.prev.json") }
     nonisolated var inkDirectory: URL { url.appending(path: "ink", directoryHint: .isDirectory) }
@@ -69,7 +78,11 @@ actor NotebookPackage {
     nonisolated var textDirectory: URL { url.appending(path: "text", directoryHint: .isDirectory) }
 
     nonisolated func inkURL(_ pageID: UUID) -> URL { inkDirectory.appending(path: "\(pageID.uuidString).pkdrawing") }
-    nonisolated func assetURL(_ file: String) -> URL { assetsDirectory.appending(path: file) }
+    /// A name the manifest gives that isn't a plain file name, such as "../x", resolves to a file that is never there,
+    /// so a damaged or hostile manifest can't point outside the notebook.
+    nonisolated func assetURL(_ file: String) -> URL {
+        assetsDirectory.appending(path: Self.isPlainFileName(file) ? file : Self.rejectedFileName)
+    }
     nonisolated func textURL(_ pageID: UUID) -> URL { textDirectory.appending(path: "\(pageID.uuidString).txt") }
     nonisolated func pictureTextURL(_ pageID: UUID) -> URL { textDirectory.appending(path: "\(pageID.uuidString).pictures.json") }
     nonisolated func thumbURL(_ pageID: UUID, key: String) -> URL {
@@ -174,7 +187,21 @@ actor NotebookPackage {
                                         pages: pages.isEmpty ? [.template(.blank, color: .white, size: .letter)] : pages)
         manifest.createdAt = creationDate(of: url)
         manifest.extra[Self.rebuiltKey] = .bool(true)
+        // A lock still legible in what is left of the damaged manifest stays on. The index keeps one it knew of too.
+        if quarantinedManifestsMentionLock() { manifest.library.isLocked = true }
         return manifest
+    }
+
+    /// Whether a manifest set aside as unreadable still says the notebook was locked.
+    private func quarantinedManifestsMentionLock() -> Bool {
+        let files = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+        let pattern = /"locked"\s*:\s*true/
+        return files.contains { file in
+            let name = file.lastPathComponent
+            guard name.hasPrefix("manifest"), name.contains(".corrupt"),
+                  let data = try? Data(contentsOf: file) else { return false }
+            return String(decoding: data, as: UTF8.self).contains(pattern)
+        }
     }
 
     /// Marks a manifest rebuilt from ink alone, whose assets may still be listed only in a quarantined copy.

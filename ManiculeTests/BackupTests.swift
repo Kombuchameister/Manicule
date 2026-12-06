@@ -261,6 +261,22 @@ final class BackupTests: XCTestCase {
         XCTAssertTrue(summary.message.contains("copy"), summary.message)
     }
 
+    func testARestoreBringsBackFilesANotebookInTheLibraryLost() async throws {
+        let store = try makeStore()
+        let notes = try await makeNotebook("Mechanics", in: store)
+        let backup = try LibraryBackup.create(root: store.root)
+        addTeardownBlock { try? FileManager.default.removeItem(at: backup.deletingLastPathComponent()) }
+        let ink = NotebookPackage(root: store.root, id: notes.id).inkURL(notes.pages[0].id)
+        try FileManager.default.removeItem(at: ink)
+
+        let summary = try await store.restoreBackup(from: backup)
+        XCTAssertEqual(summary.repaired, 1)
+        XCTAssertEqual(summary.copies + summary.added + summary.unchanged, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ink.path(percentEncoded: false)), "the page's ink is back")
+        XCTAssertTrue(summary.message.contains("missing files"), summary.message)
+        XCTAssertEqual(store.root.packageIDs(), [notes.id], "and no copy was made")
+    }
+
     func testABackupThatOnlyDiffersInItsCardsBringsThemIn() async throws {
         let store = try makeStore(), fresh = try makeStore()
         let notes = try await makeNotebook("Mechanics", in: store)

@@ -116,7 +116,8 @@ extension NotebookRecord {
         set(\.currentPage, min(manifest.library.currentPage, max(manifest.pages.count - 1, 0)))
         set(\.isFavorite, manifest.library.isFavorite)
         set(\.deletedAt, manifest.library.deletedAt)
-        set(\.isLocked, manifest.library.isLocked)
+        // A manifest rebuilt from ink alone has lost its lock: one this index knew of stays.
+        set(\.isLocked, manifest.library.isLocked || (isLocked && manifest.extra[NotebookPackage.rebuiltKey] != nil))
         set(\.isJournal, manifest.library.isJournal)
         set(\.tagsRaw, Tags.joined(manifest.library.tags))
         set(\.pageTagsRaw, Tags.joined(manifest.pageTags))

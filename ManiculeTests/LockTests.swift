@@ -199,6 +199,47 @@ final class LockTests: XCTestCase {
         }
     }
 
+    func testABackupOfANotebookLockedOnDiskButNotYetInTheIndexAsksFirst() async throws {
+        let store = try makeStore()
+        let diary = try await makeNotebook("Diary", in: store)
+        _ = try await NotebookPackage(root: store.root, id: diary.id).updateManifest { $0.library.isLocked = true }
+        XCTAssertFalse(store.hasLockedNotebooks, "as when a sync has just brought the lock in")
+        let lock = NotebookLock.shared, usual = lock.authenticator
+        addTeardownBlock { @MainActor in lock.authenticator = usual }
+        lock.authenticator = ScriptedAuthenticator(passes: 0)
+        let refused = try await store.backupToShare()
+        XCTAssertNil(refused, "the file holds the locked pages, so it asks first")
+        lock.authenticator = ScriptedAuthenticator(passes: 1)
+        let allowed = try await store.backupToShare()
+        XCTAssertNotNil(allowed)
+        if let allowed { addTeardownBlock { try? FileManager.default.removeItem(at: allowed) } }
+    }
+
+    func testANotebookRebuiltFromItsInkKeepsItsLock() async throws {
+        let store = try makeStore()
+        let diary = try await makeNotebook("Diary", in: store)
+        store.setLocked(true, for: [diary])
+        await store.finishWritingNotebooks()
+        let package = NotebookPackage(root: store.root, id: diary.id)
+        // Damaged past reading, with the lock still legible in what is left.
+        try Data(#"{"library":{"locked":true},"pages":["#.utf8).write(to: package.manifestURL)
+        try? FileManager.default.removeItem(at: package.previousManifestURL)
+        let rebuilt = try await package.readManifest().manifest
+        XCTAssertNotNil(rebuilt.extra[NotebookPackage.rebuiltKey])
+        XCTAssertTrue(rebuilt.library.isLocked, "a lock still legible in the damaged file stays on")
+
+        let letters = try await makeNotebook("Letters", in: store)
+        store.setLocked(true, for: [letters])
+        await store.finishWritingNotebooks()
+        let other = NotebookPackage(root: store.root, id: letters.id)
+        try Data("not a manifest".utf8).write(to: other.manifestURL)
+        try? FileManager.default.removeItem(at: other.previousManifestURL)
+        let blind = try await other.readManifest().manifest
+        XCTAssertFalse(blind.library.isLocked)
+        store.index(blind)
+        XCTAssertEqual(store.record(letters.id)?.isLocked, true, "the index keeps a lock the rebuilt manifest lost")
+    }
+
     func testAnIndexFromBeforeLocksIsMigrated() async throws {
         let root = temporaryRoot(self)
         try FileManager.default.createDirectory(at: root.url, withIntermediateDirectories: true)

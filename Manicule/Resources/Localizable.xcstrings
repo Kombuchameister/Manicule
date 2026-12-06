@@ -3992,6 +3992,82 @@
         }
       }
     },
+    "%lld notebooks were already here but missing files, which came back from the backup." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Notizbuch war bereits vorhanden, aber es fehlten Dateien, die aus dem Backup zurückgeholt wurden."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Notizbücher waren bereits vorhanden, aber es fehlten Dateien, die aus dem Backup zurückgeholt wurden."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld notebook was already here but missing files, which came back from the backup."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld notebooks were already here but missing files, which came back from the backup."
+                }
+              }
+            }
+          }
+        },
+        "es" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld cuaderno ya estaba aquí, pero le faltaban archivos, que se recuperaron de la copia de seguridad."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld cuadernos ya estaban aquí, pero les faltaban archivos, que se recuperaron de la copia de seguridad."
+                }
+              }
+            }
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld carnet était déjà là mais des fichiers y manquaient ; ils ont été récupérés dans la sauvegarde."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld carnets étaient déjà là mais des fichiers y manquaient ; ils ont été récupérés dans la sauvegarde."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld notebooks were already here, and took in flashcards and reviews from the backup." : {
       "localizations" : {
         "de" : {

@@ -4,26 +4,28 @@ import SwiftUI
 /// addresses that reach them. Gemini's key is the assistant's, set in the section above.
 struct AISettingsSection: View {
     @AppStorage(AISettings.chatProviderKey) private var chatProvider = AIProvider.gemini
-    @AppStorage(AISettings.mathProviderKey) private var mathProvider = AIProvider.chatGPT
+    @AppStorage(AISettings.mathProviderKey) private var mathProvider = AISettings.defaultMathProvider
     @AppStorage(AISettings.customBaseURLKey) private var customURL = ""
 
     var body: some View {
-        SettingsSection("AI Models", note: "Ask Your Notes and Math to TeX send your question and the notes it needs straight to the provider chosen here, with your own key or sign-in; nothing goes through anyone else. The ChatGPT plan offers the models and reasoning levels your plan lists once you're signed in. On This iPad keeps everything on the device but can't read handwriting from pictures. Other works with any server that speaks OpenAI's Chat Completions, such as OpenRouter, Ollama, LM Studio, Groq, Mistral or xAI: give its address ending in /v1, the model's name, and a key if it needs one.") {
+        SettingsSection("AI Models", note: ChatGPTAuth.isOffered
+                        ? "Ask Your Notes and Math to TeX send your question and the notes it needs straight to the provider chosen here, with your own key or sign-in; nothing goes through anyone else, and Math to TeX never turns to another provider. The ChatGPT plan offers the models and reasoning levels your plan lists once you're signed in. On This iPad keeps everything on the device but can't read handwriting from pictures. Other works with any server that speaks OpenAI's Chat Completions, such as OpenRouter, Ollama, LM Studio, Groq, Mistral or xAI: give its address ending in /v1, the model's name, and a key if it needs one."
+                        : "Ask Your Notes and Math to TeX send your question and the notes it needs straight to the provider chosen here, with your own key or sign-in; nothing goes through anyone else, and Math to TeX never turns to another provider. On This iPad keeps everything on the device but can't read handwriting from pictures. Other works with any server that speaks OpenAI's Chat Completions, such as OpenRouter, Ollama, LM Studio, Groq, Mistral or xAI: give its address ending in /v1, the model's name, and a key if it needs one.") {
             SettingsChoiceRow(title: "Ask Your Notes With", value: chatProvider.title, selection: $chatProvider) {
-                ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
+                ForEach(AIProvider.offered) { Text($0.title).tag($0) }
             }
             SettingsChoiceRow(title: "Read Maths With", value: mathProvider.title, selection: $mathProvider) {
-                ForEach(AIProvider.allCases.filter(\.seesPictures)) { Text($0.title).tag($0) }
+                ForEach(AIProvider.offered.filter(\.seesPictures)) { Text($0.title).tag($0) }
             }
             if !mathProvider.isConfigured {
-                Text(mathProvider == .chatGPT ? "Sign in to ChatGPT in the Assistant section, or set up another provider."
-                                              : "\(mathProvider.title) isn't set up yet; Math to TeX will use another provider that is.")
+                Text(mathProvider == .chatGPT && ChatGPTAuth.isOffered ? "Sign in to ChatGPT in the Assistant section, or choose a provider that is set up. Math to TeX asks only the one chosen here."
+                                              : "\(mathProvider.title) isn't set up yet. Math to TeX asks only the provider chosen here, so set it up or choose one that is.")
                     .font(.footnote)
                     .foregroundStyle(Color.textSecondary)
                     .settingsRow()
             }
             ModelRow(provider: .gemini)
-            ChatGPTPlanRows(use: .notes)
+            if ChatGPTAuth.isOffered { ChatGPTPlanRows(use: .notes) }
             KeyRow(title: "OpenAI API Key", account: nil, provider: .openAI)
             ModelRow(provider: .openAI)
             KeyRow(title: "Anthropic API Key", account: nil, provider: .anthropic)

@@ -10,6 +10,15 @@ import UIKit
 /// http://localhost:1455/auth/callback, and a listener in the app, which stays in front behind the sheet, takes the code.
 /// The tokens stay in this iPad's keychain.
 enum ChatGPTAuth {
+    /// Whether this build offers signing in with a ChatGPT plan at all. Off unless the build defines CHATGPT_PLAN (see
+    /// Config/Signing.local.xcconfig.example): the sign-in borrows the OAuth client of OpenAI's own coding tools, which
+    /// OpenAI hasn't approved for this app, so release builds leave it out.
+    #if CHATGPT_PLAN
+    static let isOffered = true
+    #else
+    static let isOffered = false
+    #endif
+
     static let clientID = "app_EMoamEEZ73f0CkXaXp7hrann"
     static let issuer = "https://auth.openai.com"
     static let port: UInt16 = 1455
@@ -190,12 +199,20 @@ final class ChatGPTSignIn: NSObject, ASWebAuthenticationPresentationContextProvi
     private var session: ASWebAuthenticationSession?
     private var listener: NWListener?
     private var waiting: CheckedContinuation<String, Error>?
+    /// The window the sign-in sheet shows over, chosen before it starts.
+    private var anchor: ASPresentationAnchor?
 
     func signIn() async throws -> ChatGPTAuth.Tokens {
         let state = ChatGPTAuth.randomState(), pkce = ChatGPTAuth.PKCE.make()
         defer { finish() }
         let code = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             waiting = continuation
+            // The key window, or else a new one in the app's scene: a window made without a scene is deprecated on the Mac.
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first.map({ UIWindow(windowScene: $0) }) else {
+                return resume(.failure(ChatGPTAuth.Failure(message: "The sign-in sheet needs a window to open over.")))
+            }
+            anchor = window
             do {
                 try listen(state: state)
             } catch {
@@ -274,10 +291,11 @@ final class ChatGPTSignIn: NSObject, ASWebAuthenticationPresentationContextProvi
         listener = nil
         session?.cancel()
         session = nil
+        anchor = nil
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        return scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        guard let anchor else { preconditionFailure("signIn() chooses the window before the sheet starts") }
+        return anchor
     }
 }

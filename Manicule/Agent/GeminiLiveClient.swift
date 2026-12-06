@@ -84,7 +84,7 @@ final class GeminiLiveClient: LiveVoiceClient {
                 @unknown default: continue
                 }
                 guard let value = try? JSONDecoder().decode(JSONValue.self, from: data), let object = value.objectValue else {
-                    TutorLog.write("Unreadable message from the server, \(data.count) bytes: \(String(decoding: data.prefix(200), as: UTF8.self))")
+                    TutorLog.write("Unreadable message from the server, \(data.count) bytes: \(TutorLog.quote(String(decoding: data, as: UTF8.self), limit: 200))")
                     continue
                 }
                 handle(object)
@@ -113,10 +113,10 @@ final class GeminiLiveClient: LiveVoiceClient {
 
     private func handle(_ message: [String: JSONValue]) {
         let unknown = Set(message.keys).subtracting(Self.known)
-        if !unknown.isEmpty { TutorLog.write("Server sent: \(unknown.sorted().joined(separator: ", ")) \(String(describing: message).prefix(300))") }
+        if !unknown.isEmpty { TutorLog.write("Server sent: \(unknown.sorted().joined(separator: ", ")) \(TutorLog.quote(String(describing: message), limit: 300))") }
         if let content = message["serverContent"]?.objectValue {
             let odd = Set(content.keys).subtracting(Self.knownContent)
-            if !odd.isEmpty { TutorLog.write("Server content held: \(odd.sorted().joined(separator: ", ")) \(String(describing: odd.sorted().map { content[$0] }).prefix(300))") }
+            if !odd.isEmpty { TutorLog.write("Server content held: \(odd.sorted().joined(separator: ", ")) \(TutorLog.quote(String(describing: odd.sorted().map { content[$0] }), limit: 300))") }
             if let turn = content["modelTurn"]?.objectValue, !Set(turn.keys).isSubset(of: ["parts", "role"]) {
                 TutorLog.write("Model turn held: \(turn.keys.sorted().joined(separator: ", ")).")
             }
@@ -124,11 +124,11 @@ final class GeminiLiveClient: LiveVoiceClient {
             for part in parts {
                 guard let part = part.objectValue else { continue }
                 if let text = part["text"]?.stringValue {
-                    TutorLog.write("Model \(part["thought"]?.boolValue == true ? "thought" : "text") part: \(text.prefix(200))")
+                    TutorLog.write("Model \(part["thought"]?.boolValue == true ? "thought" : "text") part: \(TutorLog.quote(text, limit: 200))")
                 }
                 // Anything besides voice and text, such as a function call written into the turn, is what Think Harder may be sending.
                 let other = Set(part.keys).subtracting(["inlineData", "text", "thought"])
-                if !other.isEmpty { TutorLog.write("Model part held: \(other.sorted().joined(separator: ", ")) \(String(describing: part).prefix(400))") }
+                if !other.isEmpty { TutorLog.write("Model part held: \(other.sorted().joined(separator: ", ")) \(TutorLog.quote(String(describing: part), limit: 400))") }
             }
         }
         if message["setupComplete"] != nil { onEvent?(.setupComplete) }

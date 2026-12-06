@@ -112,6 +112,22 @@ final class AIProviderTests: XCTestCase {
         XCTAssertLessThan(best.reduce(0) { $0 + $1.text.count }, 3_000)
     }
 
+    func testAcrossTheLibraryAQuestionThatMatchesNothingSendsNothing() {
+        let passages = (0..<10).map { passage("Shopping list: eggs, milk, bread", page: $0) }
+        XCTAssertEqual(NotesRetrieval.best(passages, for: "summarise", budget: 3_000, broadly: false), [])
+        XCTAssertFalse(NotesRetrieval.best(passages, for: "What do I need from the shop? Milk?", budget: 3_000, broadly: false).isEmpty)
+    }
+
+    func testMathToTeXAsksOnlyTheProviderChosen() {
+        let defaults = UserDefaults.standard, keys = [AISettings.mathProviderKey, AISettings.customBaseURLKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        addTeardownBlock { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(AIProvider.custom.rawValue, forKey: AISettings.mathProviderKey)
+        defaults.removeObject(forKey: AISettings.customBaseURLKey)
+        XCTAssertNil(AISettings.mathProvider, "one not set up isn't stood in for by another")
+        XCTAssertEqual(AIProvider.offered.contains(.chatGPT), ChatGPTAuth.isOffered)
+    }
+
     func testCitationsAreReadFromTheAnswer() {
         XCTAssertEqual(NotesRetrieval.cited(in: "Gauss [2]. Faraday [1, 3] and [4-6]."), [2, 1, 3, 4, 5, 6])
         XCTAssertEqual(NotesRetrieval.cited(in: "No sources."), [])

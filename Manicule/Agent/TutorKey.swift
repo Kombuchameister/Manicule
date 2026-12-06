@@ -77,10 +77,11 @@ enum TutorSettings {
         /// The chat model is offered only when it is a third choice: when Ask Your Notes uses Gemini or the ChatGPT plan it
         /// would repeat one of the others, and Apple's model on the iPad is too small to think problems through.
         static var offered: [Thinker] {
-            switch AISettings.chatProvider {
+            let offered: [Thinker] = switch AISettings.chatProvider {
             case .gemini, .chatGPT, .onDevice: [.gemini, .chatGPT]
             case .openAI, .anthropic, .custom: allCases
             }
+            return offered.filter { $0 != .chatGPT || ChatGPTAuth.isOffered }
         }
     }
 
@@ -88,8 +89,8 @@ enum TutorSettings {
     /// The thinker chosen; a chat model that is no longer offered falls back to the provider it stood for.
     static var thinker: Thinker {
         let chosen = UserDefaults.standard.string(forKey: thinkerKey).flatMap(Thinker.init) ?? .gemini
-        guard chosen == .chatModel, !Thinker.offered.contains(.chatModel) else { return chosen }
-        return AISettings.chatProvider == .chatGPT ? .chatGPT : .gemini
+        guard !Thinker.offered.contains(chosen) else { return chosen }
+        return AISettings.chatProvider == .chatGPT && ChatGPTAuth.isOffered ? .chatGPT : .gemini
     }
 }
 

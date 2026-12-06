@@ -31,8 +31,19 @@ enum CardFiles {
     }
 
     static func file(in package: URL) -> URL { package.appending(path: "cards.json") }
+
+    /// Held while a cards file is read, merged and written again, by a review, a restore or a sync, so none of them
+    /// writes over cards another added between its read and its write.
+    private static let fileLock = NSLock()
+
+    static func withFileLock<T>(_ body: () throws -> T) rethrows -> T {
+        try fileLock.withLock(body)
+    }
     static func directory(in package: URL) -> URL { package.appending(path: "cards", directoryHint: .isDirectory) }
-    static func imageURL(_ name: String, in package: URL) -> URL { directory(in: package).appending(path: name) }
+    /// A clipping's file. A name in `cards.json` that isn't a plain file name resolves to one that is never there.
+    static func imageURL(_ name: String, in package: URL) -> URL {
+        directory(in: package).appending(path: NotebookPackage.isPlainFileName(name) ? name : NotebookPackage.rejectedFileName)
+    }
 
     private static var encoder: JSONEncoder {
         let encoder = JSONEncoder()
@@ -90,15 +101,17 @@ enum CardFiles {
 
     /// Writes `deck` card by card over what the file holds now, so cards a sync or a restore brought in meanwhile stay.
     static func save(_ deck: Deck, to package: URL) throws {
-        let current = read(package)
-        guard !current.isReadOnly else { throw PackageError.readOnly }
-        let merged = deck.merged(with: current)
-        guard merged != current else { return }
-        // A clipping no card names any more counts as left over from now, so an undone delete still finds it.
-        for name in current.clippings.subtracting(merged.clippings) {
-            try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: imageURL(name, in: package).path(percentEncoded: false))
+        try withFileLock {
+            let current = read(package)
+            guard !current.isReadOnly else { throw PackageError.readOnly }
+            let merged = deck.merged(with: current)
+            guard merged != current else { return }
+            // A clipping no card names any more counts as left over from now, so an undone delete still finds it.
+            for name in current.clippings.subtracting(merged.clippings) {
+                try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: imageURL(name, in: package).path(percentEncoded: false))
+            }
+            try write(merged, to: package)
         }
-        try write(merged, to: package)
     }
 
     /// Gives every card in a copied notebook an ID of its own, so the copy's cards are never taken for the original's.
