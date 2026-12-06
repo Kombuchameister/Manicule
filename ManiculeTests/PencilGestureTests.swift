@@ -206,8 +206,8 @@ final class PencilGestureTests: XCTestCase {
         XCTAssertEqual(memory.eraserSwitch(eraser: "eraser"), "eraser")
 
         XCTAssertEqual(GestureAction.setting("pencil.test.unset"), .system)
-        XCTAssertEqual(GestureAction.allCases.count, 9)
-        XCTAssertEqual(Set(GestureAction.allCases.map(\.displayName)).count, 9)
+        XCTAssertEqual(GestureAction.allCases.count, 10, "holdToErase joined the other nine")
+        XCTAssertEqual(Set(GestureAction.allCases.map(\.displayName)).count, 10)
         XCTAssertEqual(GestureAction(rawValue: "palette")?.displayName, "Tool Palette at the Pencil")
     }
 

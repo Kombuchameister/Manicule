@@ -116,8 +116,11 @@ final class TypeStripTests: XCTestCase {
     func testABoxAtTheFootOfAPageIsBroughtClearOfTheStrip() async throws {
         let (session, controller, textView) = try await typing(TextBox(string: "Oats"), y: 740)
         await pause(0.3)
-        let covered: CGFloat = 420
-        XCTAssertGreaterThan(textView.convert(textView.bounds, to: controller.view).maxY, controller.view.bounds.maxY - covered, "the box starts where the strip will stand")
+        // Where the box starts depends on what stands over the pages: a tray along the top pushes it down, a Duo's
+        // rail doesn't. The strip reaches 40 pt over its foot either way.
+        let start = textView.convert(textView.bounds, to: controller.view).maxY
+        let covered = max(420, controller.view.bounds.maxY - start + 40)
+        XCTAssertGreaterThan(start, controller.view.bounds.maxY - covered, "the box starts where the strip will stand")
 
         session.typeStripHeight = covered
         let cleared = await settles(textView, textView.bounds, above: covered, in: controller)

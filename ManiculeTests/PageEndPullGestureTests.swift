@@ -160,7 +160,9 @@ final class PageEndPullGestureTests: XCTestCase {
         XCTAssertEqual(view.side, .below)
         XCTAssertEqual(view.progress, 0.5, accuracy: 0.01)
         XCTAssertEqual(view.page?.template, .grid, "with the paper the page will have")
-        XCTAssertEqual(view.frame.minY, scroll.contentSize.height, accuracy: 0.5)
+        // On an iPhone it stands under the Add Page card, which takes its own room and a gap under the last page.
+        let card = scroll.subviews.first { $0 is AddPageCard && !$0.isHidden }
+        XCTAssertEqual(view.frame.minY, card.map { $0.frame.maxY + Space.x3 } ?? scroll.contentSize.height, accuracy: 0.5)
         XCTAssertEqual(view.frame.height, reach * 0.5, accuracy: 0.5)
         let scale = scroll.contentSize.width / (PageSize.letter.points.width + PageStackLayout.margin * 2)
         XCTAssertEqual(view.frame.width, PageSize.a5.points.width * scale, accuracy: 1, "as wide as the page")
