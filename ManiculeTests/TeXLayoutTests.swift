@@ -110,4 +110,60 @@ final class TeXLayoutTests: XCTestCase {
         let left = inkedRows(box, width: width, xs: 0..<120).filter { lower.contains($0) }
         XCTAssertTrue(left.isEmpty, "the displayed equation is centred, not at the left edge")
     }
+
+    /// show_math's latex is bare TeX and the app adds the delimiters, so whatever delimiters the model sends anyway, every
+    /// formula comes out set. Each entry is a shape a live model has sent or plausibly sends; add the next one seen here.
+    func testShowMathSetsEveryFormulaWhateverDelimitersCameWithIt() throws {
+        let aligned = "\\begin{aligned}\n\\Sigma_\\Lambda &= \\frac{\\lambda}{16\\pi^2} \\int_0^\\Lambda \\frac{k_E^3}{k_E^2 + m^2} dk_E \\\\\n"
+            + "&= \\frac{\\lambda}{16\\pi^2} \\left[ \\frac{\\Lambda^2}{2} - \\frac{m^2}{2} \\ln\\left(\\frac{\\Lambda^2 + m^2}{m^2}\\right) \\right]\n\\end{aligned}"
+        let corpus: [(latex: String, formulas: Int)] = [
+            (aligned, 1),                                   // as asked
+            (aligned + "$$", 1),                            // 2026-12-09: closing $$ only
+            ("$" + aligned + "$", 1),                       // 2026-12-04: single dollars over several lines
+            ("$$" + aligned + "$$", 1),
+            ("\\[" + aligned + "\\]", 1),
+            ("x^2 + 1 = 0\nx = \\pm i", 2),                 // one step per line
+            ("$$x^2 + 1 = 0$$\n$$x = \\pm i$$", 2),
+            ("$x^2 + 1 = 0$\nx = \\pm i$$", 2),             // mixed and unpaired
+            ("\\(a\\) = \\(b\\)", 1),
+            ("\\begin{pmatrix} 1 & 0 \\\\[2pt] 0 & 1 \\end{pmatrix}", 1),   // a row break's spacing is not a delimiter
+            ("\\$5 + x", 1),                                // an escaped dollar stays
+        ]
+        for entry in corpus {
+            let shown = try XCTUnwrap(TutorSession.panelTeX(latex: entry.latex, text: "")).text
+            let runs = MathRun.find(in: shown as NSString).filter { !$0.isEscape }
+            XCTAssertEqual(runs.count, entry.formulas, "\(entry.latex) → \(shown)")
+            XCTAssertTrue(runs.allSatisfy(\.display), shown)
+            let outside = runs.reversed().reduce(shown as NSString) { $0.replacingCharacters(in: $1.range, with: "") as NSString }
+            XCTAssertEqual((outside as String).trimmingCharacters(in: .whitespacesAndNewlines), "", "nothing left as typed in \(shown)")
+            let font = UIFont.systemFont(ofSize: 18)
+            for run in runs {
+                XCTAssertNotNil(MathFormula(run.source, size: 18, display: true, textFont: font), "\(run.source) can be set")
+            }
+        }
+        XCTAssertTrue(TutorSession.panelTeX(latex: "\\$5 + x", text: "")!.text.contains("\\$5"))
+        // Words come above the formulas; neither alone is nothing.
+        XCTAssertEqual(TutorSession.panelTeX(latex: "E = mc^2", text: "Here $m$ is the mass.")?.text, "Here $m$ is the mass.\n$$E = mc^2$$")
+        XCTAssertNil(TutorSession.panelTeX(latex: " ", text: ""))
+        XCTAssertTrue(TutorSession.hasDelimiters(aligned + "$$"))
+        XCTAssertFalse(TutorSession.hasDelimiters("\\begin{pmatrix} 1 \\\\[2pt] 0 \\end{pmatrix}"))
+    }
+
+    /// An `aligned` block sent with only one of its `$$` is set as a formula, not shown as typed.
+    func testAnEnvironmentWithAMissingDelimiterIsSet() {
+        let body = "\\begin{aligned}\n\\Sigma &= \\int_0^\\Lambda k\\,dk \\\\\n&= \\frac{\\Lambda^2}{2}\n\\end{aligned}"
+        let expected = "$$\(body.replacingOccurrences(of: "\n", with: " "))$$"
+        XCTAssertEqual(TutorSession.delimited(body + "$$"), expected)
+        XCTAssertEqual(TutorSession.delimited("$$" + body), expected)
+        XCTAssertEqual(TutorSession.delimited("\\[" + body), expected)
+        XCTAssertEqual(TutorSession.displayed(body + " $$"), expected)
+        XCTAssertEqual(TutorSession.delimited("So $x$ is\n" + body + "$$"), "So $x$ is\n" + expected)
+        // Ones already set are left alone.
+        XCTAssertEqual(TutorSession.delimited("$$" + body + "$$"), "$$" + body + "$$")
+        XCTAssertEqual(TutorSession.delimited("$" + body + "$"), expected)
+        for text in [body + "$$", "$$" + body, "So $x$ is\n" + body + "$$"] {
+            let runs = MathRun.find(in: TutorSession.delimited(text) as NSString).filter { !$0.isEscape }
+            XCTAssertTrue(runs.contains { $0.display && $0.source.contains("aligned") }, text)
+        }
+    }
 }

@@ -872,8 +872,12 @@ final class TutorSession: AudioSessionUser {
             return .string("The graph of \(functions.joined(separator: ", ")) is on the page, in the middle of what the user sees. It is theirs to move, resize or edit; don't draw it again.")
         }
         if tool == .show {
-            guard let text = args["text"]?.stringValue, !text.isEmpty else { return Self.badArguments }
-            append(Self.delimited(text), by: .shown)
+            let latex = args["latex"]?.stringValue ?? "", text = args["text"]?.stringValue ?? ""
+            guard let shown = Self.panelTeX(latex: latex, text: text) else { return Self.badArguments }
+            if Self.hasDelimiters(latex) || shown.repaired {
+                TutorLog.write("show_math TeX needed repair: \(Self.hasDelimiters(latex) ? "delimiters in latex" : "delimiters in text").")
+            }
+            append(shown.text, by: .shown)
             return .string("Shown in the panel.")
         }
         if frame == nil { await sendPicture(force: true) }
@@ -1069,14 +1073,102 @@ final class TutorSession: AudioSessionUser {
             let body = result.substring(with: match.range(at: 1)).replacingOccurrences(of: "\n", with: " ")
             result = result.replacingCharacters(in: match.range, with: "$$\(body)$$") as NSString
         }
+        return enclosedEnvironments(result as String)
+    }
+
+    /// An environment left outside every formula, such as one sent as `\\begin{aligned} … \\end{aligned}$$` with its opening
+    /// `$$` missing, showed as typed. It is set as a displayed equation, and a stray `$`, `$$`, `\\[` or `\\]` beside it that
+    /// belongs to no formula is taken in.
+    static func enclosedEnvironments(_ text: String) -> String {
+        guard let pattern = try? NSRegularExpression(pattern: #"\\begin\{([^}]+)\}[\s\S]*?\\end\{\1\}"#) else { return text }
+        var result = text as NSString
+        for match in pattern.matches(in: text, range: NSRange(location: 0, length: result.length)).reversed() {
+            let runs = MathRun.find(in: result).filter { !$0.isEscape }
+            func covered(_ index: Int) -> Bool { runs.contains { NSLocationInRange(index, $0.range) } }
+            guard !covered(match.range.location) else { continue }
+            func blank(_ index: Int) -> Bool {
+                guard index >= 0, index < result.length, let scalar = Unicode.Scalar(result.character(at: index)) else { return false }
+                return CharacterSet.whitespacesAndNewlines.contains(scalar)
+            }
+            func mark(endingAt end: Int) -> Int {
+                for mark in ["$$", "\\[", "$"] {
+                    let length = (mark as NSString).length, start = end - length
+                    guard start >= 0, result.substring(with: NSRange(location: start, length: length)) == mark,
+                          !(start > 0 && result.character(at: start - 1) == 92), !covered(start) else { continue }
+                    return length
+                }
+                return 0
+            }
+            func mark(startingAt start: Int) -> Int {
+                for mark in ["$$", "\\]", "$"] {
+                    let length = (mark as NSString).length
+                    guard start + length <= result.length, result.substring(with: NSRange(location: start, length: length)) == mark,
+                          !covered(start) else { continue }
+                    return length
+                }
+                return 0
+            }
+            var lower = match.range.location
+            while blank(lower - 1) { lower -= 1 }
+            let before = mark(endingAt: lower)
+            lower = before > 0 ? lower - before : match.range.location
+            var upper = NSMaxRange(match.range)
+            while blank(upper) { upper += 1 }
+            let after = mark(startingAt: upper)
+            upper = after > 0 ? upper + after : NSMaxRange(match.range)
+            let body = result.substring(with: match.range).replacingOccurrences(of: "\n", with: " ")
+            result = result.replacingCharacters(in: NSRange(location: lower, length: upper - lower), with: "$$\(body)$$") as NSString
+        }
         return result as String
     }
 
-    /// TeX for a formula of its own, set as a displayed equation.
+    /// TeX for formulas of their own, set as displayed equations: each line one equation, an environment such as `aligned`
+    /// one equation whole. The model is asked for bare TeX and the app adds every delimiter, because the dollar signs it
+    /// sent itself came unpaired often enough to show formulas as typed; any it sends anyway are dropped first.
     static func displayed(_ latex: String) -> String {
-        let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("$") || trimmed.hasPrefix("\\[") || trimmed.hasPrefix("\\(") { return trimmed }
-        return "$$\(trimmed)$$"
+        let bare = bareTeX(latex).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !bare.isEmpty else { return "" }
+        if bare.contains("\\begin{") { return "$$\(bare.replacingOccurrences(of: "\n", with: " "))$$" }
+        return bare.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .map { "$$\($0)$$" }
+            .joined(separator: "\n")
+    }
+
+    /// What show_math puts in the panel: its words, then its formulas set by the app. Nil when it sent neither.
+    /// `repaired` says the words' own formulas needed mending, for the log.
+    static func panelTeX(latex: String, text: String) -> (text: String, repaired: Bool)? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let maths = displayed(latex)
+        guard !words.isEmpty || !maths.isEmpty else { return nil }
+        let mended = words.isEmpty ? "" : delimited(words)
+        let repaired = !words.isEmpty && mended != words && words.contains("$")
+        return ([mended, maths].filter { !$0.isEmpty }.joined(separator: "\n"), repaired)
+    }
+
+    /// Whether TeX carries math delimiters of its own: `$`, `\\[`, `\\]`, `\\(` or `\\)`, not counting `\\$` or a row
+    /// break's spacing such as `\\\\[2pt]`.
+    static func hasDelimiters(_ latex: String) -> Bool { bareTeX(latex) != latex }
+
+    /// TeX with every math delimiter taken out: in a formula they mean nothing but where it starts and ends.
+    static func bareTeX(_ latex: String) -> String {
+        let units = Array(latex.utf16)
+        var kept: [UInt16] = [], index = 0
+        let slash: UInt16 = 92, dollar: UInt16 = 36
+        while index < units.count {
+            let unit = units[index]
+            if unit == slash, index + 1 < units.count {
+                let next = units[index + 1]
+                // A command or escaped character goes through whole: \\, \$, \{, \alpha.
+                if next == 40 || next == 41 || next == 91 || next == 93 { index += 2; continue }   // \( \) \[ \]
+                kept.append(unit); kept.append(next); index += 2; continue
+            }
+            if unit == dollar { index += 1; continue }
+            kept.append(unit)
+            index += 1
+        }
+        return String(utf16CodeUnits: kept, count: kept.count)
     }
 
     /// How writing sits against the user's own: on its own line below it, beside it on the right, carrying on its line, or at a point.
@@ -1516,14 +1608,14 @@ final class TutorSession: AudioSessionUser {
                                         "width": number("Width, 0 to 1000."), "height": number("Height, 0 to 1000.")]
         let place: JSONValue = .object(["type": .string("STRING"),
                                         "enum": .array([.string("below"), .string("right"), .string("continue"), .string("at")]),
-                                        "description": .string("Where it goes against the user's writing: below it, to its right, continuing their line, or at x, y.")])
+                                        "description": .string("Where it goes against the user's writing: below it, to its right, continuing their line, or at x, y. Continuing after an equals sign, the formula must equal the whole left side, with every factor in front kept.")])
         let ends: [String: JSONValue] = ["x1": number("Start x, 0 to 1000."), "y1": number("Start y, 0 to 1000."),
                                          "x2": number("End x, 0 to 1000."), "y2": number("End y, 0 to 1000.")]
         return [
             declare(.look, "Get a fresh picture of the part of the page the student is looking at. Call it before talking about the page if it may have changed."),
-            declare(.show, "Show maths or a short written answer in your panel for the user to read; this does not touch the page. Use TeX between dollar signs, $$…$$ for a displayed equation, one step per line.",
-                    ["text": .object(["type": .string("STRING"), "description": .string("What to show, with TeX between dollar signs.")])],
-                    required: ["text"]),
+            declare(.show, "Show maths in your panel for the user to read; this does not touch the page. Put the formulas in latex, bare TeX with no dollar signs: the app sets each line as a displayed equation. Put any words in text.",
+                    ["latex": .object(["type": .string("STRING"), "description": .string("The formulas in TeX, without dollar signs, \\[ or \\(: one step per line, the final result last, or one \\begin{aligned} … \\end{aligned} block for aligned steps.")]),
+                     "text": .object(["type": .string("STRING"), "description": .string("Optional. A sentence or two of words shown above the formulas; a symbol in it may go between single dollar signs, like $m$.")])]),
             declare(.writeMath, "Write a formula on the page in red, only when the user asks for it on the page. Placed on free space below, to the right of, or continuing the user's writing, never over it. Returns the mark's id and where it went.",
                     ["latex": .object(["type": .string("STRING"), "description": .string("The formula in TeX, without dollar signs.")]),
                      "place": place,
@@ -1651,9 +1743,9 @@ final class TutorSession: AudioSessionUser {
     show only that area, enlarged, and the strip says "boxed area"; what they ask is about it, though earlier pictures still \
     count as context.
 
-    Your panel: the user reads you in a panel beside the page. Put every result, formula and derivation there with show_math, in TeX \
-    between dollar signs, $$…$$ for displayed equations, one step per line, the final result last. Never read a long formula aloud; \
-    say briefly what you found and show it. For aligned steps use $$\\begin{aligned} … \\end{aligned}$$ with double dollar signs.
+    Your panel: the user reads you in a panel beside the page. Put every result, formula and derivation there with show_math. Its \
+    latex takes bare TeX, never with dollar signs: one step per line, the final result last, or one \\begin{aligned} … \\end{aligned} \
+    block for aligned steps; the app sets it. Words go in its text. Never read a long formula aloud; say briefly what you found and show it.
 
     The page: write or draw on the page only when the user asks for it there. "In the note", "on the page", "write it \
     down", "write it out" and the like all mean the page: then use write_text or write_math instead of show_math, not as \
@@ -1661,7 +1753,10 @@ final class TutorSession: AudioSessionUser {
     dismisses or drags elsewhere. Use write_math for a formula (TeX without dollar signs) and write_text for words. Say where with \
     place: "below" puts it on its own line under the writing it is about; "right" puts it beside that writing, to its right, \
     top-aligned, like a derivation next to a system of equations; "continue" carries on the user's own line right after its end, \
-    for example the result after their equals sign; "at" puts it exactly at x, y. Do what the user says ("next to it", "under \
+    for example the result after their equals sign; "at" puts it exactly at x, y. What you write after the user's equals sign \
+    must equal everything to its left as written, every factor, constant, sign and coefficient included: for \
+    $c\\int_0^1 f\\,dx =$ write $c\\,[F(1) - F(0)]$ or that product simplified, never only the integral's value. "Complete the \
+    integral", "finish this" and the like mean finish their line, so read the whole line back with your answer before you write it. Do what the user says ("next to it", "under \
     it", "finish my line"). If they don't say, choose: "continue" for a short result that completes their line, "below" for \
     anything longer or several steps, "right" when they want it side by side. With below, right or continue you may give x and y \
     as a point on the writing you mean; without them it is about the boxed area if there is one, else the user's latest line. \
