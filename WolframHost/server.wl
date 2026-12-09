@@ -60,20 +60,10 @@ parseError[code_String] := With[{n = SyntaxLength[code], length = StringLength[c
     "The code doesn't parse as Wolfram Language: it stops making sense at character " <> ToString[n + 1] <> " of " <>
       ToString[length] <> ", after \"" <> StringTake[code, {Max[1, n - 20], Max[1, n]}] <> "\"."]];
 
-(* A variable named after a Greek letter, such as Lambda or alpha, is set as that letter: TeXForm would spell it out. *)
-$greek = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu",
-  "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"};
-greekName[name_String] := Which[
-  MemberQ[$greek, name], Capitalize[name],
-  MemberQ[$greek, Decapitalize[name]] && UpperCaseQ[StringTake[name, 1]], "Capital" <> name,
-  True, None];
-greeked[expr_] := expr /. s_Symbol /; Context[s] =!= "System`" && greekName[SymbolName[Unevaluated[s]]] =!= None :>
-  RuleCondition[ToExpression["\\[" <> greekName[SymbolName[Unevaluated[s]]] <> "]"]];
-
 (* TeX for a result. A result that holds only under conditions is shown with them, not in TeXForm's box. *)
 texOf[ConditionalExpression[value_, condition_]] :=
-  ToString[TeXForm[greeked[value]]] <> "\\quad \\text{for } " <> ToString[TeXForm[greeked[condition]]];
-texOf[result_] := ToString[TeXForm[greeked[result]]];
+  ToString[TeXForm[value]] <> "\\quad \\text{for } " <> ToString[TeXForm[condition]];
+texOf[result_] := ToString[TeXForm[result]];
 
 (* What comes back unchanged when Wolfram can't do it. *)
 $unevaluated = (Integrate | Sum | Product | Limit | Solve | DSolve | NSolve | RSolve | Reduce | Minimize | Maximize |
