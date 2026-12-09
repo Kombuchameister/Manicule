@@ -2084,8 +2084,10 @@ final class TutorSession: AudioSessionUser {
     computed exactly what the left side says. When the result finishes a line the user wrote that ends in an equals \
     sign, set finishes_line instead. Don't write the left side separately, and don't show or write a Wolfram \
     result again with show_math or write_math: it would lose its code. Write code that stands alone and ends in the \
-    answer. Give only the assumptions the user stated or their work makes plain, with Assumptions ->; never add one to \
-    get a tidier result: Wolfram states the conditions a result needs, and they stay with it. If the run fails, read the error, fix the code and \
+    answer. Wolfram assumes nothing: every variable may be complex unless the code says otherwise, which is slow and \
+    comes with long conditions. So write into the code, with Assumptions ->, the assumptions you would make anyway \
+    working it out yourself in the user's context, such as a mass or a cut-off being real and positive; no more than \
+    that, since Wolfram adds whatever conditions the result still needs. If the run fails, read the error, fix the code and \
     try again, at most twice; then tell the user the error the host gave, as it gave it, and don't guess at another cause. When you answer from a Wolfram result, say so in a few words.
     """
 
