@@ -1,3 +1,4 @@
+import PencilKit
 import XCTest
 @testable import Manicule
 
@@ -123,5 +124,25 @@ final class WolframHostTests: XCTestCase {
         XCTAssertFalse(TutorSession.looksLikeWolframLanguage("\\mathcal{D}[f] = \\exp[x]"))
         XCTAssertTrue(TutorSession.wolframLanguageRefusal(computes: true).contains("run_wolfram"))
         XCTAssertFalse(TutorSession.wolframLanguageRefusal(computes: false).contains("run_wolfram"))
+    }
+
+    func testASubscriptedGreekResultCanBeSet() throws {
+        let font = UIFont.systemFont(ofSize: 18)
+        XCTAssertNotNil(MathFormula("\\frac{1}{2} \\left(\\Lambda _{\\text{E}}^2+m^2 \\log \\left(\\frac{m^2}{\\Lambda _{\\text{E}}^2+m^2}\\right)\\right)",
+                                    size: 18, display: true, textFont: font))
+    }
+
+    func testTheBarsOfAnEqualsSignAreFoundTogether() {
+        func bar(_ x: CGFloat, _ y: CGFloat, width: CGFloat = 20) -> PKStroke {
+            let points = [CGPoint(x: x, y: y), CGPoint(x: x + width, y: y)].enumerated().map { index, point in
+                PKStrokePoint(location: point, timeOffset: Double(index) * 0.05, size: CGSize(width: 2, height: 2), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: .now))
+        }
+        let top = bar(100, 100), bottom = bar(101, 108), far = bar(100, 160), letter = bar(60, 104, width: 15)
+        let sign = TutorSession.equalsSign(around: top, in: [top, bottom, far, letter])
+        XCTAssertEqual(sign.midY, 104, accuracy: 2, "between its two bars")
+        XCTAssertGreaterThan(sign.minX, 90, "not the writing before it")
+        XCTAssertLessThan(sign.maxY, 120, "not a line further down")
     }
 }

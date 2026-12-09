@@ -105,7 +105,7 @@ run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <
           (* k_E is a pattern in Wolfram Language, not a variable: whatever it is in comes back as it went in. *)
           !FreeQ[result, _Pattern | _Blank],
             <|"ok" -> False, "error" -> "The code uses an underscore in a name, such as k_E: in Wolfram Language that " <>
-              "makes a pattern, not a variable, so nothing was worked out. Name it without one, such as kE, and run it again.",
+              "makes a pattern, not a variable, so nothing was worked out. Write it as Subscript[k, \"E\"] and run it again.",
               "messages" -> {}|>,
           MatchQ[result, $unevaluated | ConditionalExpression[$unevaluated, _]],
             <|"ok" -> False, "error" -> "Wolfram couldn't work this out: it came back unchanged as " <>

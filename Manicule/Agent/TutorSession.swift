@@ -1016,7 +1016,7 @@ final class TutorSession: AudioSessionUser {
             answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't write or show it again.")
             return .object(answer)
         }
-        if onPage, let landed = await placeWolfram(tex, code: code, lhs: lhs, place: place, x: x, y: y) {
+        if onPage, let landed = await placeWolfram(tex, code: code, lhs: lhs, place: place, x: x, y: y, finishesLine: finishesLine) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             answer["delivered"] = .string("On the page, \(landed), with its code attached\(finishesLine ? "; it finishes the user's line, so only the result is shown" : ""). Don't write or show it again.")
         } else {
@@ -1043,13 +1043,20 @@ final class TutorSession: AudioSessionUser {
     }
 
     /// Places a Wolfram result where write_math would, as a text box of the user's own that carries its code.
-    private func placeWolfram(_ tex: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?) async -> String? {
+    private func placeWolfram(_ tex: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?,
+                              finishesLine: Bool = false) async -> String? {
         guard !document.isReadOnly else { return nil }
         if frame == nil { await sendPicture(force: true) }
         guard let frame, let index = document.index(of: frame.pageID) else { return nil }
         let at = x.flatMap { x in y.map { frame.point(x, $0) } }
-        let placed = await placeText(tex, math: true, place: place, at: at, width: nil, size: nil, frame: frame)
-        guard case .text(let string, let origin, let width, let size) = placed.shape else { return nil }
+        var placed: (shape: AgentMark.Shape, landed: String)?
+        if finishesLine, let at {
+            placed = await afterEquals(tex, near: at, frame: frame)
+            if placed == nil { TutorLog.write("No equals sign near the point given; the Wolfram result goes below instead.") }
+        }
+        let landed: (shape: AgentMark.Shape, landed: String)
+        if let placed { landed = placed } else { landed = await placeText(tex, math: true, place: finishesLine ? "below" : place, at: at, width: nil, size: nil, frame: frame) }
+        guard case .text(let string, let origin, let width, let size) = landed.shape else { return nil }
         var box = AgentMark.box(string, size: size, tint: TutorSettings.keptColor)
         box.wolframCode = code
         box.wolframLHS = lhs
@@ -1057,7 +1064,35 @@ final class TutorSession: AudioSessionUser {
         let height = box.height(width: fitted)
         editor.addItem(.text(box), size: CGSize(width: fitted, height: height), onPage: index,
                        at: CGPoint(x: origin.x + fitted / 2, y: origin.y + height / 2), actionName: String(localized: "Add Wolfram Result"))
-        return placed.landed
+        return landed.landed
+    }
+
+    /// A result that finishes the user's line: just right of their equals sign, its middle level with the sign's, where
+    /// a displayed formula's fraction bars and main line sit. Nil when no equals sign is near `point` or there's no room.
+    private func afterEquals(_ tex: String, near point: CGPoint, frame: Frame) async -> (shape: AgentMark.Shape, landed: String)? {
+        let pageSize = document.pages.first { $0.id == frame.pageID }?.size ?? CGSize(width: frame.rect.maxX, height: frame.rect.maxY)
+        let strokes = await document.ink(frame.pageID).strokes
+        guard let seed = Self.stroke(near: point, in: strokes) else { return nil }
+        let sign = Self.equalsSign(around: seed, in: strokes)
+        let line = Self.line(from: seed, among: strokes)
+        let size = TutorSettings.textSize.points ?? min(max(line.letterHeight * 1.25, 14), 28)
+        let string = Self.displayed(tex)
+        let box = AgentMark.box(string, size: size)
+        let x = sign.maxX + max(size * 0.5, 8)
+        let room = pageSize.width - 8 - x
+        guard room >= 60 else { return nil }
+        let width = min(box.naturalWidth(limit: room) + 4, room)
+        let height = box.height(width: width)
+        return (.text(string, origin: CGPoint(x: x, y: max(sign.midY - height / 2, 4)), width: width, size: size), "after their equals sign, finishing their line")
+    }
+
+    /// The bars of an equals sign drawn as one or two strokes: those stacked over `seed`, about as wide, close above or below.
+    static func equalsSign(around seed: PKStroke, in strokes: [PKStroke]) -> CGRect {
+        let bar = seed.renderBounds, reach = max(bar.width, 8) * 0.8
+        return strokes.map(\.renderBounds).filter { other in
+            let overlap = min(other.maxX, bar.maxX) - max(other.minX, bar.minX)
+            return overlap >= min(other.width, bar.width) * 0.5 && abs(other.midY - bar.midY) <= reach && other.height <= max(bar.height, 6) * 2
+        }.reduce(bar) { $0.union($1) }
     }
 
     /// The page box with this id that shows a Wolfram result.
@@ -2084,7 +2119,8 @@ final class TutorSession: AudioSessionUser {
     computed exactly what the left side says. When the result finishes a line the user wrote that ends in an equals \
     sign, set finishes_line instead. Don't write the left side separately, and don't show or write a Wolfram \
     result again with show_math or write_math: it would lose its code. Write code that stands alone and ends in the \
-    answer. Wolfram assumes nothing: every variable may be complex unless the code says otherwise, which is slow and \
+    answer. Name symbols as the user writes them, so the result reads like their notes: Greek letters by name, such as \
+    Lambda, and a subscripted one as Subscript[Lambda, "E"], its label in quotes. Wolfram assumes nothing: every variable may be complex unless the code says otherwise, which is slow and \
     comes with long conditions. So write into the code, with Assumptions ->, the assumptions you would make anyway \
     working it out yourself in the user's context, such as a mass or a cut-off being real and positive; no more than \
     that, since Wolfram adds whatever conditions the result still needs. If the run fails, read the error, fix the code and \
