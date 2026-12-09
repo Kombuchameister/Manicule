@@ -143,7 +143,7 @@ struct PaperDrawer: View {
             if offersSpacing {
                 VStack(alignment: .leading, spacing: Space.x2) {
                     Picker("Spacing", selection: Binding(get: { selectedSpacing }, set: pickSpacing)) {
-                        ForEach(PatternSpacing.allCases) { Text($0.displayName).tag($0) }
+                        ForEach(PatternSpacing.choices(keeping: selectedSpacing)) { Text($0.displayName).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("paper.spacing")

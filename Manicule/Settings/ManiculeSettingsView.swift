@@ -10,7 +10,7 @@ struct ManiculeSettingsView: View {
     @AppStorage(SettingsKey.defaultTemplate) private var template: PaperTemplate = .grid
     @AppStorage(SettingsKey.defaultPaperColor) private var color: PaperColor = .white
     @AppStorage(SettingsKey.defaultPageSize) private var size: PageSize = .a4
-    @AppStorage(SettingsKey.defaultSpacing) private var spacing: PatternSpacing = .narrow
+    @AppStorage(SettingsKey.defaultSpacing) private var spacing: PatternSpacing = .standard
     @AppStorage(SettingsKey.toolTrayEdge) private var trayEdge: TrayEdge = TrayEdge.initial
     @AppStorage(SettingsKey.defaultPaper) private var ownPaper = ""
     @State private var ownPaperName: String?
@@ -271,7 +271,7 @@ struct ManiculeSettingsView: View {
                 ForEach(PageSize.allCases) { Text($0.displayName).tag($0) }
             }
             SettingsChoiceRow(title: "Spacing", value: "\(spacing.displayName) (\(spacing.squareOnA4))", selection: $spacing) {
-                ForEach(PatternSpacing.allCases) { Text("\($0.displayName) (\($0.squareOnA4))").tag($0) }
+                ForEach(PatternSpacing.choices(keeping: spacing)) { Text("\($0.displayName) (\($0.squareOnA4))").tag($0) }
             }
             .accessibilityIdentifier("settings.paper.spacing")
         }

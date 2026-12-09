@@ -88,6 +88,36 @@ final class PaperDrawerTests: XCTestCase {
         _ = before
     }
 
+    /// A grid's squares are fitted so the page's height holds a whole number of them, and the foot of the page falls
+    /// on a grid line; the fit changes the square by less than half a square over the page.
+    func testAGridFitsAWholeNumberOfSquaresDownThePage() {
+        for size in [PageSize.a4.points, PageSize.letter.points, CGSize(width: 960, height: 617)] {
+            for spacing in PatternSpacing.offered {
+                let gap = 26 * size.width / 800 * spacing.factor
+                let fitted = PageRenderer.fitted(gap, to: size.height)
+                let squares = size.height / fitted
+                XCTAssertEqual(squares, squares.rounded(), accuracy: 1e-6)
+                XCTAssertLessThan(abs(fitted - gap) * squares, gap / 2 + 1e-6, "\(spacing) on \(size)")
+            }
+        }
+    }
+
+    /// The steps moved down one: what pages saved keeps its size under its new name, and the old Wide is still read
+    /// but no longer offered.
+    func testSpacingStepsKeepWhatPagesSaved() {
+        XCTAssertEqual(PatternSpacing(rawValue: "extraNarrow"), .narrow)
+        XCTAssertEqual(PatternSpacing(rawValue: "narrow"), .standard)
+        XCTAssertEqual(PatternSpacing(rawValue: "standard"), .wide)
+        XCTAssertEqual(PatternSpacing(rawValue: "wide"), .extraWide)
+        XCTAssertEqual(PatternSpacing.offered.map(\.squareOnA4), ["3 mm", "4 mm", "5 mm", "7 mm"])
+        XCTAssertFalse(PatternSpacing.offered.contains(.extraWide))
+        XCTAssertEqual(PatternSpacing.choices(keeping: .extraWide).last, .extraWide)
+        var page = NotebookPage.template(.grid, color: .white, size: .a4)
+        XCTAssertEqual(page.spacing, .wide, "a page with no spacing saved has the template's own")
+        page.spacing = .wide
+        XCTAssertNil(page.extra["spacing"])
+    }
+
     func testPreviewsKeepThePageAspectAndAreCached() async throws {
         let wide = await PaperPreviewCache.image(template: .storyboard, color: .chalkboard, size: PageSize.widescreen.points, scale: 2)
         XCTAssertEqual(wide.size.width / wide.size.height, PageSize.widescreen.points.width / PageSize.widescreen.points.height, accuracy: 0.02)

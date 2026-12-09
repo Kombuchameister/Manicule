@@ -157,7 +157,7 @@ extension UserDefaults {
     var defaultTemplate: PaperTemplate { string(forKey: SettingsKey.defaultTemplate).flatMap(PaperTemplate.init(rawValue:)) ?? .grid }
     var defaultPaperColor: PaperColor { string(forKey: SettingsKey.defaultPaperColor).flatMap(PaperColor.init(rawValue:)) ?? .white }
     var defaultPageSize: PageSize { string(forKey: SettingsKey.defaultPageSize).flatMap(PageSize.init(rawValue:)) ?? .a4 }
-    var defaultSpacing: PatternSpacing { string(forKey: SettingsKey.defaultSpacing).flatMap(PatternSpacing.init(rawValue:)) ?? .narrow }
+    var defaultSpacing: PatternSpacing { string(forKey: SettingsKey.defaultSpacing).flatMap(PatternSpacing.init(rawValue:)) ?? .standard }
 
     /// The paper Settings chose for new notebooks, as a notebook's defaults.
     var defaultPageDefaults: PageDefaults {
@@ -172,7 +172,7 @@ extension UserDefaults {
         guard !bool(forKey: SettingsKey.forkDefaultsApplied) else { return }
         set(PaperTemplate.grid.rawValue, forKey: SettingsKey.defaultTemplate)
         set(PageSize.a4.rawValue, forKey: SettingsKey.defaultPageSize)
-        set(PatternSpacing.narrow.rawValue, forKey: SettingsKey.defaultSpacing)
+        set(PatternSpacing.standard.rawValue, forKey: SettingsKey.defaultSpacing)
         removeObject(forKey: SettingsKey.defaultPaper)
         set(true, forKey: SettingsKey.forkDefaultsApplied)
     }

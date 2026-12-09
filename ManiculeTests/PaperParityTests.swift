@@ -39,7 +39,8 @@ private enum LegacyTemplates {
             hLines(spacing: 38 * unit, from: 120 * unit)
             marginLine(x: 104 * unit)
         case .grid:
-            let spacing = 26 * unit
+            // Fitted so a whole number of squares runs down the page, its foot on a grid line.
+            let spacing = PageRenderer.fitted(26 * unit, to: size.height)
             var x = spacing
             while x < size.width { ctx.move(to: CGPoint(x: x, y: 0)); ctx.addLine(to: CGPoint(x: x, y: size.height)); x += spacing }
             var y = spacing
@@ -47,7 +48,8 @@ private enum LegacyTemplates {
             ctx.setStrokeColor(line.withAlphaComponent(color.isDark ? 0.12 : 0.35).cgColor)
             ctx.strokePath()
         case .dotted:
-            let spacing = 26 * unit
+            // Fitted so a whole number of squares runs down the page, its foot on a grid line.
+            let spacing = PageRenderer.fitted(26 * unit, to: size.height)
             let r = max(0.8, 1.6 * unit)
             ctx.setFillColor(line.withAlphaComponent(color.isDark ? 0.35 : 0.9).cgColor)
             var y = spacing

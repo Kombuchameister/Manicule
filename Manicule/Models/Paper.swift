@@ -135,20 +135,29 @@ enum PageSize: String, Codable, CaseIterable, Identifiable {
 /// How far apart a template's lines, squares or dots are. Standard is the template's own spacing; the others scale it,
 /// named for the squares they give Grid paper on an A4 page.
 enum PatternSpacing: String, Codable, CaseIterable, Identifiable {
-    case extraNarrow, narrow, standard, wide
+    // In December 2026 every step moved down one and a finer one came in; the raw values are what pages saved before,
+    // so a page keeps its look. Extra Wide is the old Wide, kept for those pages but no longer offered.
+    case extraNarrow = "fine", narrow = "extraNarrow", standard = "narrow", wide = "standard", extraWide = "wide"
+
+    /// The steps a picker offers.
+    static let offered: [PatternSpacing] = [.extraNarrow, .narrow, .standard, .wide]
+
+    /// What a picker lists: the steps offered, and Extra Wide too while it's the one chosen.
+    static func choices(keeping chosen: PatternSpacing) -> [PatternSpacing] { offered.contains(chosen) ? offered : offered + [chosen] }
 
     var id: String { rawValue }
 
-    /// A Grid square at Standard on an A4 page, in millimetres: 26 of the renderer's 800 units across 210 mm.
+    /// A Grid square at the template's own gap (now Wide) on an A4 page, in millimetres: 26 of the renderer's 800 units across 210 mm.
     static let standardMillimetres: CGFloat = 26 * 210 / 800
 
     /// What the template's own gap is multiplied by.
     var factor: CGFloat {
         switch self {
-        case .extraNarrow: 4 / Self.standardMillimetres
-        case .narrow: 5 / Self.standardMillimetres
-        case .standard: 1
-        case .wide: 9 / Self.standardMillimetres
+        case .extraNarrow: 3 / Self.standardMillimetres
+        case .narrow: 4 / Self.standardMillimetres
+        case .standard: 5 / Self.standardMillimetres
+        case .wide: 1
+        case .extraWide: 9 / Self.standardMillimetres
         }
     }
 
@@ -158,6 +167,7 @@ enum PatternSpacing: String, Codable, CaseIterable, Identifiable {
         case .narrow: String(localized: "Narrow")
         case .standard: String(localized: "Standard")
         case .wide: String(localized: "Wide")
+        case .extraWide: String(localized: "Extra Wide")
         }
     }
 

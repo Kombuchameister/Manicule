@@ -118,8 +118,8 @@ extension NotebookPage {
 
     /// How far apart the template's lines are. Standard isn't written, so older pages and older builds read the same.
     var spacing: PatternSpacing {
-        get { extra["spacing"]?.stringValue.flatMap(PatternSpacing.init(rawValue:)) ?? .standard }
-        set { extra["spacing"] = newValue == .standard ? nil : .string(newValue.rawValue) }
+        get { extra["spacing"]?.stringValue.flatMap(PatternSpacing.init(rawValue:)) ?? .wide }
+        set { extra["spacing"] = newValue == .wide ? nil : .string(newValue.rawValue) }
     }
 
     /// The factor the renderer scales the template's gaps by: 1 for templates without an even spacing.
@@ -161,8 +161,8 @@ struct PageDefaults: Sendable, Hashable {
 
     /// The spacing new pages' templates are ruled at.
     var spacing: PatternSpacing {
-        get { extra["spacing"]?.stringValue.flatMap(PatternSpacing.init(rawValue:)) ?? .standard }
-        set { extra["spacing"] = newValue == .standard ? nil : .string(newValue.rawValue) }
+        get { extra["spacing"]?.stringValue.flatMap(PatternSpacing.init(rawValue:)) ?? .wide }
+        set { extra["spacing"] = newValue == .wide ? nil : .string(newValue.rawValue) }
     }
 }
 

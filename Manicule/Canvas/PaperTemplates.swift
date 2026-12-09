@@ -105,6 +105,13 @@ extension PageRenderer {
         ctx.restoreGState()
     }
 
+    /// A grid's gap stretched or shrunk a little so the page's height holds a whole number of squares: the foot of
+    /// one page then falls on a grid line, and pages joined in the stack read as one sheet.
+    static func fitted(_ gap: CGFloat, to height: CGFloat) -> CGFloat {
+        guard gap > 0, height > 0 else { return gap }
+        return height / max((height / gap).rounded(), 1)
+    }
+
     /// Rules scale with the page width (v1's 800-unit grid); only rules inside the clip are drawn.
     /// `spacing` scales the gaps of the templates that have one (`PaperTemplate.hasSpacing`).
     static func drawTemplate(_ template: PaperTemplate, color: PaperColor, in ctx: CGContext, size: CGSize, night: Bool = false,
@@ -126,12 +133,12 @@ extension PageRenderer {
             rules.vLines([104 * unit], from: 0, to: height)
             rules.stroke(ink.accent)
         case .grid:
-            let gap = 26 * unit * spacing
+            let gap = fitted(26 * unit * spacing, to: height)
             rules.vLines(rules.steps(from: gap, by: gap) { $0 < width }, from: 0, to: height)
             rules.hLines(rules.steps(from: gap, by: gap) { $0 < height }, from: 0, to: width)
             rules.stroke(ink.line.withAlphaComponent(ink.grid))
         case .dotted:
-            let gap = 26 * unit * spacing
+            let gap = fitted(26 * unit * spacing, to: height)
             ctx.setFillColor(ink.line.withAlphaComponent(ink.dots).cgColor)
             rules.dotGrid(xs: rules.steps(from: gap, by: gap) { $0 < width },
                           ys: rules.steps(from: gap, by: gap) { $0 < height }, radius: max(0.8, 1.6 * unit))

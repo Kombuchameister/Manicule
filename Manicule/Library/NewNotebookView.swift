@@ -104,8 +104,7 @@ struct NewNotebookView: View {
                     let root = store.root
                     paper = await Task.detached(priority: .userInitiated) { PaperShelf.paper(id, in: root) }.value
                 }
-                try? await Task.sleep(for: .milliseconds(350))
-                titleFocused = true
+                // The title waits for a tap: the keyboard would cover the paper and covers the sheet opens to show.
             }
         }
     }
@@ -174,7 +173,7 @@ struct NewNotebookView: View {
                 .opacity(paper != nil ? 0.45 : 1)
             if paper == nil, template.hasSpacing {
                 Picker("Spacing", selection: $spacing) {
-                    ForEach(PatternSpacing.allCases) { Text($0.displayName).tag($0) }
+                    ForEach(PatternSpacing.choices(keeping: spacing)) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("newNotebook.spacing")

@@ -1016,8 +1016,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     private func makeSlot(_ page: NotebookPage, at index: Int) -> PageSlotView {
         let slot = PageSlotView(page: page, night: night)
-        slot.layer.borderWidth = isSolo ? 0 : 1 / max(traitCollection.displayScale, 1)
-        slot.layer.borderColor = UIColor.hairline.resolvedColor(with: traitCollection).cgColor
+        // Half a point round each page: where two pages meet, on a grid line of each, the two make one clear line.
+        slot.layer.borderWidth = isSolo ? 0 : 0.5
+        slot.layer.borderColor = Self.pageEdge.resolvedColor(with: traitCollection).cgColor
         position(slot, at: index)
         contentView.addSubview(slot)
         if let inkLasso { contentView.bringSubviewToFront(inkLasso) }
@@ -1053,7 +1054,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     private func updatePageEdges() {
-        for slot in slots.values { slot.layer.borderColor = UIColor.hairline.resolvedColor(with: traitCollection).cgColor }
+        for slot in slots.values { slot.layer.borderColor = Self.pageEdge.resolvedColor(with: traitCollection).cgColor }
     }
 
     /// Pixels per point of paper: exact for the zoom at rest, a power of two off it once a pinch has gone far enough.
@@ -2490,10 +2491,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// `trayAside` when the pages were last measured.
     private var measuredAside: CGFloat = 0
 
-    /// The zoom the tallest page fits the view's height at, if that is below 1.
+    /// The line round each page, and where two meet: a little stronger than a grid line, as in Notability.
+    static let pageEdge = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.3) : UIColor(white: 0, alpha: 0.28) }
+
+    /// How far the pages zoom out: to a quarter of the width they fit, so several pages show at once, or further if the
+    /// tallest page needs it to fit the view's height.
     private var smallestZoom: CGFloat {
         let tallest = layout.frames.map(\.height).max() ?? 1
-        return min(1, view.bounds.height / (tallest + PageStackLayout.margin * 2) / fitScale)
+        return min(0.25, view.bounds.height / (tallest + PageStackLayout.margin * 2) / fitScale)
     }
 
     /// The point of the open whiteboard in the middle of what can be read.
