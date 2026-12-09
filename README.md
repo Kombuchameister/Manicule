@@ -4,6 +4,8 @@
 
 **Work it out by hand, with an assistant that reads the page and does the grunt work. A free, open-source notes app for iPad, iPhone and Mac.**
 
+<img src="docs/demo.png" alt="Manicule on iPad: a handwritten loop integral for the self-energy, finished on the same line in red typeset maths by the assistant, whose panel on the left shows the substitution and each step of the derivation" width="100%">
+
 Manicule is for scientists, engineers and students who still think best with a pen: deriving, sketching, checking units, filling a page with an expansion. The assistant sits beside the page like a colleague at the next desk. You write; it looks at what you wrote when you ask, and answers straight away: the integral done, the algebra checked, the sign error found, a graph or a diagram drawn. You keep the parts you want and wipe the rest.
 
 There is no subscription and no Manicule account. You connect your own AI provider and pay it directly, or use none at all; without one, Manicule is a complete handwriting app on its own.
