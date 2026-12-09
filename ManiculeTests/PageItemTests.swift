@@ -174,4 +174,25 @@ final class PageItemTests: XCTestCase {
         context.draw(image.cgImage!, in: CGRect(origin: .zero, size: image.size))
         return Array(bytes.prefix(3))
     }
+
+    /// An item dragged past its page's edge goes to the page its middle lands on, at the same place on screen; one whose
+    /// middle stays on its page stays.
+    func testADraggedItemLandsOnThePageItsMiddleIsOver() throws {
+        let first = UUID(), second = UUID()
+        let frames = [first: CGRect(x: 0, y: 0, width: 600, height: 800), second: CGRect(x: 0, y: 820, width: 600, height: 800)]
+        var item = PageItem(content: .text(TextBox(string: "$$x$$")), center: CGPoint(x: 300, y: 790), size: CGSize(width: 100, height: 40))
+        XCTAssertEqual(PageStackController.landing(of: item, from: first, frames: frames)?.0, first, "its middle is still on its page")
+
+        item.center = CGPoint(x: 300, y: 900)
+        let (target, moved) = try XCTUnwrap(PageStackController.landing(of: item, from: first, frames: frames))
+        XCTAssertEqual(target, second)
+        XCTAssertEqual(moved.center, CGPoint(x: 300, y: 80))
+        XCTAssertEqual(moved.id, item.id)
+
+        item.center = CGPoint(x: 300, y: 805)
+        XCTAssertEqual(PageStackController.landing(of: item, from: first, frames: frames)?.0, first, "in the gap, the nearer page takes it")
+        item.center = CGPoint(x: 300, y: -60)
+        XCTAssertEqual(PageStackController.landing(of: item, from: second, frames: frames)?.0, first)
+        XCTAssertNil(PageStackController.landing(of: item, from: UUID(), frames: frames))
+    }
 }

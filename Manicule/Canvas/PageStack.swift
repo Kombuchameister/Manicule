@@ -1624,6 +1624,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             discardTextEditor()
             endCrop(keeping: true)
             offerArrangeActions(on: nil)
+            liftSlot(nil)
             selectionView?.removeFromSuperview()
             selectionView = nil
             if session.selection != nil { session.selection = nil }
@@ -1714,9 +1715,44 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         slot.itemViews[item.id]?.update(item, onDark: slot.page.isDark(night: night), links: linkTitles, lifted: session.liftedTapes.contains(item.id))
         slot.itemViews[item.id]?.layout(scale: bakedScale)
         selectionView?.show(item)
+        // While it is being changed the item may be dragged past its page's edge: it shows over the next page instead of
+        // being cut off there.
+        liftSlot(final ? nil : slot)
         guard final else { return }
+        if let (target, moved) = Self.landing(of: item, from: selection.pageID, frames: stackFrames), target != selection.pageID {
+            let actionName = String(localized: "Move to Another Page")
+            document.updateItems(onPage: selection.pageID, actionName: actionName) { items in items.removeAll { $0.id == item.id } }
+            document.updateItems(onPage: target, actionName: actionName) { items in items.append(moved) }
+            session.selection = ItemSelection(pageID: target, itemID: item.id)
+            return
+        }
         document.updateItems(onPage: selection.pageID, actionName: String(localized: "Arrange")) { items in
             if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
+        }
+    }
+
+    /// The page an item dragged to `item.center` lands on, and the item placed on it: the page its middle is over, or
+    /// the nearest one. Nil when the page it came from isn't laid out.
+    nonisolated static func landing(of item: PageItem, from pageID: UUID, frames: [UUID: CGRect]) -> (UUID, PageItem)? {
+        guard let from = frames[pageID] else { return nil }
+        let middle = CGPoint(x: item.center.x + from.minX, y: item.center.y + from.minY)
+        if CGRect(origin: .zero, size: from.size).contains(item.center) { return (pageID, item) }
+        guard let target = InkLasso.page(at: middle, frames: frames), let onto = frames[target] else { return nil }
+        var moved = item
+        moved.center = CGPoint(x: middle.x - onto.minX, y: middle.y - onto.minY)
+        return (target, moved)
+    }
+
+    /// The page whose item is being dragged draws over its neighbours and past its edge until the drag ends.
+    private weak var liftedSlot: PageSlotView?
+    private func liftSlot(_ slot: PageSlotView?) {
+        guard slot !== liftedSlot else { return }
+        liftedSlot?.clipsToBounds = true
+        liftedSlot = slot
+        guard let slot else { return }
+        slot.clipsToBounds = false
+        if let top = contentView.subviews.last(where: { $0 is PageSlotView }), top !== slot {
+            contentView.insertSubview(slot, aboveSubview: top)
         }
     }
 
