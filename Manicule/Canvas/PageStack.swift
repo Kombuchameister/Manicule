@@ -174,6 +174,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private var typing: ItemSelection?
     /// What has been typed and the ticks that followed its lines; the box's style is read from the page.
     private var typed: TextBox?
+    /// The width a box of formulas alone has while its source is typed. On the page it is as wide as the formulas are set,
+    /// which is too narrow for their source, so the editor widens it and its tab sets this; the page never keeps it.
+    private var typingWidth: CGFloat?
     /// The edit the text view asked to make: where, what goes in, and the text it should leave.
     private var pendingEdit: (range: NSRange, text: String, result: String)?
     /// The ticks of the last 200 texts typed, newest last, for when the text view's own undo brings one back.
@@ -1692,6 +1695,11 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     private func selectedItemChanged(_ item: PageItem, final: Bool) {
         guard let selection = session.selection, let slot = slots[selection.pageID] else { return }
+        // While a box of formulas alone is typed in, its tab only sets the width its source wraps to.
+        if textView != nil, typingWidth != nil {
+            typingWidth = item.size.width
+            return layoutTextEditor()
+        }
         slot.itemViews[item.id]?.update(item, onDark: slot.page.isDark(night: night), links: linkTitles, lifted: session.liftedTapes.contains(item.id))
         slot.itemViews[item.id]?.layout(scale: bakedScale)
         selectionView?.show(item)
@@ -1907,6 +1915,13 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         typing = selection
         typed = box
         typedTicks = [(box.string, box.checked)]
+        if box.isFormulaOnly {
+            // Wide enough for the source to read without breaking at every brace, as far as the page has room to the right.
+            let page = slot.page.size.width, left = item.center.x - item.size.width / 2
+            let room = max(item.size.width, min(page - left - 24, page * 0.8))
+            typingWidth = max(item.size.width, box.typedWidth(limit: room))
+        }
+        selectionView?.widensWhileEditing = typingWidth != nil
         let markers = TextMarkersView()
         slot.insertSubview(markers, belowSubview: view)
         typingMarkers = markers
@@ -1925,6 +1940,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         box.checked = typed?.checked ?? box.checked
         var live = item
         live.content = .text(box)
+        if let typingWidth { live = live.resized(to: CGSize(width: typingWidth, height: live.size.height)) }
         return (slot, live.fittedToText(typed: true))
     }
 
@@ -1937,6 +1953,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
                              transform: CGAffineTransform(rotationAngle: item.rotation))
         selectionView?.show(item)
         slot.bringSubviewToFront(textView)
+        // The tab that sets the source's width lies half over the words; the selection passes every other touch on to them.
+        if typingWidth != nil, let selectionView, selectionView.superview === slot { slot.bringSubviewToFront(selectionView) }
         textView.accessibilityCustomActions = box.list == .check ? typedTickActions(box) : nil
         if let typingMarkers {
             typingMarkers.placeTurned(bounds: textView.bounds, center: textView.center, transform: textView.transform)
@@ -2074,6 +2092,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
                 document.updateItems(onPage: typing.pageID, actionName: String(localized: "Delete")) { $0.removeAll { $0.id == typing.itemID } }
             }
         } else {
+            let pageWidth = document.pages.first(where: { $0.id == typing.pageID })?.size.width ?? 600
             document.updateItems(onPage: typing.pageID, actionName: isNew ? EditorSession.addTextAction : String(localized: "Edit Text")) { items in
                 if let added { items = added }
                 guard let index = items.firstIndex(where: { $0.id == typing.itemID }), var box = items[index].text else { return }
@@ -2082,7 +2101,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
                 box.checked = checked ?? box.checked
                 items[index].content = .text(box)
                 if box != before { items[index].raw["agenda"] = nil }
-                items[index] = items[index].fittedToText()
+                items[index] = items[index].fittedToText().fittedToFormulas(limit: pageWidth * 1.5)
             }
             if isNew, kept == typing, session.selection != kept { select(kept) }
         }
@@ -2101,6 +2120,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         typed = nil
         pendingEdit = nil
         typedTicks = []
+        typingWidth = nil
+        selectionView?.widensWhileEditing = false
         selectionView?.isEditing = false
         // The outline was round the box as the editor held it, and a formula is typed taller or shorter than it is set.
         if let item = selectedItem()?.item { selectionView?.show(item) }

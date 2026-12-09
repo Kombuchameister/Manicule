@@ -879,7 +879,7 @@ final class TutorSession: AudioSessionUser {
     }
 
     /// Runs code on the Wolfram host and puts its result in the panel or on the page as a text box that keeps the code.
-    private func runWolfram(_ code: String, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
+    private func runWolfram(_ code: String, lhs: String?, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
         TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 200))")
         let result: WolframHost.Result
         do {
@@ -894,16 +894,28 @@ final class TutorSession: AudioSessionUser {
             answer["delivered"] = .string("Nothing to show: the code gave no value. End it in the expression to show.")
             return .object(answer)
         }
-        if onPage, let landed = await placeWolfram(result.tex, code: code, place: place, x: x, y: y) {
+        let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
+        if onPage, let landed = await placeWolfram(tex, code: code, place: place, x: x, y: y) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             answer["delivered"] = .string("On the page, \(landed), with its code attached. Don't write or show it again.")
         } else {
-            append("$$\(result.tex)$$", by: .shown)
+            append("$$\(tex)$$", by: .shown)
             if let last = lines.indices.last { lines[last].code = code }
             answer["delivered"] = .string(onPage ? "It couldn't go on the page, so it is in the panel; say so."
                                                  : "In the panel, with its code attached. Don't show it again.")
         }
         return .object(answer)
+    }
+
+    /// The result as shown, after what was computed and an equals sign when the assistant gave it in TeX. Stray dollar
+    /// signs and a trailing equals sign are taken off the left side, which is set as given.
+    static func wolframEquation(lhs: String?, result: String) -> String {
+        guard var left = lhs?.trimmingCharacters(in: .whitespacesAndNewlines) else { return result }
+        while left.hasPrefix("$") { left.removeFirst() }
+        while left.hasSuffix("$") { left.removeLast() }
+        left = left.trimmingCharacters(in: .whitespacesAndNewlines)
+        while left.hasSuffix("=") { left = String(left.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) }
+        return left.isEmpty ? result : "\(left) = \(result)"
     }
 
     /// Places a Wolfram result where write_math would, as a text box of the user's own that carries its code.
@@ -960,7 +972,8 @@ final class TutorSession: AudioSessionUser {
         }
         if tool == .wolfram {
             guard let code = args["code"]?.stringValue, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Self.badArguments }
-            return await runWolfram(code, onPage: args["deliver"]?.stringValue == "page", place: args["place"]?.stringValue,
+            let lhs = args["lhs"]?.stringValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+            return await runWolfram(code, lhs: lhs, onPage: args["deliver"]?.stringValue == "page", place: args["place"]?.stringValue,
                                     x: args["x"]?.doubleValue, y: args["y"]?.doubleValue)
         }
         if tool == .show {
@@ -1785,8 +1798,9 @@ final class TutorSession: AudioSessionUser {
                      "y_min": number("Optional. Bottom of y; fitted to the curves by default."), "y_max": number("Optional. Top of y.")],
                     required: ["functions"]),
         ] + (computes ? [
-            declare(.wolfram, "Run Wolfram Language on the Wolfram Engine on the user's Mac and put the exact result in the panel or on the page, with the code attached for the user to see. Returns the result, or the kernel's error to fix.",
+            declare(.wolfram, "Compute an exact result with the Wolfram Engine on the user's Mac and put it in the panel or on the page, with the code attached for the user to see. Only when the user asks for Wolfram, or a value has to be worked out. Returns the result, or the kernel's error to fix.",
                     ["code": .object(["type": .string("STRING"), "description": .string("Wolfram Language that stands alone (each run starts fresh, nothing carries over from earlier runs) and ends in the expression whose value is the answer, such as Integrate[Exp[-a x^2], {x, -Infinity, Infinity}, Assumptions -> a > 0]. Formulas and values only, no plots.")]),
+                     "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
                                          "description": .string("Where the result goes: page when the user wants it in the note, panel otherwise.")]),
                      "place": place,
@@ -1812,14 +1826,18 @@ final class TutorSession: AudioSessionUser {
 
     /// Added while the Wolfram host answers.
     static let wolframInstructions = """
-    Wolfram is available: run_wolfram runs Wolfram Language on the Wolfram Engine on the user's Mac. Use it for exact \
-    symbolic work you'd otherwise do in your head: integrals, sums, series, limits, solving equations and differential \
-    equations, simplifying under assumptions, special functions, unit conversions and physical constants. Write code that \
-    stands alone and ends in the answer; give assumptions with Assumptions -> or Simplify[…, …]. The app puts the result \
-    where deliver says, set as a formula, with a small flag that shows the user the code that produced it, so they can check \
-    what was computed. Don't show or write a Wolfram result again with show_math or write_math: it would lose its code. If \
-    the run fails, read the error, fix the code and try again, at most twice; then say what went wrong. When you answer \
-    from a Wolfram result, say so in a few words.
+    Wolfram is available: run_wolfram computes with the Wolfram Engine on the user's Mac. It is a calculator for results, \
+    not the way you write maths. Use it only when the user asks for Wolfram or to have something computed or checked, or \
+    when an answer needs a value worked out that you would otherwise have to calculate: an integral's or a sum's value, \
+    solving an equation or a differential equation, a limit or series, simplifying under assumptions, special functions, \
+    unit conversions and constants. When the user asks you to write or show maths (a formula, a definition, a known \
+    result, a derivation, steps), write it yourself with write_math or show_math as you would without Wolfram. \
+    When you do run it, give lhs: the expression that was computed, in TeX, such as the integral itself. The app sets lhs, \
+    an equals sign and the result as one equation, with a small flag that shows the code, so the user can check the code \
+    computed exactly what the left side says. Don't write the left side separately, and don't show or write a Wolfram \
+    result again with show_math or write_math: it would lose its code. Write code that stands alone and ends in the \
+    answer; give assumptions with Assumptions -> or Simplify[…, …]. If the run fails, read the error, fix the code and \
+    try again, at most twice; then say what went wrong. When you answer from a Wolfram result, say so in a few words.
     """
 
     /// Added while Think Harder is on.

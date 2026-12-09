@@ -23,13 +23,13 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
     var onTap: ((CGPoint) -> Void)?
     /// Brings the item a step forward or back among the page's items; false when it can go no further.
     var onLayer: ((_ forward: Bool) -> Bool)?
-    /// While its text is being typed the outline stays and the handles step aside.
+    /// While its text is being typed the outline stays and the handles step aside, but for the tab of a box of formulas
+    /// alone, which sets the width its source wraps to.
     var isEditing = false {
-        didSet {
-            isUserInteractionEnabled = !isEditing
-            show(item)
-        }
+        didSet { show(item) }
     }
+    /// Whether the tab stays while the text is typed: set for a box of formulas alone before editing begins.
+    var widensWhileEditing = false
 
     private let outline = CAShapeLayer()
     private let underline = CAShapeLayer()
@@ -94,6 +94,7 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        guard !isEditing else { return }
         let point = gesture.location(in: self)
         // The knob stands off the box, so a tap on it is not a tap on the words.
         guard turner.isHidden || !turner.frame.contains(point) else { return }
@@ -116,7 +117,10 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
         }
         colour()
         let layout = ItemHandleLayout(item: item, page: pageSize, scale: scale, covered: covered)
-        let hasGrip = item.text != nil || item.tape != nil, squeezes = item.assetFile != nil
+        // A box of formulas alone is as wide as they are set, so its tab only shows while their source is typed.
+        let fitted = item.text?.isFormulaOnly == true
+        let hasGrip = item.text != nil && (fitted ? isEditing && widensWhileEditing : !isEditing) || item.tape != nil && !isEditing
+        let squeezes = item.assetFile != nil && !isEditing
         // A text box or a graph has a tab that resizes it and a knob that turns it; anything else has the one knob for both.
         let turnsApart = Self.turnsApart(item)
         handle.hold = turnsApart ? .resize : .both
@@ -139,7 +143,7 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
             let across = grip.side == .top || grip.side == .bottom
             // A picture's grips stand only where they are clear of the corner handle.
             let room = (across ? bounds.width : bounds.height) - outset * 2 >= Self.handleSize * 2
-            grip.isHidden = isEditing || !(hasGrip ? grip.side == .right : squeezes && room)
+            grip.isHidden = !(hasGrip ? grip.side == .right : squeezes && room)
             grip.center = layout.grip(grip.side)
             grip.show(item)
         }
@@ -161,10 +165,17 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
     }
 
     /// Where two handles' fingertip rooms overlap, on a small box, the nearer one takes the touch.
+    /// While its text is typed only a tab that shows takes touches; the rest go to the words.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isUserInteractionEnabled, !isHidden, self.point(inside: point, with: event) else { return nil }
+        if isEditing { return grips.first { !$0.isHidden && $0.frame.contains(point) } }
         func distance(_ view: UIView) -> CGFloat { hypot(view.center.x - point.x, view.center.y - point.y) }
         return handles.filter { !$0.isHidden && $0.frame.contains(point) }.min { distance($0) < distance($1) } ?? self
+    }
+
+    /// While its text is typed the item itself isn't moved, scaled or turned.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        !(isEditing && recognizers.contains(gestureRecognizer)) && super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {

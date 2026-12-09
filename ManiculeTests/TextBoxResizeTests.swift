@@ -146,12 +146,18 @@ final class TextBoxResizeTests: XCTestCase {
         controller.editText()
         let textView = try XCTUnwrap(window.descendants(UITextView.self).first { $0.accessibilityIdentifier == "page.text.editor" })
         XCTAssertLessThan(outline.item.size.height, placed.size.height, "typed, the fraction is one line of its source")
-        XCTAssertFalse(outline.isUserInteractionEnabled, "and while it is typed in, its handles take no drags")
+        XCTAssertGreaterThanOrEqual(outline.item.size.width, placed.size.width, "its source is given at least the width it had")
+        let middle = CGPoint(x: outline.bounds.midX, y: outline.bounds.midY)
+        XCTAssertNil(outline.hitTest(middle, with: nil), "while it is typed in, the words take touches on it")
+        let tab = try XCTUnwrap(outline.subviews.first { !$0.isHidden && $0.frame.contains(CGPoint(x: outline.bounds.maxX - ItemSelectionView.outset, y: outline.bounds.midY)) },
+                                "and the tab that sets the source's width shows")
+        XCTAssertTrue(outline.hitTest(tab.center, with: nil) === tab)
         controller.textViewDidEndEditing(textView)
-        XCTAssertEqual(document.pages[0].items.first?.size, placed.size)
-        XCTAssertEqual(outline.item.size, placed.size, "the outline is round the box as the page holds it")
-        XCTAssertEqual(outline.item.center, placed.center, "so the next drag starts from where the box is")
-        XCTAssertTrue(outline.isUserInteractionEnabled)
+        let saved = try XCTUnwrap(document.pages[0].items.first)
+        XCTAssertLessThan(saved.size.width, placed.size.width, "a formula alone is as wide as it is set")
+        XCTAssertEqual(saved.center.x - saved.size.width / 2, placed.center.x - placed.size.width / 2, accuracy: 0.5, "holding its left edge")
+        XCTAssertEqual(outline.item, saved, "the outline is round the box as the page holds it, so the next drag starts from there")
+        XCTAssertTrue(outline.subviews.allSatisfy { !($0.frame.contains(tab.center) && !$0.isHidden) }, "and it has no width tab")
     }
 
     func testVoiceOversStepsMakeAOneLineBoxSmallerAndStopAtTheSmallestType() throws {

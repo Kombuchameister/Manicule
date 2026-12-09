@@ -40,4 +40,31 @@ final class WolframHostTests: XCTestCase {
         XCTAssertFalse(TutorSession.instructions(for: .assistant).contains("run_wolfram"))
         XCTAssertTrue(TutorSession.instructions(for: .assistant, computes: true).contains("run_wolfram"))
     }
+
+    func testAResultIsSetAfterWhatWasComputed() {
+        XCTAssertEqual(TutorSession.wolframEquation(lhs: nil, result: "\\frac{1}{2}"), "\\frac{1}{2}")
+        XCTAssertEqual(TutorSession.wolframEquation(lhs: "  ", result: "x"), "x")
+        XCTAssertEqual(TutorSession.wolframEquation(lhs: "$$\\int_0^1 x\\,dx =$$", result: "\\frac{1}{2}"), "\\int_0^1 x\\,dx = \\frac{1}{2}")
+    }
+
+    func testABoxOfFormulasAloneIsAsWideAsTheyAreSet() {
+        XCTAssertTrue(TextBox(string: "$$\\frac{\\sqrt{\\pi}}{\\sqrt{a}}$$").isFormulaOnly)
+        XCTAssertTrue(TextBox(string: " $x^2$\n$$y$$ ").isFormulaOnly)
+        XCTAssertFalse(TextBox(string: "Area $x^2$").isFormulaOnly)
+        XCTAssertFalse(TextBox(string: "Oats").isFormulaOnly)
+        XCTAssertFalse(TextBox(string: "\\$5").isFormulaOnly)
+
+        let wide = PageItem(content: .text(TextBox(string: "$$\\frac{\\sqrt{\\pi}}{\\sqrt{a}}$$")), center: CGPoint(x: 300, y: 100), size: CGSize(width: 400, height: 60))
+        let fitted = wide.fittedToFormulas(limit: 900)
+        XCTAssertLessThan(fitted.size.width, 120)
+        XCTAssertEqual(fitted.center.x - fitted.size.width / 2, 100, accuracy: 0.5, "it keeps its left edge")
+        let words = PageItem(content: .text(TextBox(string: "Oats")), center: .zero, size: CGSize(width: 400, height: 20))
+        XCTAssertEqual(words.fittedToFormulas(limit: 900), words)
+    }
+
+    func testTheSourceOfAFormulaIsWiderWhileTyped() {
+        let box = TextBox(string: "$$\\frac{\\sqrt{\\pi}}{\\sqrt{a}}$$")
+        XCTAssertGreaterThan(box.typedWidth(limit: 900), box.naturalWidth(limit: 900) * 2)
+        XCTAssertEqual(box.typedWidth(limit: 50), 50)
+    }
 }

@@ -10,7 +10,7 @@ struct WolframCodeSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.x3) {
-                    Text("Worked out by the Wolfram Engine on your Mac with this code. It runs on its own, so running it again gives the same result.")
+                    Text("Worked out by the Wolfram Engine on your Mac with this code. The code is complete in itself: paste it into Mathematica or a Wolfram notebook to check the result.")
                         .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
                     Text(code)

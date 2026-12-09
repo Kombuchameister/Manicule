@@ -382,6 +382,13 @@ extension TextBox {
         return min(bounds.width.rounded(.up) + 2, limit)
     }
 
+    /// The width the source wants as the editor holds it, its longest line unwrapped, up to `limit`.
+    func typedWidth(limit: CGFloat) -> CGFloat {
+        let bounds = editingText(scale: 1, onDark: false).boundingRect(with: CGSize(width: limit, height: .greatestFiniteMagnitude),
+                                                                       options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        return min(bounds.width.rounded(.up) + 2, limit)
+    }
+
     /// Draws in page points, in a y-down context; at a `scale`, in points that many times larger. With `markersOnly`
     /// only a list's bullets, dashes, numbers and boxes are drawn, where the editor's words leave room for them.
     func draw(in ctx: CGContext, rect: CGRect, onDark: Bool, scale: CGFloat = 1, markersOnly: Bool = false) {

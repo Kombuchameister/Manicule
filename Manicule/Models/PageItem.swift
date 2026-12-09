@@ -62,6 +62,17 @@ extension TextBox {
     /// Whether any of the text is written between dollar signs, to be set as a formula.
     var hasFormulas: Bool { MathRun.find(in: string as NSString).contains { !$0.isEscape } }
 
+    /// Whether the box holds formulas and nothing else. It is as wide as they are set; only their source, while it is
+    /// typed, wraps to a width the user sets.
+    var isFormulaOnly: Bool {
+        guard list == nil else { return false }
+        let text = string as NSString, runs = MathRun.find(in: text)
+        guard runs.contains(where: { !$0.isEscape }), !runs.contains(where: \.isEscape) else { return false }
+        let rest = NSMutableString(string: text)
+        for run in runs.reversed() { rest.replaceCharacters(in: run.range, with: "") }
+        return (rest as String).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// A line with nothing written on it is passed over by a list: it has no bullet, dash, number or box.
     static func isItem(_ line: String) -> Bool {
         !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -383,6 +394,13 @@ struct PageItem: Sendable, Hashable, Identifiable {
         copy.size = newSize
         copy.center = CGPoint(x: center.x + dx * cos(rotation) - dy * sin(rotation), y: center.y + dx * sin(rotation) + dy * cos(rotation))
         return copy
+    }
+
+    /// A box of formulas alone as wide as they are set, up to `limit`, holding its top left; anything else as it is.
+    func fittedToFormulas(limit: CGFloat) -> PageItem {
+        guard let text, text.isFormulaOnly else { return self }
+        let width = max(min(text.naturalWidth(limit: limit) + 4, limit), Self.minimumWidth)
+        return resized(to: CGSize(width: width, height: size.height)).fittedToText()
     }
 
     /// A text box as tall as its text needs at its width, growing downwards; `typed`, as tall as the editor needs.
