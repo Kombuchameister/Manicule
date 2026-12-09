@@ -23,6 +23,8 @@ final class TutorSession: AudioSessionUser {
         let time: Date
         /// For maths a Wolfram host worked out: the code that did it, which the panel offers to show.
         var code: String? = nil
+        /// And what that code computes, in TeX.
+        var lhs: String? = nil
     }
 
     /// Whether the Wolfram host set up in Settings answered when the session started, so the assistant has run_wolfram.
@@ -138,6 +140,9 @@ final class TutorSession: AudioSessionUser {
     @ObservationIgnored private var startedAt: Date?
     @ObservationIgnored private var endedAt: Date?
     @ObservationIgnored private var setupDone = false
+    /// Something the user handed the assistant before its connection was ready, such as a Wolfram result's code; sent
+    /// in place of the greeting once it is.
+    @ObservationIgnored private var pendingContext: String?
     @ObservationIgnored private var resumingEarlier = false
     /// Whether Start picks the last conversation up again: Gemini keeps one for two hours after it ends.
     private(set) var canResume = false
@@ -313,6 +318,7 @@ final class TutorSession: AudioSessionUser {
 
     func stop() {
         guard state != .off else { return }
+        pendingContext = nil
         let wasActive = isActive
         watcher?.cancel()
         watcher = nil
@@ -395,16 +401,21 @@ final class TutorSession: AudioSessionUser {
             if audio == nil { startAudio() }
             if state != .connecting, isActive {
                 // Back after a dropped connection.
-                let fresh = carryOver, cut = cutReply
+                let fresh = carryOver, cut = cutReply, pending = pendingContext
                 carryOver = false
                 cutReply = false
-                guard fresh || cut else { return }
+                pendingContext = nil
+                guard fresh || cut || pending != nil else { return }
                 Task {
                     await sendPicture(force: true)
                     if fresh {
                         client?.sendText(recap(cut: cut))
-                    } else {
+                    } else if cut {
                         client?.sendText("(The connection dropped while you were answering and has just come back. Your last reply was cut off; finish what the user asked, without greeting them or apologising at length.)")
+                    }
+                    if let pending {
+                        awaitReply()
+                        client?.sendText(pending)
                     }
                 }
             }
@@ -412,6 +423,13 @@ final class TutorSession: AudioSessionUser {
                 state = .listening
                 Task {
                     await sendPicture(force: true)
+                    if let pending = pendingContext {
+                        pendingContext = nil
+                        resumingEarlier = false
+                        awaitReply()
+                        client?.sendText(pending)
+                        return
+                    }
                     let boxed = focus == nil ? "" : " The picture shows only the part of the page they boxed."
                     if resumingEarlier {
                         resumingEarlier = false
@@ -879,7 +897,7 @@ final class TutorSession: AudioSessionUser {
     }
 
     /// Runs code on the Wolfram host and puts its result in the panel or on the page as a text box that keeps the code.
-    private func runWolfram(_ code: String, lhs: String?, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
+    private func runWolfram(_ code: String, lhs: String?, replaces: String?, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
         TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 200))")
         let result: WolframHost.Result
         do {
@@ -895,12 +913,20 @@ final class TutorSession: AudioSessionUser {
             return .object(answer)
         }
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
-        if onPage, let landed = await placeWolfram(tex, code: code, place: place, x: x, y: y) {
+        if let target = replaces.flatMap(UUID.init(uuidString:)).flatMap(wolframItem), replaceWolfram(target, tex: tex, code: code, lhs: lhs) {
+            append("(\(Tool.wolfram.spoken))", by: .note)
+            answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't write or show it again.")
+            return .object(answer)
+        }
+        if onPage, let landed = await placeWolfram(tex, code: code, lhs: lhs, place: place, x: x, y: y) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             answer["delivered"] = .string("On the page, \(landed), with its code attached. Don't write or show it again.")
         } else {
             append("$$\(tex)$$", by: .shown)
-            if let last = lines.indices.last { lines[last].code = code }
+            if let last = lines.indices.last {
+                lines[last].code = code
+                lines[last].lhs = lhs
+            }
             answer["delivered"] = .string(onPage ? "It couldn't go on the page, so it is in the panel; say so."
                                                  : "In the panel, with its code attached. Don't show it again.")
         }
@@ -919,7 +945,7 @@ final class TutorSession: AudioSessionUser {
     }
 
     /// Places a Wolfram result where write_math would, as a text box of the user's own that carries its code.
-    private func placeWolfram(_ tex: String, code: String, place: String?, x: Double?, y: Double?) async -> String? {
+    private func placeWolfram(_ tex: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?) async -> String? {
         guard !document.isReadOnly else { return nil }
         if frame == nil { await sendPicture(force: true) }
         guard let frame, let index = document.index(of: frame.pageID) else { return nil }
@@ -928,11 +954,85 @@ final class TutorSession: AudioSessionUser {
         guard case .text(let string, let origin, let width, let size) = placed.shape else { return nil }
         var box = AgentMark.box(string, size: size, tint: TutorSettings.keptColor)
         box.wolframCode = code
+        box.wolframLHS = lhs
         let fitted = min(width, box.naturalWidth(limit: width) + 4)
         let height = box.height(width: fitted)
         editor.addItem(.text(box), size: CGSize(width: fitted, height: height), onPage: index,
                        at: CGPoint(x: origin.x + fitted / 2, y: origin.y + height / 2), actionName: String(localized: "Add Wolfram Result"))
         return placed.landed
+    }
+
+    /// The page box with this id that shows a Wolfram result.
+    private func wolframItem(_ id: UUID) -> ItemSelection? {
+        document.pages.first { $0.items.contains { $0.id == id && $0.text?.wolframCode != nil } }.map { ItemSelection(pageID: $0.id, itemID: id) }
+    }
+
+    /// Puts a new result in a Wolfram box where it stands, as one undo step; false when the box is gone.
+    private func replaceWolfram(_ target: ItemSelection, tex: String, code: String, lhs: String?) -> Bool {
+        guard !document.isReadOnly, let page = document.pages.first(where: { $0.id == target.pageID }),
+              page.items.contains(where: { $0.id == target.itemID && $0.text != nil }) else { return false }
+        document.updateItems(onPage: target.pageID, actionName: String(localized: "Rerun Wolfram")) { items in
+            guard let index = items.firstIndex(where: { $0.id == target.itemID }), var box = items[index].text else { return }
+            box.string = "$$\(tex)$$"
+            box.wolframCode = code
+            box.wolframLHS = lhs
+            items[index].content = .text(box)
+            items[index] = items[index].fittedToText().fittedToFormulas(limit: page.size.width * 1.5)
+        }
+        return true
+    }
+
+    enum WolframRerunError: LocalizedError {
+        case noValue, gone
+        var errorDescription: String? {
+            switch self {
+            case .noValue: String(localized: "The code gave no value. End it in the expression to show.")
+            case .gone: String(localized: "The result is no longer there to update.")
+            }
+        }
+    }
+
+    /// Runs edited code from a result's code window and puts the new result where the old one is, on the page or in the
+    /// panel. Returns the kernel's messages; throws its error.
+    @discardableResult
+    func rerunWolfram(code: String, lhs: String?, item: ItemSelection?, line: UUID?) async throws -> [String] {
+        TutorLog.write("Rerunning Wolfram Language from its window: \(TutorLog.quote(code, limit: 200))")
+        let result = try await WolframHost.run(code)
+        guard !result.tex.isEmpty else { throw WolframRerunError.noValue }
+        let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
+        if let item {
+            guard replaceWolfram(item, tex: tex, code: code, lhs: lhs) else { throw WolframRerunError.gone }
+        } else if let line, let index = lines.firstIndex(where: { $0.id == line }) {
+            lines[index].text = "$$\(tex)$$"
+            lines[index].code = code
+            lines[index].lhs = lhs
+        } else {
+            throw WolframRerunError.gone
+        }
+        return result.messages
+    }
+
+    /// Hands a Wolfram result's code to the assistant, so the user can ask for changes by voice. Starts a session when
+    /// none is running; the code then goes in place of the greeting.
+    func discussWolfram(code: String, lhs: String?, item: ItemSelection?) {
+        let context = Self.wolframContext(code: code, lhs: lhs, item: item)
+        isPanelOpen = true
+        append(String(localized: "(shared the Wolfram code)"), by: .note)
+        if isActive, setupDone {
+            awaitReply()
+            client?.sendText(context)
+        } else {
+            pendingContext = context
+            if !isActive { Task { await start() } }
+        }
+    }
+
+    static func wolframContext(code: String, lhs: String?, item: ItemSelection?) -> String {
+        let place = item.map { " It is on the page, id \($0.itemID.uuidString)." } ?? " It is in your panel."
+        let shows = lhs.map { " It shows \($0) = the result." } ?? ""
+        let change = item == nil ? "call run_wolfram with the new code and lhs"
+                                 : "call run_wolfram with the new code, lhs and replaces set to that id, so it is updated where it is"
+        return "(The user opened the Wolfram Language behind a result and handed it to you.\(place)\(shows) The code:\n\(code)\nIn a few words, ask what they want changed, unless they have said. To change it, \(change).)"
     }
 
     /// Writes a long answer on the page showing, below the latest writing, about as wide as the page shows; nil with no page.
@@ -973,7 +1073,7 @@ final class TutorSession: AudioSessionUser {
         if tool == .wolfram {
             guard let code = args["code"]?.stringValue, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Self.badArguments }
             let lhs = args["lhs"]?.stringValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
-            return await runWolfram(code, lhs: lhs, onPage: args["deliver"]?.stringValue == "page", place: args["place"]?.stringValue,
+            return await runWolfram(code, lhs: lhs, replaces: args["replaces"]?.stringValue, onPage: args["deliver"]?.stringValue == "page", place: args["place"]?.stringValue,
                                     x: args["x"]?.doubleValue, y: args["y"]?.doubleValue)
         }
         if tool == .show {
@@ -1801,6 +1901,7 @@ final class TutorSession: AudioSessionUser {
             declare(.wolfram, "Compute an exact result with the Wolfram Engine on the user's Mac and put it in the panel or on the page, with the code attached for the user to see. Only when the user asks for Wolfram, or a value has to be worked out. Returns the result, or the kernel's error to fix.",
                     ["code": .object(["type": .string("STRING"), "description": .string("Wolfram Language that stands alone (each run starts fresh, nothing carries over from earlier runs) and ends in the expression whose value is the answer, such as Integrate[Exp[-a x^2], {x, -Infinity, Infinity}, Assumptions -> a > 0]. Formulas and values only, no plots.")]),
                      "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it.")]),
+                     "replaces": .object(["type": .string("STRING"), "description": .string("Optional. The id of a Wolfram result on the page the user handed you, to update it where it is instead of adding a new one.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
                                          "description": .string("Where the result goes: page when the user wants it in the note, panel otherwise.")]),
                      "place": place,

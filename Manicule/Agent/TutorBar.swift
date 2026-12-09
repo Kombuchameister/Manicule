@@ -37,12 +37,7 @@ struct AssistantPanel: View {
     /// What a drag is doing to it, and how far it has gone.
     @State private var drag: (kind: DragKind, by: CGSize)?
     @State private var showsSettings = false
-    @State private var wolframCode: WolframCodeTarget?
-
-    private struct WolframCodeTarget: Identifiable {
-        let id = UUID()
-        let code: String
-    }
+    @State private var wolframCode: WolframSource?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum DragKind { case move, bottomRight, topLeft }
@@ -196,7 +191,7 @@ struct AssistantPanel: View {
                     .frame(idealWidth: 420, idealHeight: 560)
                     .presentationCompactAdaptation(.sheet)
                 }
-                .sheet(item: $wolframCode) { target in WolframCodeSheet(code: target.code).presentationCornerRadius(Radius.sheet) }
+                .sheet(item: $wolframCode) { source in WolframCodeSheet(source: source, tutor: tutor).presentationCornerRadius(Radius.sheet) }
             layoutMenu
             if !docked {
                 iconButton(folded ? "chevron.up" : "chevron.down", label: folded ? "Expand" : "Fold") {
@@ -471,7 +466,7 @@ struct AssistantPanel: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.hairline))
                 .overlay(alignment: .topTrailing) {
                     if let code = line.code {
-                        Button { wolframCode = WolframCodeTarget(code: code) } label: { WolframFlag() }
+                        Button { wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id) } label: { WolframFlag() }
                             .buttonStyle(.plain)
                             .padding(Space.x2)
                             .accessibilityLabel(Text("Show the Wolfram Code"))
@@ -481,7 +476,7 @@ struct AssistantPanel: View {
                 .contextMenu {
                     Button { UIPasteboard.general.string = line.text } label: { Label("Copy TeX", systemImage: "doc.on.doc") }
                     if let code = line.code {
-                        Button { wolframCode = WolframCodeTarget(code: code) } label: { Label("Show the Wolfram Code", systemImage: "function") }
+                        Button { wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id) } label: { Label("Show the Wolfram Code", systemImage: "function") }
                     }
                 }
                 .accessibilityLabel(Text(line.text))

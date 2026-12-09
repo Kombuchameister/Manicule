@@ -47,6 +47,8 @@ struct TextBox: Sendable, Hashable {
     /// The Wolfram Language that worked out what the box shows, when the assistant had a Wolfram host compute it. The box
     /// carries a small flag that opens it.
     var wolframCode: String?
+    /// What that code computes, in TeX, shown before the result and an equals sign; kept so a rerun can show it again.
+    var wolframLHS: String?
 }
 
 extension TextBox {
@@ -439,6 +441,7 @@ struct PageItem: Sendable, Hashable, Identifiable {
             if let was = object["checkedText"]?.stringValue, was != string { box.checked = TextBox.checks(box.checked, carriedFrom: was, to: string) }
             box.dropStrayChecks()
             box.wolframCode = object["wolfram"]?.stringValue
+            box.wolframLHS = object["wolframLeft"]?.stringValue
             content = .text(box)
         case ("link", _, _):
             let label = object["label"]?.stringValue ?? ""
@@ -492,6 +495,7 @@ struct PageItem: Sendable, Hashable, Identifiable {
             object["checked"] = box.checked.isEmpty ? nil : .array(box.checked.sorted().map { .number(Double($0)) })
             object["checkedText"] = box.checked.isEmpty ? nil : .string(box.string)
             object["wolfram"] = box.wolframCode.map { .string($0) }
+            object["wolframLeft"] = box.wolframLHS.map { .string($0) }
             let foreign = box.face == .system && object["face"] != nil || box.list == nil && object["list"] != nil
             if !foreign { object["fit"] = box.face != .system || box.isItalic || box.list != nil || box.hasFormulas ? Self.fit(box, size: size) : nil }
         case .link(let link):

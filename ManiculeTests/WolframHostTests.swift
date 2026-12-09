@@ -26,9 +26,11 @@ final class WolframHostTests: XCTestCase {
     func testATextBoxKeepsTheCodeThatProducedItThroughSaving() throws {
         var box = TextBox(string: "$$\\frac{2}{5}$$")
         box.wolframCode = "Integrate[Sin[x]^2 Exp[-x], {x, 0, Infinity}]"
+        box.wolframLHS = "\\int_0^\\infty \\sin^2 x\\, e^{-x}\\,dx"
         let item = PageItem(content: .text(box), center: CGPoint(x: 100, y: 100), size: CGSize(width: 120, height: 40))
         let back = try XCTUnwrap(PageItem(json: item.json))
         XCTAssertEqual(back.text?.wolframCode, box.wolframCode)
+        XCTAssertEqual(back.text?.wolframLHS, box.wolframLHS)
         XCTAssertEqual(back.json, PageItem(json: back.json)?.json)
 
         let plain = PageItem(content: .text(TextBox(string: "Oats")), center: .zero, size: CGSize(width: 50, height: 20))
@@ -66,5 +68,16 @@ final class WolframHostTests: XCTestCase {
         let box = TextBox(string: "$$\\frac{\\sqrt{\\pi}}{\\sqrt{a}}$$")
         XCTAssertGreaterThan(box.typedWidth(limit: 900), box.naturalWidth(limit: 900) * 2)
         XCTAssertEqual(box.typedWidth(limit: 50), 50)
+    }
+
+    func testTheAssistantIsHandedTheCodeAndWhereTheResultIs() {
+        let item = ItemSelection(pageID: UUID(), itemID: UUID())
+        let onPage = TutorSession.wolframContext(code: "Integrate[x, {x, 0, 1}]", lhs: "\\int_0^1 x\\,dx", item: item)
+        XCTAssertTrue(onPage.contains("Integrate[x, {x, 0, 1}]"))
+        XCTAssertTrue(onPage.contains(item.itemID.uuidString))
+        XCTAssertTrue(onPage.contains("replaces"))
+        let inPanel = TutorSession.wolframContext(code: "1 + 1", lhs: nil, item: nil)
+        XCTAssertFalse(inPanel.contains("replaces"))
+        XCTAssertTrue(TutorSession.instructions(for: .assistant, computes: true).contains("lhs"))
     }
 }

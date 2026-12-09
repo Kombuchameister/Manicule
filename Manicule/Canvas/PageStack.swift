@@ -1728,17 +1728,18 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// The code behind the Wolfram flag under a point in the scroll view: each flag sits just outside its text box's top
     /// right corner, turning with the box.
-    private func wolframCode(at point: CGPoint) -> String? {
+    private func wolframCode(at point: CGPoint) -> WolframSource? {
         guard bakedScale > 0 else { return nil }
         let local = contentView.convert(point, from: scrollView)
         for slot in slots.values where slot.page.hasItems && slot.card == nil && slot.frame.insetBy(dx: -30, dy: -30).contains(local) {
             let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
             for item in slot.page.items.reversed() {
                 guard let code = item.text?.wolframCode else { continue }
+                let source = WolframSource(code: code, lhs: item.text?.wolframLHS, item: ItemSelection(pageID: slot.page.id, itemID: item.id))
                 let dx = onPage.x - item.center.x, dy = onPage.y - item.center.y
                 let x = dx * cos(-item.rotation) - dy * sin(-item.rotation) + item.size.width / 2
                 let y = dx * sin(-item.rotation) + dy * cos(-item.rotation) + item.size.height / 2
-                if WolframFlagArt.rect(itemSize: item.size).insetBy(dx: -8, dy: -8).contains(CGPoint(x: x, y: y)) { return code }
+                if WolframFlagArt.rect(itemSize: item.size).insetBy(dx: -8, dy: -8).contains(CGPoint(x: x, y: y)) { return source }
             }
         }
         return nil
@@ -1746,8 +1747,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// A tap on a Wolfram result's flag, with a finger or the Pencil, shows the code that produced it.
     @objc private func tappedWolframFlag(_ gesture: UITapGestureRecognizer) {
-        guard let code = wolframCode(at: gesture.location(in: scrollView)) else { return }
-        session.wolframCodeToShow = code
+        guard let source = wolframCode(at: gesture.location(in: scrollView)) else { return }
+        session.wolframCodeToShow = source
     }
 
     // MARK: Study tape

@@ -124,7 +124,7 @@ fileprivate struct EditorContent: View {
     @State private var readingInk: InkToRead?
     @State private var readingMath: MathToRead?
     @State private var graphing: GraphTarget?
-    @State private var wolframCode: WolframCodeTarget?
+    @State private var wolframCode: WolframSource?
     @State private var askingNotes: NotesChatTarget?
     @State private var hidesTranscript = false
     @State private var scanning = false
@@ -169,11 +169,6 @@ fileprivate struct EditorContent: View {
     }
 
     /// A graph being made, or the selected one being edited.
-    private struct WolframCodeTarget: Identifiable {
-        let id = UUID()
-        let code: String
-    }
-
     private struct GraphTarget: Identifiable {
         let id = UUID()
         let graph: FunctionGraph
@@ -560,9 +555,9 @@ fileprivate struct EditorContent: View {
         .onChange(of: session.wolframCodeToShow) { _, code in
             guard let code else { return }
             session.wolframCodeToShow = nil
-            wolframCode = WolframCodeTarget(code: code)
+            wolframCode = code
         }
-        .sheet(item: $wolframCode) { target in WolframCodeSheet(code: target.code).presentationCornerRadius(Radius.sheet).appModels() }
+        .sheet(item: $wolframCode) { source in WolframCodeSheet(source: source, tutor: session.tutor).presentationCornerRadius(Radius.sheet).appModels() }
         .onChange(of: session.graphToEdit) { _, graph in
             guard let graph else { return }
             session.graphToEdit = nil
@@ -1254,7 +1249,9 @@ fileprivate struct EditorContent: View {
                 arrangeButton("Rename Link", "pencil") { linkLabel = link.label; renamingLink = true }
             }
             if let code = item?.text?.wolframCode {
-                arrangeButton("Wolfram Code", "function") { wolframCode = WolframCodeTarget(code: code) }
+                arrangeButton("Wolfram Code", "function") {
+                    wolframCode = WolframSource(code: code, lhs: item?.text?.wolframLHS, item: session.selection)
+                }
                     .accessibilityIdentifier("editor.arrange.wolfram")
             }
             if let graph = item?.graph {
