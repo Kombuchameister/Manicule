@@ -32,6 +32,11 @@
 	<false/>
 	<key>ManiculeAppGroup</key>
 	<string>$(APP_GROUP)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

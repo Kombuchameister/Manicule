@@ -77,6 +77,7 @@ enum WolframFlagArt {
 /// How the bar shows whether the assistant can use the Wolfram host this session.
 struct WolframStatusChip: View {
     let status: TutorSession.WolframStatus
+    var problem: String? = nil
     let recheck: () -> Void
 
     var body: some View {
@@ -98,6 +99,7 @@ struct WolframStatusChip: View {
         .buttonStyle(.plain)
         .help(Text(help))
         .accessibilityLabel(Text(help))
+        .accessibilityValue(Text(status == .unavailable ? problem ?? "" : ""))
         .accessibilityHint(Text("Checks the Wolfram host again."))
         .accessibilityIdentifier("assistant.wolfram")
     }

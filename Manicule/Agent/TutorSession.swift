@@ -160,6 +160,8 @@ final class TutorSession: AudioSessionUser {
     /// session runs reconnects at once, carrying the conversation on.
     private(set) var thinksHarder = TutorSettings.thinksHarder
     private(set) var wolfram = WolframStatus.notSetUp
+    /// Why the last check found the Wolfram host unavailable.
+    private(set) var wolframProblem: String?
     /// Whether the connection was set up with run_wolfram.
     @ObservationIgnored private var computes = false
     @ObservationIgnored private var settingsWatch: NSObjectProtocol?
@@ -286,8 +288,11 @@ final class TutorSession: AudioSessionUser {
     func checkWolfram() async {
         guard WolframHost.isSetUp else { wolfram = .notSetUp; return reconnectForWolfram() }
         wolfram = .checking
-        wolfram = await WolframHost.isAvailable() ? .available : .unavailable
-        TutorLog.write("Wolfram host \(wolfram == .available ? "answered" : "didn't answer").")
+        let problem = await WolframHost.problem()
+        wolframProblem = problem
+        wolfram = problem == nil ? .available : .unavailable
+        TutorLog.write(problem.map { "Wolfram host isn't available: \($0)" } ?? "Wolfram host answered.")
+        if let problem { show(notice: String(localized: "Wolfram isn't available: \(problem)")) }
         reconnectForWolfram()
     }
 

@@ -31,11 +31,22 @@ enum WolframHost {
     }
 
     /// Whether the host answers with this token, within a few seconds.
-    static func isAvailable() async -> Bool {
-        guard let request = request("health", timeout: 4) else { return false }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
-        return (try? JSONValue.parse(data))?["ok"]?.boolValue == true
+    static func isAvailable() async -> Bool { await problem() == nil }
+
+    /// Why the host can't be used, or nil when it answers with this token.
+    static func problem() async -> String? {
+        guard let request = request("health", timeout: 4) else {
+            return String(localized: "Set the host's address and token in Settings › Assistant › Wolfram.")
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let answer = try? JSONValue.parse(data)
+            if status == 200, answer?["ok"]?.boolValue == true { return nil }
+            return answer?["error"]?.stringValue ?? String(localized: "The host answered with status \(status).")
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     /// Runs the code on the host. Throws with the host's own explanation when the code fails there: it doesn't parse,

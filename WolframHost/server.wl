@@ -97,6 +97,7 @@ handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, 
     Return[respond[socket, 401, <|"ok" -> False, "error" -> "Wrong or missing token."|>]]];
   Which[
     method === "GET" && path === "/health",
+      log["health check: answered"];
       respond[socket, 200, <|"ok" -> True, "version" -> $Version|>],
     method === "POST" && path === "/run",
       body = Quiet @ Check[ImportByteArray[request[[split[[2]] + 1 ;;]], "RawJSON"], $Failed];

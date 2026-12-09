@@ -141,7 +141,7 @@ struct TutorSettingsSection: View {
                 HStack(spacing: Space.x2) {
                     Button("Check") {
                         wolframCheck = String(localized: "Checking…")
-                        Task { wolframCheck = await WolframHost.isAvailable() ? String(localized: "The host answered.") : String(localized: "No answer from the host with this address and token.") }
+                        Task { wolframCheck = await WolframHost.problem() ?? String(localized: "The host answered.") }
                     }
                     .buttonStyle(.manicule(.secondary, compact: true))
                     .disabled(!hasWolframToken || wolframAddress.trimmingCharacters(in: .whitespaces).isEmpty)

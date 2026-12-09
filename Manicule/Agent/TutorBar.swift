@@ -278,7 +278,7 @@ struct AssistantPanel: View {
             }
             Spacer(minLength: 0)
             if tutor.wolfram != .notSetUp {
-                WolframStatusChip(status: tutor.wolfram) { Task { await tutor.checkWolfram() } }
+                WolframStatusChip(status: tutor.wolfram, problem: tutor.wolframProblem) { Task { await tutor.checkWolfram() } }
             }
             iconButton("brain", label: tutor.thinksHarder ? "Stop Thinking Harder" : "Think Harder", on: tutor.thinksHarder) {
                 tutor.setThinksHarder(!tutor.thinksHarder)
