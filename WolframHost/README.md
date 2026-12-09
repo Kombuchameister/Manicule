@@ -2,7 +2,16 @@
 
 Lets Manicule's assistant run Wolfram Language on the Wolfram Engine on this Mac, from the iPad over Tailscale.
 
-    ./start.sh
+    ./start.sh        # once, to make the token and print the address; paste both into the app, then stop it
+    ./install.sh      # from then on the host starts when the app asks and stops after 20 idle minutes
+
+`install.sh` copies this folder to `~/Library/Application Support/Manicule Wolfram Host` and adds two launch agents:
+`com.manicule.wolfram-host`, which runs `start.sh` only when kicked, and `com.manicule.wolfram-wake`, which holds the port
+below the host's (8764) on the Tailscale address. launchd keeps that socket itself, so nothing runs while idle; a
+`POST /wake` with the token runs `wake.sh`, which kicks the host. The app knocks when Wolfram is turned on in the
+assistant's bar, when a run finds the host stopped, and when code is handed to the assistant. Idle, the running kernel
+held about 160 MB and woke ~75 times a second for its listening loop, so it stops when unused. `./install.sh --remove`
+takes the agents out; logs are in `~/Library/Logs/manicule-wolfram-*.log`.
 
 It prints the address to put in the app, by the Mac's Tailscale name (iOS allows plain HTTP to `*.ts.net`
 names but not to a bare `100.x` address) (Settings › Assistant › Wolfram), and keeps the token the app needs in
