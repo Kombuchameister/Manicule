@@ -116,20 +116,12 @@ final class WolframHostTests: XCTestCase {
         XCTAssertEqual(pasted.size, item.size)
     }
 
-    func testWithTheHostStoppedTheAssistantIsToldWolframIsOffAndHowToStartIt() {
-        let idle = TutorSession.instructions(for: .assistant, wolframIdle: true)
-        XCTAssertTrue(idle.contains("start_wolfram"))
-        XCTAssertFalse(idle.contains("run_wolfram"))
-        XCTAssertFalse(TutorSession.instructions(for: .assistant).contains("start_wolfram"), "not when the host isn't set up")
-        XCTAssertFalse(TutorSession.instructions(for: .assistant, computes: true, wolframIdle: false).contains("start_wolfram"))
-    }
-
     func testWolframLanguageIsRefusedWhereTeXBelongs() {
         XCTAssertTrue(TutorSession.looksLikeWolframLanguage("Inactive[Integrate][kE^3/(kE^2 + m^2), {kE, 0, 1}]"))
         XCTAssertTrue(TutorSession.looksLikeWolframLanguage("Integrate[x^2, x]"))
         XCTAssertFalse(TutorSession.looksLikeWolframLanguage("\\int_0^\\Lambda \\frac{k_E^3}{k_E^2+m^2}\\,dk_E"))
         XCTAssertFalse(TutorSession.looksLikeWolframLanguage("\\mathcal{D}[f] = \\exp[x]"))
-        XCTAssertTrue(TutorSession.wolframLanguageRefusal(computes: false, offers: true).contains("start_wolfram"))
-        XCTAssertTrue(TutorSession.wolframLanguageRefusal(computes: true, offers: false).contains("run_wolfram"))
+        XCTAssertTrue(TutorSession.wolframLanguageRefusal(computes: true).contains("run_wolfram"))
+        XCTAssertFalse(TutorSession.wolframLanguageRefusal(computes: false).contains("run_wolfram"))
     }
 }
