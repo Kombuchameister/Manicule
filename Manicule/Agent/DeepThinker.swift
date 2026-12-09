@@ -46,12 +46,14 @@ struct DeepThinker: Sendable {
     quotes. Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions: put in \
     Assumptions what a physicist would take for granted here, such as a mass or a cut-off being real and positive, and no \
     more, since Wolfram adds whatever conditions the result still needs.
-    - A plot is redrawn by the app in its own style from the plot's lines and points alone, so end the code in one 2D plot \
-    of curves or points: Plot, ParametricPlot, PolarPlot, ContourPlot of equations (written with ==), ListPlot or \
-    ListLinePlot; for a differential equation, plot its NDSolveValue solution. Curves are told apart by their colour: plot \
-    several in one call, as a list, so each gets its own, and if Show must combine plots, give each its own PlotStyle \
-    colour. Choose ranges that show what matters. Leave out labels, legends, Filling and shading, which aren't drawn. 3D, density, vector and \
-    stream plots can't be drawn yet: answer with a problem saying so.
+    - A plot: end the code in one 2D plot. A plot of curves and points alone (Plot, ParametricPlot, PolarPlot, \
+    ContourPlot of equations written with ==, ListPlot, ListLinePlot) is redrawn by the app in its own style from its \
+    lines and points, as a graph; any other 2D plot (ContourPlot or DensityPlot of a function, RegionPlot, VectorPlot, \
+    StreamPlot, ComplexPlot, Filling) is kept as Wolfram draws it. For a differential equation, plot its NDSolveValue \
+    solution. Curves are told apart by their colour: plot several in one call, as a list, and colour them with the \
+    app's colours in turn, PlotStyle -> {\(WolframHost.paletteForCode)}, which it shows in dark mode too. Choose ranges \
+    that show what matters. Leave out legends and plot labels; label axes only when what they measure isn't plain. 3D \
+    plots can't be shown yet: answer with a problem saying so.
     - labels: with a plot, each curve's name for the graph's key, in the order the code plots them, as plain text with \
     Unicode symbols, such as "x² + y³ = 1", "r = 1 + cos θ" or "θ(t)".
     - lhs: what the code computes, in TeX without dollar signs or an equals sign, as the user wrote it.

@@ -9,7 +9,8 @@ enum ItemClipboard {
     static let type = "com.freyphilipp.manicule.page-item"
     static var pasteboard: UIPasteboard { InkClipboard.pasteboard }
 
-    static func canCopy(_ item: PageItem) -> Bool { item.assetFile == nil && item.content != .unknown }
+    /// A picture or a Wolfram figure names files in its own notebook's assets, which a copy can't take with it.
+    static func canCopy(_ item: PageItem) -> Bool { item.assetFile == nil && item.figure == nil && item.content != .unknown }
 
     @discardableResult
     static func copy(_ item: PageItem) -> Bool {

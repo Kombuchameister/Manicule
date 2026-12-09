@@ -266,6 +266,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
         case tape(TapeColor)
         /// A graph of functions of x.
         case graph(FunctionGraph)
+        /// A plot the Wolfram Engine drew, kept as pictures with its code.
+        case figure(WolframFigure)
         /// Made by a newer version; kept as read and not drawn.
         case unknown
     }
@@ -319,8 +321,16 @@ struct PageItem: Sendable, Hashable, Identifiable {
         return nil
     }
 
-    /// The Wolfram Language behind a result or a graph the Wolfram Engine computed; it shows the Wolfram flag.
-    var wolframCode: String? { text?.wolframCode ?? graph?.wolframCode }
+    var figure: WolframFigure? {
+        if case .figure(let figure) = content { return figure }
+        return nil
+    }
+
+    /// The Wolfram Language behind a result, graph or figure the Wolfram Engine computed; it shows the Wolfram flag.
+    var wolframCode: String? { text?.wolframCode ?? graph?.wolframCode ?? figure?.code }
+
+    /// Whether it shows a plot Wolfram computed, which has no left side for the code window.
+    var isWolframPlot: Bool { figure != nil || (graph != nil && graph?.wolframCode != nil) }
 
     /// Study tape lies over the ink; everything else lies under it.
     var isOverInk: Bool { tape != nil }
@@ -466,6 +476,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
             content = object["tint"]?.stringValue.flatMap(TapeColor.init(rawValue:)).map(Content.tape) ?? .unknown
         case ("graph", _, _):
             content = FunctionGraph(object: object).map(Content.graph) ?? .unknown
+        case ("figure", _, _):
+            content = WolframFigure(object: object).map(Content.figure) ?? .unknown
         default: content = .unknown
         }
         raw = object
@@ -525,6 +537,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
             object["tint"] = .string(color.rawValue)
         case .graph(let graph):
             graph.write(into: &object)
+        case .figure(let figure):
+            figure.write(into: &object)
         case .unknown:
             break
         }

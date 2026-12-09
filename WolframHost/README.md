@@ -26,8 +26,12 @@ names but not to a bare `100.x` address) (Settings › Assistant › Wolfram), a
   processes or the network are refused before the code runs, as a second fence.
 - A 2D plot of curves and points (`Plot`, `ParametricPlot`, `PolarPlot`, `ContourPlot` of equations, `ListPlot`, plots
   of `NDSolve` solutions) comes back as data, `"plot": {"curves", "x", "y", "aspect"}`, which the app draws in its own
-  style as a graph that keeps its code. Other pictures (3D, shaded or filled plots, arrows, grids of plots) are refused
-  for now, with the reason, so the code can be rewritten.
+  style as a graph that keeps its code. Any other 2D plot (shaded or filled, colour maps, vector and stream fields,
+  complex plots, grids of plots) comes back as two PDFs, `"picture": {"light", "dark"}` in base64, with a clear
+  background and the frame and labels in the app's ink. The app sends its colours with each request
+  (`"style": {"ink": [light, dark], "palette": [[light, dark], ...]}`); in the dark PDF each palette colour the code
+  used is swapped for its dark twin. A mesh of many polygons is rasterised inside the plot range, or PDF viewers show
+  seams between them. 3D plots are refused for now, with the reason.
 
 The free Wolfram Engine licence allows only a couple of kernels at once. A test run that is killed can leave its kernel
 running and hold a slot ("not activated" errors): `pgrep -fl WolframKernel` shows them.

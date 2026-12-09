@@ -5,7 +5,12 @@
      → {"ok": true,  "plot": {"curves": [{"segments": [[x, y, x, y, ...], ...], "dots": [x, y, ...]}, ...],
                               "x": [x0, x1], "y": [y0, y1], "aspect": 0.62}, "tex": "", "text": "...", ...}
        for a 2D plot of curves and points, which the app draws itself
+     → {"ok": true,  "picture": {"light": "<base64 PDF>", "dark": "<base64 PDF>"}, "tex": "", ...}
+       for any other 2D plot (shading, fills, arrows, colour maps), drawn by Wolfram for light paper and for dark
      → {"ok": false, "error": "...", "messages": [...]}
+   The request may carry the app's colours, {"code": "...", "style": {"ink": ["#1B2230", "#F7F1E3"],
+   "palette": [["#2F4DA0", "#A6BBFF"], ...]}}, each light then dark: a picture's frame and labels take the ink, and
+   in the dark picture each palette colour the code used is swapped for its dark one.
    GET  /health                  with the same header → {"ok": true, "version": "15.0 ..."}
 
    Each request runs on its own, in a fresh context, so the code it was sent with reproduces its result alone. Started by
@@ -88,40 +93,83 @@ rounded[points_, {{x0_, x1_}, {y0_, y1_}}] := With[{
 
 plotData[result_] := Module[{g = result /. Legended[shown_, ___] :> shown, primitives, range, groups, curves, aspect},
   Which[
-    !FreeQ[g, _Graphics3D], Return["It is a 3D plot; the app draws only 2D plots of curves and points for now."],
-    Head[g] =!= Graphics, Return["It isn't a single plot (a grid, row or list of them?); make it one plot, with Show if need be."]];
+    !FreeQ[g, _Graphics3D], Return["It is a 3D plot; the app can't show 3D plots yet."],
+    Head[g] =!= Graphics, Return[$picture]];
   (* Only what is drawn: an Annotation's second part holds the plot's settings, functions among them, not drawing. *)
   primitives = Normal[First[g]] /. Annotation[shown_, ___] :> shown;
-  Which[
-    !FreeQ[primitives, _Polygon | _Rectangle | _Disk | _FilledCurve],
-      Return["It shades areas (Filling, or a density or shaded contour plot); the app draws only curves and points for " <>
-        "now. Plot it without shading: no Filling, and a ContourPlot of equations or with ContourShading -> None."],
-    !FreeQ[primitives, _Inset],
-      Return["It sets plots or pictures inside one another or side by side (a grid or row?); make it one plot, with Show if need be."],
-    !FreeQ[primitives, _Arrow | _Raster | _Text],
-      Return["It has arrows, text or a raster image; the app draws only curves and points for now."]];
+  (* Areas, arrows, text, rasters and plots set inside one another are left to Wolfram to draw, as a picture. *)
+  If[!FreeQ[primitives, _Polygon | _Rectangle | _Disk | _FilledCurve | _Inset | _Arrow | _Raster | _Text], Return[$picture]];
   range = Quiet[PlotRange /. AbsoluteOptions[g, PlotRange]];
-  If[!MatchQ[range, {{_?NumericQ, _?NumericQ}, {_?NumericQ, _?NumericQ}}], Return["Its plot range couldn't be read."]];
+  If[!MatchQ[range, {{_?NumericQ, _?NumericQ}, {_?NumericQ, _?NumericQ}}], Return[$picture]];
   range = N[range];
   groups = Cases[primitives, part_List /; MemberQ[part, _Line | _Point] :> {
       Last[Cases[part, $colour, Infinity], None],
       Cases[part, Line[p_] :> If[ArrayDepth[p] === 3, Sequence @@ p, p]],
       Join @@ Cases[part, Point[p_] :> If[ArrayDepth[p] === 2, p, {p}]]},
     Infinity];
-  If[Total[Length /@ Flatten[groups[[All, 2 ;;]], 1]] > $maxPoints,
-    Return["It has more than " <> ToString[$maxPoints] <> " points; plot fewer."]];
+  If[Total[Length /@ Flatten[groups[[All, 2 ;;]], 1]] > $maxPoints, Return[$picture]];
   curves = Values @ GroupBy[groups, First -> Rest, {Join @@ #[[All, 1]], Join @@ #[[All, 2]]} &];
   curves = Select[
     <|"segments" -> (rounded[N[#], range] & /@ Select[#[[1]], MatrixQ[#, NumericQ] && Length[#] >= 2 &]),
       "dots" -> If[MatrixQ[#[[2]], NumericQ], rounded[N[#[[2]]], range], {}]|> & /@ curves,
     #segments =!= {} || #dots =!= {} &];
-  If[curves === {}, Return["It has no curves or points to draw."]];
+  If[curves === {}, Return[$picture]];
   aspect = Quiet[AspectRatio /. AbsoluteOptions[g, AspectRatio]];
   aspect = If[NumericQ[aspect], N[aspect], (range[[2, 2]] - range[[2, 1]]) / (range[[1, 2]] - range[[1, 1]])];
   <|"curves" -> curves, "x" -> range[[1]], "y" -> range[[2]], "aspect" -> aspect|>
 ];
 
-run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
+(* A plot drawn by Wolfram, as PDF for light paper and for dark: transparent, its frame, ticks and labels in the app's
+   ink, and in the dark one each of the app's curve colours that the code used swapped for its dark twin. A mesh of
+   many polygons (shaded contours, densities, colour maps) is set as one raster filling the plot range, or a PDF viewer
+   shows hairline seams between the polygons; lines, frame and labels stay vector, and so do a few large areas, such
+   as Filling, which have no seams. The page is clear only when the export itself is told Background -> None. *)
+$picture = "picture";
+$rasterSide = 1000;
+$meshFaces = 200;
+
+(* How many polygon faces a plot draws, a GraphicsComplex's included. *)
+faces[g_] := Total @ Cases[Normal[First[g]], Polygon[p_, ___] :> If[ArrayDepth[p] === 3 || (ListQ[p] && ListQ[First[p, None]] && ListQ[First[First[p, None], None]]), Length[p], 1], Infinity];
+$maxPicture = 6*^6;
+
+hexColour[h_String] := With[{digits = StringDelete[h, "#"]},
+  If[StringMatchQ[digits, Repeated[HexadecimalCharacter, {6}]], RGBColor @@ (IntegerDigits[FromDigits[digits, 16], 256, 3] / 255.), None]];
+
+(* The colours sent with a request, read; Wolfram's own ink when none were sent. *)
+styleOf[body_] := Module[{style = If[AssociationQ[body], Lookup[body, "style", <||>], <||>], ink, palette},
+  style = If[AssociationQ[style], style, <||>];
+  ink = hexColour /@ Select[Replace[Lookup[style, "ink", {}], Except[_List] -> {}], StringQ];
+  If[!MatchQ[ink, {_RGBColor, _RGBColor}], ink = {Black, White}];
+  palette = Select[Cases[Replace[Lookup[style, "palette", {}], Except[_List] -> {}], {l_String, d_String} :> {hexColour[l], hexColour[d]}],
+    FreeQ[#, None] &];
+  <|"ink" -> ink, "palette" -> palette|>];
+
+(* Each light palette colour in the plot, as the code wrote it or rounded, made its dark twin, keeping any opacity. *)
+twin[c_RGBColor, palette_] := With[{near = SelectFirst[palette, Norm[List @@ c[[1 ;; 3]] - List @@ #[[1]]] < 0.02 &, None]},
+  Which[near === None, c, Length[c] == 4, Append[near[[2]], c[[4]]], True, near[[2]]]];
+darkened[g_, palette_] := If[palette === {}, g, g /. c : RGBColor[_?NumericQ, _?NumericQ, _?NumericQ, ___] :> twin[c, palette]];
+
+flattened[g_Graphics] := Module[{range = Quiet[PlotRange /. AbsoluteOptions[g, PlotRange]], aspect, image},
+  If[(FreeQ[First[g], _Raster] && faces[g] < $meshFaces) || !MatchQ[range, {{_?NumericQ, _?NumericQ}, {_?NumericQ, _?NumericQ}}], Return[g]];
+  aspect = Replace[Quiet[AspectRatio /. AbsoluteOptions[g, AspectRatio]], Except[_?NumericQ] -> 1];
+  image = Rasterize[Graphics[First[g], PlotRange -> range, PlotRangePadding -> None, ImagePadding -> None, Frame -> False,
+      Axes -> False, AspectRatio -> Full, ImageSize -> Round[$rasterSide {1, aspect} / Max[1, aspect]]], Background -> None];
+  Graphics[{Raster[Reverse[ImageData[image]], Transpose[range]]}, Sequence @@ Options[g], PlotRange -> range]];
+flattened[other_] := other;
+
+styled[g_Graphics, ink_] := Show[g, Background -> None, BaseStyle -> {ink}, AxesStyle -> ink, FrameStyle -> ink, LabelStyle -> ink];
+styled[other_, _] := other;
+
+pictureOf[result_, style_] := Module[{g = result /. Legended[shown_, ___] :> shown, light, dark},
+  light = Quiet @ ExportByteArray[styled[flattened[g], style["ink"][[1]]], "PDF", Background -> None];
+  dark = Quiet @ ExportByteArray[styled[flattened[darkened[g, style["palette"]]], style["ink"][[2]]], "PDF", Background -> None];
+  Which[
+    !ByteArrayQ[light] || !ByteArrayQ[dark], "Wolfram couldn't export it as a picture.",
+    Length[light] + Length[dark] > $maxPicture, "The picture is too large to send (over " <> ToString[Round[$maxPicture / 10^6]] <>
+      " MB); plot it with fewer points or a coarser mesh.",
+    True, <|"light" -> BaseEncode[light], "dark" -> BaseEncode[dark]|>]];
+
+run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
   answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm},
     (* Syntax is checked on its own: a name the host itself uses, such as m or p, makes ToExpression warn that it is in
        two contexts, which is harmless here and is no reason to refuse the code. *)
@@ -154,12 +202,21 @@ run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <
               "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
           !FreeQ[result, _Graphics | _Graphics3D | _Graph | _Image | _Legended],
             With[{plot = plotData[result]},
-              If[AssociationQ[plot],
-                <|"ok" -> True, "plot" -> plot, "tex" -> "", "text" -> clip[ToString[Head[result]], 100],
-                  "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
-                  "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>,
-                <|"ok" -> False, "error" -> "The result is a picture the app can't draw: " <> plot,
-                  "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>]],
+              Which[
+                AssociationQ[plot],
+                  <|"ok" -> True, "plot" -> plot, "tex" -> "", "text" -> clip[ToString[Head[result]], 100],
+                    "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
+                    "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>,
+                plot === $picture,
+                  With[{picture = pictureOf[result, style]},
+                    If[AssociationQ[picture],
+                      <|"ok" -> True, "picture" -> picture, "tex" -> "", "text" -> clip[ToString[Head[result]], 100],
+                        "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
+                        "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>,
+                      <|"ok" -> False, "error" -> picture, "messages" -> {}|>]],
+                True,
+                  <|"ok" -> False, "error" -> "The result is a picture the app can't show: " <> plot,
+                    "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>]],
           True,
             <|"ok" -> True,
               "tex" -> If[result === Null, "", clip[texOf[result], 20000]],
@@ -197,8 +254,10 @@ handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, 
         respond[socket, 400, <|"ok" -> False, "error" -> "Send JSON with the code in \"code\"."|>],
         $lastActive = AbsoluteTime[];
         log["run: ", clip[StringReplace[code, "\n" -> " "], 120]];
-        answer = run[code];
-        log[If[answer["ok"], "  -> " <> clip[answer["text"], 120], "  x " <> answer["error"]]];
+        answer = run[code, styleOf[body]];
+        log[If[answer["ok"], "  -> " <> clip[answer["text"], 120] <> If[KeyExistsQ[answer, "picture"], " (picture, " <>
+          ToString[Round[(StringLength[answer["picture"]["light"]] + StringLength[answer["picture"]["dark"]]) / 1024]] <> " KB)", ""],
+          "  x " <> answer["error"]]];
         respond[socket, 200, answer]],
     True,
       respond[socket, 404, <|"ok" -> False, "error" -> "Use POST /run or GET /health."|>]

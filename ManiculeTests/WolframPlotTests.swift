@@ -128,6 +128,68 @@ final class WolframPlotTests: XCTestCase {
         XCTAssertEqual(flag.minY, 0)
     }
 
+    /// A one-page PDF `width` by `height`, as the host sends.
+    private func pdf(width: CGFloat, height: CGFloat) -> Data {
+        UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: width, height: height)).pdfData { context in
+            context.beginPage()
+            UIColor.red.setFill()
+            UIRectFill(CGRect(x: 10, y: 10, width: 20, height: 20))
+        }
+    }
+
+    func testAPictureIsReadAsTwoPDFs() throws {
+        let light = pdf(width: 360, height: 180), dark = pdf(width: 360, height: 180)
+        let body = #"{"ok":true,"tex":"","text":"Graphics","picture":{"light":""# + light.base64EncodedString()
+            + #"","dark":""# + dark.base64EncodedString() + #""}}"#
+        let result = try WolframHost.parse(Data(body.utf8), status: 200)
+        let picture = try XCTUnwrap(result.picture)
+        XCTAssertEqual(picture.light, light)
+        XCTAssertEqual(picture.aspect, 0.5, accuracy: 0.001)
+        XCTAssertNil(result.plot)
+
+        let broken = #"{"ok":true,"tex":"","text":"Graphics","picture":{"light":"bm90IGEgcGRm","dark":"bm90IGEgcGRm"}}"#
+        XCTAssertThrowsError(try WolframHost.parse(Data(broken.utf8), status: 200), "something that isn't a PDF is refused")
+    }
+
+    func testAFigureKeepsItsFilesAndCodeThroughSaving() throws {
+        let figure = WolframFigure(light: "a.pdf", dark: "b.pdf", code: "StreamPlot[{-y, x}, {x, -2, 2}, {y, -2, 2}]")
+        let item = PageItem(content: .figure(figure), center: CGPoint(x: 200, y: 200), size: CGSize(width: 320, height: 320))
+        let read = try XCTUnwrap(PageItem(json: item.json))
+        XCTAssertEqual(read.figure, figure)
+        XCTAssertEqual(read.wolframCode, figure.code, "it shows the Wolfram flag")
+        XCTAssertTrue(read.isWolframPlot, "its code window has no left side")
+        XCTAssertEqual(figure.file(onDark: true), "b.pdf")
+        XCTAssertFalse(ItemClipboard.canCopy(item), "its files belong to its own notebook")
+        XCTAssertTrue(ItemSelectionView.turnsApart(item), "its labels don't tip as it grows")
+    }
+
+    func testAFigureIsDrawnInItsOwnProportions() throws {
+        let page = try XCTUnwrap(FigureArt.page(pdf(width: 200, height: 100)))
+        XCTAssertEqual(FigureArt.frame(of: page, in: CGRect(x: 0, y: 0, width: 300, height: 300)), CGRect(x: 0, y: 75, width: 300, height: 150))
+        XCTAssertEqual(FigureArt.frame(of: page, in: CGRect(x: 0, y: 0, width: 400, height: 100)), CGRect(x: 100, y: 0, width: 200, height: 100))
+
+        let url = FileManager.default.temporaryDirectory.appending(path: "figure-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try pdf(width: 100, height: 100).write(to: url.appending(path: "light.pdf"))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 100)).image { context in
+            FigureArt.draw(WolframFigure(light: "light.pdf", dark: "missing.pdf", code: "c"), assets: url, in: context.cgContext,
+                           rect: CGRect(x: 0, y: 0, width: 100, height: 100), onDark: false)
+        }
+        let pixel = try XCTUnwrap(image.cgImage?.dataProvider?.data as Data?)
+        XCTAssertFalse(pixel.isEmpty)
+    }
+
+    func testTheAppSendsItsColoursAndTellsTheModelToUseThem() throws {
+        let style = WolframHost.style
+        XCTAssertEqual(style["ink"]?.arrayValue?.count, 2)
+        let palette = try XCTUnwrap(style["palette"]?.arrayValue)
+        XCTAssertEqual(palette.count, WolframHost.palette.count)
+        XCTAssertEqual(palette.first?.arrayValue?.compactMap(\.stringValue), ["#2f4da0", "#a6bbff"], "cobalt, light then dark")
+        XCTAssertTrue(DeepThinker.wolframBrief.contains("RGBColor[\"#2f4da0\"]"))
+        XCTAssertTrue(TutorSession.wolframInstructions.contains("vector-field"))
+    }
+
     func testTheAssistantIsToldWhichGraphsGoToWolfram() {
         XCTAssertTrue(TutorSession.wolframInstructions.contains("plot_graph can't draw"))
     }

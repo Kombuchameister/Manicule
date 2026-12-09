@@ -1251,7 +1251,7 @@ fileprivate struct EditorContent: View {
             if let code = item?.wolframCode {
                 arrangeButton("Wolfram Code", "function") {
                     wolframCode = WolframSource(code: code, lhs: item?.text?.wolframLHS, finishesLine: item?.text?.wolframFinishesLine == true,
-                                                isPlot: item?.graph != nil, item: session.selection)
+                                                isPlot: item?.isWolframPlot == true, item: session.selection)
                 }
                     .accessibilityIdentifier("editor.arrange.wolfram")
             }

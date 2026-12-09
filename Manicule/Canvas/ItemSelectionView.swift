@@ -272,9 +272,9 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
         report(composed(from: base), state: gesture.state)
     }
 
-    /// Whether the item is resized and turned by two handles: a text box, whose words would tip as it grows, and a graph,
-    /// whose axes would.
-    nonisolated static func turnsApart(_ item: PageItem) -> Bool { item.text != nil || item.graph != nil }
+    /// Whether the item is resized and turned by two handles: a text box, whose words would tip as it grows, and a graph
+    /// or Wolfram figure, whose axes would.
+    nonisolated static func turnsApart(_ item: PageItem) -> Bool { item.text != nil || item.graph != nil || item.figure != nil }
 
     @objc private func dragHandle(_ gesture: GripPan) {
         guard let superview, let hold = (gesture.view as? Handle)?.hold else { return }

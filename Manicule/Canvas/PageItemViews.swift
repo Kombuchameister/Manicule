@@ -159,6 +159,9 @@ final class PageItemView: UIView {
         case .graph(let graph):
             accessibilityLabel = graph.spoken
             accessibilityHint = String(localized: "Touch and hold to move or resize. Select it to edit the functions.")
+        case .figure:
+            accessibilityLabel = String(localized: "Plot drawn by Wolfram")
+            accessibilityHint = String(localized: "Touch and hold to move or resize. Select it to see its Wolfram code.")
         case .unknown:
             isAccessibilityElement = false
         }
@@ -191,6 +194,8 @@ final class PageItemView: UIView {
             TapeArt.draw(color, lifted: isLifted, in: ctx, rect: rect)
         case .graph(let graph):
             GraphArt.draw(graph, in: ctx, rect: rect, onDark: onDark)
+        case .figure(let figure):
+            FigureArt.draw(figure, assets: assets, in: ctx, rect: rect, onDark: onDark)
         case .image, .unknown:
             break
         }

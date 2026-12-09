@@ -487,18 +487,28 @@ final class EditorSession {
     /// Places a graph: beside `ink` on its page when given (to its right if there is room, else below it), else in the
     /// middle of what shows of the current page.
     func addGraph(_ graph: FunctionGraph, size wanted: CGSize = FunctionGraph.defaultSize, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
-        var size = wanted
+        addBeside(.graph(graph), size: wanted, beside: ink, actionName: String(localized: "Add Graph"))
+    }
+
+    /// Puts a Wolfram figure on the page, beside the writing it is about when there is some.
+    func addFigure(_ figure: WolframFigure, size: CGSize, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
+        addBeside(.figure(figure), size: size, beside: ink, actionName: String(localized: "Add Wolfram Plot"))
+    }
+
+    /// Adds something about as large as `wanted`, keeping its proportions, to the right of `ink` when it fits there and
+    /// below it when not; in the middle of what the user sees with no ink.
+    private func addBeside(_ content: PageItem.Content, size wanted: CGSize, beside ink: (pageID: UUID, bounds: CGRect)?, actionName: String) {
         guard let ink, let index = document.index(of: ink.pageID) else {
-            return addItem(.graph(graph), size: size, actionName: String(localized: "Add Graph"))
+            return addItem(content, size: wanted, actionName: actionName)
         }
         let page = document.pages[index].size
-        let width = min(size.width, page.width - 24)
-        size = CGSize(width: width, height: min(width * size.height / max(size.width, 1), page.height - 24))
+        let width = min(wanted.width, page.width - 24)
+        let size = CGSize(width: width, height: min(width * wanted.height / max(wanted.width, 1), page.height - 24))
         let right = ink.bounds.maxX + 16 + size.width <= page.width - 12
         let centre = right ? CGPoint(x: ink.bounds.maxX + 16 + size.width / 2, y: min(max(ink.bounds.midY, size.height / 2 + 12), page.height - size.height / 2 - 12))
                            : CGPoint(x: min(max(ink.bounds.minX + size.width / 2, size.width / 2 + 12), page.width - size.width / 2 - 12),
                                      y: min(ink.bounds.maxY + 16 + size.height / 2, page.height - size.height / 2 - 12))
-        addItem(.graph(graph), size: size, onPage: index, at: centre, actionName: String(localized: "Add Graph"))
+        addItem(content, size: size, onPage: index, at: centre, actionName: actionName)
     }
 
     func updateGraph(_ graph: FunctionGraph) {

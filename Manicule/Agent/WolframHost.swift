@@ -1,4 +1,4 @@
-import CoreGraphics
+import UIKit
 import Foundation
 import Security
 
@@ -27,13 +27,47 @@ enum WolframHost {
     }
 
     /// What one run gave: the result as TeX and as Wolfram Language, and any messages the kernel printed on the way.
-    /// A 2D plot of curves and points comes as `plot` instead, with no TeX.
+    /// A 2D plot of curves and points comes as `plot` instead, with no TeX; any other 2D plot as `picture`.
     struct Result: Equatable, Sendable {
         var tex: String
         var text: String
         var messages: [String]
         var seconds: Double
         var plot: Plot?
+        var picture: Picture?
+    }
+
+    /// A plot Wolfram drew itself, as PDF for light paper and for dark.
+    struct Picture: Equatable, Sendable {
+        var light: Data
+        var dark: Data
+
+        /// Read from the host's answer; nil unless both are PDFs.
+        init?(_ value: JSONValue?) {
+            guard let light = value?["light"]?.stringValue.flatMap({ Data(base64Encoded: $0) }),
+                  let dark = value?["dark"]?.stringValue.flatMap({ Data(base64Encoded: $0) }),
+                  FigureArt.page(light) != nil, FigureArt.page(dark) != nil else { return nil }
+            self.light = light
+            self.dark = dark
+        }
+
+        /// Height over width, as Wolfram drew it.
+        var aspect: CGFloat { FigureArt.page(light).map(FigureArt.aspect) ?? 0.75 }
+    }
+
+    /// The app's colours, sent with each run: a picture's frame and labels take the ink, and its dark version swaps each
+    /// curve colour the code used for its dark twin. The thinking model is told to colour curves with `palette`.
+    static let palette: [TextBox.Tint] = [.cobalt, .tomato, .moss, .plum]
+
+    static var style: JSONValue {
+        func hex(_ tint: TextBox.Tint, dark: Bool) -> JSONValue { .string(SVGText.color(tint.color(onDark: dark)).hex) }
+        return .object(["ink": .array([hex(.ink, dark: false), hex(.ink, dark: true)]),
+                        "palette": .array(palette.map { .array([hex($0, dark: false), hex($0, dark: true)]) })])
+    }
+
+    /// The palette as Wolfram Language colours, for the thinking model's brief.
+    static var paletteForCode: String {
+        palette.map { "RGBColor[\"\(SVGText.color($0.color(onDark: false)).hex)\"] (\($0.rawValue))" }.joined(separator: ", ")
     }
 
     /// A plot Wolfram computed and the app draws: each curve's lines and dots in plot coordinates, in the order Wolfram
@@ -105,7 +139,7 @@ enum WolframHost {
         }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(JSONValue.object(["code": .string(code)]))
+        request.httpBody = try JSONEncoder().encode(JSONValue.object(["code": .string(code), "style": style]))
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await URLSession.shared.data(for: request)
@@ -185,12 +219,15 @@ enum WolframHost {
             let error = answer["error"]?.stringValue ?? String(localized: "The Wolfram host refused (status \(status)).")
             throw Failure(message: ([error] + messages).joined(separator: " "), fromCode: status == 200)
         }
-        let plot = Plot(answer["plot"])
+        let plot = Plot(answer["plot"]), picture = Picture(answer["picture"])
         if answer["plot"] != nil, plot == nil {
             throw Failure(message: String(localized: "The Wolfram host sent a plot that couldn't be read."))
         }
+        if answer["picture"] != nil, picture == nil {
+            throw Failure(message: String(localized: "The Wolfram host sent a picture that couldn't be read."))
+        }
         return Result(tex: answer["tex"]?.stringValue ?? "", text: answer["text"]?.stringValue ?? "", messages: messages,
-                      seconds: answer["seconds"]?.doubleValue ?? 0, plot: plot)
+                      seconds: answer["seconds"]?.doubleValue ?? 0, plot: plot, picture: picture)
     }
 
     private static func request(_ path: String, timeout: TimeInterval) -> URLRequest? {

@@ -35,6 +35,8 @@ enum PageItemRenderer {
                 TapeArt.draw(color, in: ctx, rect: rect)
             case .graph(let graph):
                 GraphArt.draw(graph, in: ctx, rect: rect, onDark: onDark)
+            case .figure(let figure):
+                FigureArt.draw(figure, assets: assets, in: ctx, rect: rect, onDark: onDark)
             case .unknown:
                 break
             }
