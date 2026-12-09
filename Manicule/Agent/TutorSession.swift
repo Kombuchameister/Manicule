@@ -307,6 +307,8 @@ final class TutorSession: AudioSessionUser {
 
     /// When the run under way began. The host does one run at a time, so another waits behind it and times out.
     @ObservationIgnored private var wolframRunSince: Date?
+    /// The code the user last handed the assistant from a result in the panel, for the next Wolfram request to change.
+    @ObservationIgnored private var handedWolfram: (code: String, lhs: String?)?
 
     /// How often a running session asks whether the host is up, so the chip follows it.
     static let wolframCheckInterval: Duration = .seconds(15)
@@ -929,6 +931,19 @@ final class TutorSession: AudioSessionUser {
         if work != .none { work = .none }
     }
 
+    /// Asks the thinking model chosen in Settings, whether or not Think Harder is on: Wolfram requests go to it too.
+    private func askThinker(_ question: String, context: String = "", pictures: [Data], seen: String,
+                            brief: String = DeepThinker.brief) async throws -> (text: String, model: String) {
+        switch TutorSettings.thinker {
+        case .chatGPT:
+            try await DeepThinker.answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        case .gemini:
+            try await DeepThinker(apiKey: TutorKey.read() ?? "").answer(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        case .chatModel:
+            try await DeepThinker.answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        }
+    }
+
     /// Asks the thinking model, with the page as the user sees it, and puts its answer in the panel or on the page itself.
     /// The live model used to copy the answer out with show_math or write_text, and often put it in the panel when the user
     /// had asked for the page; it gets back only the start of the answer, to say what was found.
@@ -948,14 +963,7 @@ final class TutorSession: AudioSessionUser {
         }
         TutorLog.write("Thinking harder, with \(pictures.count) picture\(pictures.count == 1 ? "" : "s"), about: \(TutorLog.quote(question, limit: 200))")
         do {
-            let (text, model) = switch TutorSettings.thinker {
-            case .chatGPT:
-                try await DeepThinker.answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen)
-            case .gemini:
-                try await DeepThinker(apiKey: TutorKey.read() ?? "").answer(question: question, context: context, pictures: pictures, seen: seen)
-            case .chatModel:
-                try await DeepThinker.answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen)
-            }
+            let (text, model) = try await askThinker(question, context: context, pictures: pictures, seen: seen)
             TutorLog.write("\(model) answered in \(Int(Date.now.timeIntervalSince(started))) s, \(text.count) characters; it goes \(onPage ? "on the page" : "in the panel").")
             let gist = String(text.prefix(1_200))
             if onPage, let written = await writeOnPage(text) {
@@ -971,23 +979,28 @@ final class TutorSession: AudioSessionUser {
         }
     }
 
-    /// Runs code on the Wolfram host and puts its result in the panel or on the page as a text box that keeps the code.
-    private func runWolfram(_ code: String, lhs: String?, replaces: String?, onPage: Bool, place: String?, x: Double?, y: Double?,
-                            finishesLine asked: Bool = false) async -> JSONValue {
-        TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 400)); lhs \(lhs.map { TutorLog.quote($0, limit: 200) } ?? "none"), "
-                       + "\(onPage ? "to the page\(asked ? ", finishing the user's line" : ""), \(place ?? "below")\(x.map { " at \(Int($0)), \(Int(y ?? 0))" } ?? "")" : "to the panel")")
+    /// Computes what the user asked Wolfram for. The live model only says what to compute, in words: the thinking model
+    /// reads the page, writes the code and fixes it when the kernel refuses it, so the voice model never writes Wolfram
+    /// Language. The result goes in the panel or on the page as a text box that keeps the code.
+    private func computeWithWolfram(_ request: String, replaces: String?, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
+        TutorLog.write("Wolfram asked for: \(TutorLog.quote(request, limit: 400)); "
+                       + "\(onPage ? "to the page, \(place ?? "below")\(x.map { " at \(Int($0)), \(Int(y ?? 0))" } ?? "")" : "to the panel")"
+                       + (replaces.map { ", replacing \($0)" } ?? ""))
         if let since = wolframRunSince {
-            TutorLog.write("Refused a second Wolfram run while one is under way.")
-            return .object(["error": .string("Nothing was run: the previous run has been going for \(Int(Date.now.timeIntervalSince(since))) s "
-                + "and the host does one at a time (it stops a run at 30 s). Tell the user it is still working, and try again once it has finished.")])
+            TutorLog.write("Refused a second Wolfram request while one is under way.")
+            return .object(["error": .string("Nothing was done: the previous Wolfram request has been going for \(Int(Date.now.timeIntervalSince(since))) s "
+                + "and they go one at a time. Tell the user it is still working, and ask again once it has finished.")])
         }
-        wolframRunSince = .now
+        let started = Date.now
+        wolframRunSince = started
         defer { wolframRunSince = nil }
-        let result: WolframHost.Result
+        // The Mac's engine starts while the code is being written.
         let wasRunning = wolfram == .available
+        var warming: Task<String?, Never>?
         if !wasRunning {
             wolfram = .starting
             show(notice: String(localized: "Starting Wolfram on your Mac…"))
+            warming = Task { await WolframHost.start() }
         }
         defer {
             if !wasRunning {
@@ -995,40 +1008,106 @@ final class TutorSession: AudioSessionUser {
                 Task { await refreshWolfram() }
             }
         }
-        do {
-            result = try await WolframHost.run(code)
-        } catch {
-            TutorLog.write("Wolfram failed: \(TutorLog.quote(error.localizedDescription, limit: 400))")
-            return .object(["error": .string(error.localizedDescription)])
+
+        let shot = await picture()
+        let target = replaces.flatMap(UUID.init(uuidString:)).flatMap(wolframItem)
+        var question = "What the user asked to have computed, as their assistant puts it: \(request)"
+        if let previous = target.flatMap(wolframBox) ?? handedWolfram {
+            question += "\n\nThis changes an earlier result, computed with this code:\n\(previous.code)"
+                + (previous.lhs.map { "\nIt showed \($0) = the result." } ?? "")
         }
-        var answer: [String: JSONValue] = ["result": .string(result.text)]
+        handedWolfram = nil
+        let seen = shot == nil ? "" : "The picture is the part of the page on screen now."
+        var asked = question
+        var plan: DeepThinker.WolframPlan?
+        var result: WolframHost.Result?
+        var lastProblem = ""
+        attempts: for attempt in 1...3 {
+            let answer: (text: String, model: String)
+            do {
+                answer = try await askThinker(asked, pictures: shot.map { [$0.jpeg] } ?? [], seen: seen, brief: DeepThinker.wolframBrief)
+            } catch {
+                TutorLog.write("The thinking model couldn't write the Wolfram code: \(error.localizedDescription)")
+                return .object(["error": .string("The model that writes the Wolfram code couldn't answer: \(error.localizedDescription). Tell the user; there is no Wolfram result.")])
+            }
+            switch DeepThinker.wolframAnswer(in: answer.text) {
+            case .problem(let problem):
+                TutorLog.write("\(answer.model) couldn't tell what to compute: \(TutorLog.quote(problem, limit: 300))")
+                return .object(["error": .string("Nothing was computed. The model that writes the code says: \(problem) Ask the user, then call run_wolfram again with a clearer request.")])
+            case nil:
+                TutorLog.write("\(answer.model) gave no code (attempt \(attempt)): \(TutorLog.quote(answer.text, limit: 300))")
+                lastProblem = "The model that writes the code gave none."
+                asked = question + "\n\nAnswer with the JSON object only."
+                continue
+            case .plan(let written):
+                plan = written
+                TutorLog.write("\(answer.model) wrote, in \(Int(Date.now.timeIntervalSince(started))) s (attempt \(attempt)): \(TutorLog.quote(written.code, limit: 400)); "
+                               + "lhs \(written.lhs.map { TutorLog.quote($0, limit: 200) } ?? "none")\(written.finishesLine ? ", finishing the user's line at \(Int(written.x ?? 0)), \(Int(written.y ?? 0))" : "")")
+            }
+            guard let written = plan else { continue }
+            if let warming, let problem = await warming.value {
+                TutorLog.write("Wolfram couldn't be started: \(TutorLog.quote(problem, limit: 300))")
+                return .object(["error": .string(problem)])
+            }
+            warming = nil
+            do {
+                let ran = try await WolframHost.run(written.code)
+                if ran.tex.isEmpty {
+                    lastProblem = "The code gave no value."
+                    asked = question + "\n\nYour code was:\n\(written.code)\nIt gave no value. End it in the expression whose value is the answer, and answer with the JSON object again."
+                    continue
+                }
+                result = ran
+                break attempts
+            } catch let failure as WolframHost.Failure where failure.fromCode {
+                TutorLog.write("Wolfram refused the code: \(TutorLog.quote(failure.message, limit: 400))")
+                lastProblem = failure.message
+                asked = question + "\n\nYour code was:\n\(written.code)\nThe Wolfram Engine answered: \(failure.message)\nFix the code and answer with the JSON object again."
+            } catch {
+                TutorLog.write("Wolfram failed: \(TutorLog.quote(error.localizedDescription, limit: 400))")
+                return .object(["error": .string(error.localizedDescription)])
+            }
+        }
+        guard let plan, let result else {
+            return .object(["error": .string("No result after three tries. The last problem: \(lastProblem) Tell the user so, as it says.")])
+        }
+        TutorLog.write("Wolfram answered in \(Int(Date.now.timeIntervalSince(started))) s in all: \(TutorLog.quote(result.text, limit: 300))")
+
+        var answer: [String: JSONValue] = ["result": .string(result.text), "code": .string(plan.code)]
         if !result.messages.isEmpty { answer["messages"] = .array(result.messages.map { .string($0) }) }
-        guard !result.tex.isEmpty else {
-            answer["delivered"] = .string("Nothing to show: the code gave no value. End it in the expression to show.")
-            return .object(answer)
-        }
         // A result that finishes the user's own line shows only itself: what it computes is written there already.
-        let finishesLine = asked && onPage && replaces == nil && x != nil && y != nil
-        let lhs = finishesLine ? nil : lhs
+        var equals: CGPoint?
+        if onPage, target == nil, plan.finishesLine {
+            if let px = plan.x, let py = plan.y, let shot { equals = shot.frame.point(px, py) }
+            else if let x, let y, let frame { equals = frame.point(x, y) }
+        }
+        let lhs = equals == nil ? plan.lhs : nil
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
-        if let target = replaces.flatMap(UUID.init(uuidString:)).flatMap(wolframItem), replaceWolfram(target, tex: tex, code: code, lhs: lhs) {
+        if let target, replaceWolfram(target, tex: tex, code: plan.code, lhs: lhs) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't write or show it again.")
             return .object(answer)
         }
-        if onPage, let landed = await placeWolfram(tex, code: code, lhs: lhs, place: place, x: x, y: y, finishesLine: finishesLine) {
+        if onPage, let landed = await placeWolfram(tex, code: plan.code, lhs: lhs, place: place, x: x, y: y, equals: equals) {
             append("(\(Tool.wolfram.spoken))", by: .note)
-            answer["delivered"] = .string("On the page, \(landed), with its code attached\(finishesLine ? "; it finishes the user's line, so only the result is shown" : ""). Don't write or show it again.")
+            answer["delivered"] = .string("On the page, \(landed), with its code attached\(equals != nil ? "; it finishes the user's line, so only the result is shown" : ""). Don't write or show it again.")
         } else {
             append("$$\(tex)$$", by: .shown)
             if let last = lines.indices.last {
-                lines[last].code = code
+                lines[last].code = plan.code
                 lines[last].lhs = lhs
             }
             answer["delivered"] = .string(onPage ? "It couldn't go on the page, so it is in the panel; say so."
                                                  : "In the panel, with its code attached. Don't show it again.")
         }
         return .object(answer)
+    }
+
+    /// The code and left side of a Wolfram box on the page.
+    private func wolframBox(_ selection: ItemSelection) -> (code: String, lhs: String?)? {
+        guard let box = document.pages.first(where: { $0.id == selection.pageID })?.items.first(where: { $0.id == selection.itemID })?.text,
+              let code = box.wolframCode else { return nil }
+        return (code, box.wolframLHS)
     }
 
     /// The result as shown, after what was computed and an equals sign when the assistant gave it in TeX. Stray dollar
@@ -1043,19 +1122,21 @@ final class TutorSession: AudioSessionUser {
     }
 
     /// Places a Wolfram result where write_math would, as a text box of the user's own that carries its code.
+    /// `equals` is where the user's equals sign is, on the page, when the result finishes their line.
     private func placeWolfram(_ tex: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?,
-                              finishesLine: Bool = false) async -> String? {
+                              equals: CGPoint? = nil) async -> String? {
         guard !document.isReadOnly else { return nil }
         if frame == nil { await sendPicture(force: true) }
         guard let frame, let index = document.index(of: frame.pageID) else { return nil }
-        let at = x.flatMap { x in y.map { frame.point(x, $0) } }
+        var at = x.flatMap { x in y.map { frame.point(x, $0) } }
         var placed: (shape: AgentMark.Shape, landed: String)?
-        if finishesLine, let at {
-            placed = await afterEquals(tex, near: at, frame: frame)
+        if let equals {
+            placed = await afterEquals(tex, near: equals, frame: frame)
             if placed == nil { TutorLog.write("No equals sign near the point given; the Wolfram result goes below instead.") }
+            at = equals
         }
         let landed: (shape: AgentMark.Shape, landed: String)
-        if let placed { landed = placed } else { landed = await placeText(tex, math: true, place: finishesLine ? "below" : place, at: at, width: nil, size: nil, frame: frame) }
+        if let placed { landed = placed } else { landed = await placeText(tex, math: true, place: equals != nil ? "below" : place, at: at, width: nil, size: nil, frame: frame) }
         guard case .text(let string, let origin, let width, let size) = landed.shape else { return nil }
         var box = AgentMark.box(string, size: size, tint: TutorSettings.keptColor)
         box.wolframCode = code
@@ -1163,6 +1244,7 @@ final class TutorSession: AudioSessionUser {
     /// none is running; the code then goes in place of the greeting.
     func discussWolfram(code: String, lhs: String?, item: ItemSelection?) {
         let context = Self.wolframContext(code: code, lhs: lhs, item: item)
+        handedWolfram = item == nil ? (code, lhs) : nil
         isPanelOpen = true
         append(String(localized: "(shared the Wolfram code)"), by: .note)
         guard isActive else {
@@ -1185,8 +1267,8 @@ final class TutorSession: AudioSessionUser {
     static func wolframContext(code: String, lhs: String?, item: ItemSelection?) -> String {
         let place = item.map { " It is on the page, id \($0.itemID.uuidString)." } ?? " It is in your panel."
         let shows = lhs.map { " It shows \($0) = the result." } ?? ""
-        let change = item == nil ? "call run_wolfram with the new code and lhs"
-                                 : "call run_wolfram with the new code, lhs and replaces set to that id, so it is updated where it is"
+        let change = item == nil ? "call run_wolfram with what to change in request; the code goes with it"
+                                 : "call run_wolfram with what to change in request and replaces set to that id, so it is updated where it is"
         return "(The user opened the Wolfram Language behind a result and handed it to you.\(place)\(shows) The code:\n\(code)\nIn a few words, ask what they want changed, unless they have said. To change it, \(change).)"
     }
 
@@ -1231,12 +1313,9 @@ final class TutorSession: AudioSessionUser {
             return .object(["error": .string(Self.wolframLanguageRefusal(computes: computes))])
         }
         if tool == .wolfram {
-            guard let code = args["code"]?.stringValue, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Self.badArguments }
-            let lhs = args["lhs"]?.stringValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
-            let finishes = args["finishes_line"]?.boolValue == true
-            return await runWolfram(code, lhs: lhs, replaces: args["replaces"]?.stringValue, onPage: args["deliver"]?.stringValue == "page",
-                                    place: finishes ? "right" : args["place"]?.stringValue, x: args["x"]?.doubleValue, y: args["y"]?.doubleValue,
-                                    finishesLine: finishes)
+            guard let request = args["request"]?.stringValue, !request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Self.badArguments }
+            return await computeWithWolfram(request, replaces: args["replaces"]?.stringValue, onPage: args["deliver"]?.stringValue == "page",
+                                            place: args["place"]?.stringValue, x: args["x"]?.doubleValue, y: args["y"]?.doubleValue)
         }
         if tool == .show {
             let latex = args["latex"]?.stringValue ?? "", text = args["text"]?.stringValue ?? ""
@@ -2060,17 +2139,15 @@ final class TutorSession: AudioSessionUser {
                      "y_min": number("Optional. Bottom of y; fitted to the curves by default."), "y_max": number("Optional. Top of y.")],
                     required: ["functions"]),
         ] + (computes ? [
-            declare(.wolfram, "Compute an exact result with the Wolfram Engine on the user's Mac and put it in the panel or on the page, with the code attached for the user to see. Only when the user asks for Wolfram, or a value has to be worked out. Returns the result, or the kernel's error to fix.",
-                    ["code": .object(["type": .string("STRING"), "description": .string("Wolfram Language that stands alone (each run starts fresh, nothing carries over from earlier runs) and ends in the expression whose value is the answer, such as Integrate[Exp[-a x^2], {x, -Infinity, Infinity}, Assumptions -> a > 0]. Name symbols as the user writes them: a Greek letter as the letter itself, such as \\[CapitalLambda] or \\[Lambda], and a subscripted symbol as Subscript[k, \"E\"], its label in quotes. Formulas and values only, no plots.")]),
-                     "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it; leave it out with finishes_line.")]),
-                     "finishes_line": .object(["type": .string("BOOLEAN"), "description": .string("Optional. True when the result completes a line the user wrote on the page that ends in an equals sign. Give x and y on that equals sign: the result goes right after it, in line, and only the result is shown, since the left side is the user's own writing.")]),
-                     "replaces": .object(["type": .string("STRING"), "description": .string("Optional. The id of a Wolfram result on the page the user handed you, to update it where it is instead of adding a new one.")]),
+            declare(.wolfram, "Have the Wolfram Engine on the user's Mac compute something, when the user asks for Wolfram. You don't write the code: a stronger model reads the page and your request, writes the code and runs it, and the app puts the result, with its code attached, where deliver says. Takes some seconds. Returns the result, or why there is none.",
+                    ["request": .object(["type": .string("STRING"), "description": .string("What to compute, in words: what the user asked for, as they put it, and which of their writing it is about, such as \"the integral on their last line, finishing it after their equals sign\", with any choice they made, such as an assumption or the form of the result. Not Wolfram Language.")]),
+                     "replaces": .object(["type": .string("STRING"), "description": .string("Optional. The id of a Wolfram result on the page the user handed you, to change it where it is instead of adding a new one.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
                                          "description": .string("Where the result goes: page when the user wants it in the note, panel otherwise.")]),
                      "place": place,
-                     "x": number("Optional, with deliver page. As for write_math."),
+                     "x": number("Optional, with deliver page. A point on the writing it is about, as for write_math."),
                      "y": number("Optional, with deliver page. As for write_math.")],
-                    required: ["code", "deliver"]),
+                    required: ["request", "deliver"]),
         ] : []) + (thinks ? [
             declare(.thinkHard, "Hand a question to a stronger model that thinks it through at length. Takes up to a minute or two. The app puts its full answer where deliver says, by itself: you get back only a short summary, and you don't show or write the answer again.",
                     ["question": .object(["type": .string("STRING"), "description": .string("The question, complete and self-contained, as the user means it.")]),
@@ -2096,28 +2173,19 @@ final class TutorSession: AudioSessionUser {
 
     static func wolframLanguageRefusal(computes: Bool) -> String {
         let start = "That is Wolfram Language, not TeX: nothing was shown or written. "
-        if computes { return start + "To compute it, call run_wolfram; to show maths, write it in TeX." }
+        if computes { return start + "To compute it with Wolfram, call run_wolfram and say in words what to compute; to show maths, write it in TeX." }
         return start + "Wolfram isn't set up for this user, so there is no Wolfram result: say so, and write the maths in TeX if they want it."
     }
 
     /// Added while the Wolfram host answers.
     static let wolframInstructions = """
-    Wolfram: run_wolfram computes with the Wolfram Engine on the user's Mac; if the engine has stopped, the run starts it, \
-    so just call it. Use it when the user asks for Wolfram or to have something computed or checked, or when an answer \
-    needs a value you would otherwise work out yourself: an integral or a sum, solving an equation or a differential \
-    equation, a limit or a series, simplifying under assumptions, special functions, units and constants. It isn't how you \
-    write maths: formulas, known results and derivations you write yourself as usual.
-
-    A Wolfram result exists only when run_wolfram returned one; never say you used Wolfram or placed a Wolfram result \
-    otherwise. The result carries its code, so it goes in the note or the panel only through run_wolfram's deliver, never \
-    copied with show_math, write_math or write_text. Give lhs, the expression computed, in TeX: the app shows lhs = result \
-    with a flag to its code, so the user can check what was computed. When the result finishes a line the user wrote that \
-    ends in an equals sign, set finishes_line instead.
-
-    Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions. Put in \
-    Assumptions what you would assume anyway in the user's context, such as a mass or a cut-off being real and positive, \
-    and no more: Wolfram adds whatever conditions the result still needs. If a run fails, read the error, fix the code and \
-    try again, at most twice; then tell the user the host's error as it gave it, without guessing at causes.
+    Wolfram: run_wolfram has the Wolfram Engine on the user's Mac compute something. Use it only when the user asks for \
+    Wolfram; otherwise work things out yourself as usual. You don't write the code: say in request what to compute and \
+    which of their writing it is about, and a stronger model reads the page, writes the code and runs it, which takes \
+    some seconds, so say in a few words that you're on it. A Wolfram result exists only when run_wolfram returned one: \
+    never say you used Wolfram or placed a Wolfram result otherwise. It carries its code, so it goes in the note or the \
+    panel only through run_wolfram's deliver, never copied with show_math, write_math or write_text. If run_wolfram \
+    returns an error, tell the user what it says.
     """
 
     /// Added while Think Harder is on.

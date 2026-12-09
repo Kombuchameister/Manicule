@@ -31,6 +31,54 @@ struct DeepThinker: Sendable {
     may come with the question, each with a grey strip across the top naming its page; the question says which they are.
     """
 
+    /// What the thinking model is told when the live model hands it a Wolfram request: it reads the page itself and
+    /// writes the code, so the live voice model never does.
+    static let wolframBrief = """
+    You write Wolfram Language for a physicist working in handwritten notes on an iPad. You get what they asked to have \
+    computed, as their voice assistant relays it, and a picture of the page they are looking at, with a grey strip across \
+    its top. Read the handwriting exactly as written: limits, indices, signs, factors and constants.
+
+    Answer with one JSON object and nothing else: {"code": "…", "lhs": "…", "finishes_line": false, "x": 0, "y": 0}
+    - code: Wolfram Language that stands alone and ends in the expression whose value is the answer; formulas and values \
+    only, no plots. Name symbols as the user writes them, so the result reads like their notes: a Greek letter as the \
+    letter itself, such as \\[CapitalLambda] or \\[Lambda], and a subscripted symbol as Subscript[k, "E"], its label in \
+    quotes. Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions: put in \
+    Assumptions what a physicist would take for granted here, such as a mass or a cut-off being real and positive, and no \
+    more, since Wolfram adds whatever conditions the result still needs.
+    - lhs: what the code computes, in TeX without dollar signs or an equals sign, as the user wrote it.
+    - finishes_line: true when the result completes a line on the page that ends in an equals sign and the request doesn't \
+    ask for it elsewhere; the result then goes right after that sign, and only the result is shown.
+    - x, y: with finishes_line, the middle of that equals sign, from 0 to 1000 across the width and down the height of the \
+    picture, strip included, from its top left corner.
+    If the request or the writing it means is too unclear to compute, answer {"problem": "what is unclear"} instead of guessing.
+    """
+
+    /// What the thinking model answered to a Wolfram request.
+    struct WolframPlan: Equatable {
+        var code: String
+        var lhs: String?
+        var finishesLine = false
+        var x: Double?
+        var y: Double?
+    }
+
+    enum WolframAnswer: Equatable {
+        case plan(WolframPlan)
+        /// It couldn't tell what to compute, and says why.
+        case problem(String)
+    }
+
+    /// The JSON object in a Wolfram answer, fenced or not; nil when there is none or it has neither code nor a problem.
+    static func wolframAnswer(in text: String) -> WolframAnswer? {
+        guard let open = text.firstIndex(of: "{"), let close = text.lastIndex(of: "}"), open < close,
+              let object = try? JSONValue.parse(Data(text[open...close].utf8)) else { return nil }
+        if let problem = object["problem"]?.stringValue, !problem.isEmpty { return .problem(problem) }
+        guard let code = object["code"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else { return nil }
+        let lhs = object["lhs"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .plan(WolframPlan(code: code, lhs: lhs?.isEmpty == false ? lhs : nil, finishesLine: object["finishes_line"]?.boolValue == true,
+                                 x: object["x"]?.doubleValue, y: object["y"]?.doubleValue))
+    }
+
     // MARK: Choosing the model
 
     /// The strongest model for thinking among those the key may use: the newest Gemini version, Pro before Flash, a
@@ -106,7 +154,7 @@ struct DeepThinker: Sendable {
 
     /// The request for one question: the brief, the question with what the live model knows of the conversation, the
     /// pictures of the notes (`seen` says which they are), and as much thinking as the model allows.
-    static func request(question: String, context: String, pictures: [Data], seen: String = "", thinks: Bool = true) -> JSONValue {
+    static func request(question: String, context: String, pictures: [Data], seen: String = "", brief: String = Self.brief, thinks: Bool = true) -> JSONValue {
         var parts: [JSONValue] = pictures.map {
             .object(["inlineData": .object(["mimeType": .string("image/jpeg"), "data": .string($0.base64EncodedString())])])
         }
@@ -136,14 +184,14 @@ struct DeepThinker: Sendable {
 
     /// Asks the strongest model that answers. A model Google has retired is passed over for the one its error names,
     /// or the next in the list; the one that answers is remembered for a day.
-    func answer(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
+    func answer(question: String, context: String, pictures: [Data], seen: String, brief: String = Self.brief) async throws -> (text: String, model: String) {
         var queue = await candidates(), tried: Set<String> = [], cached = queue.count == 1
         var lastFailure: Error = Failure(message: "No Gemini model to think with.")
         while let model = queue.first, tried.count < 5 {
             queue.removeFirst()
             guard tried.insert(model).inserted else { continue }
             do {
-                let answer = try await ask(model, question: question, context: context, pictures: pictures, seen: seen)
+                let answer = try await ask(model, question: question, context: context, pictures: pictures, seen: seen, brief: brief)
                 remember(model)
                 return answer
             } catch let failure as Failure where Self.isGone(failure.message) {
@@ -162,14 +210,14 @@ struct DeepThinker: Sendable {
     }
 
     /// Asks one model. A model that won't take the thinking setting is asked again without it.
-    private func ask(_ model: String, question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
+    private func ask(_ model: String, question: String, context: String, pictures: [Data], seen: String, brief: String) async throws -> (text: String, model: String) {
         guard let url = URL(string: Self.base + model + ":generateContent") else { throw Failure(message: "Bad model name \(model)") }
         do {
-            let reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen))
+            let reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen, brief: brief))
             guard let text = Self.text(of: reply) else { throw Failure(message: "\(model) gave no answer.") }
             return (text, model)
         } catch let failure as Failure where failure.message.localizedCaseInsensitiveContains("thinking") {
-            let reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen, thinks: false))
+            let reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen, brief: brief, thinks: false))
             guard let text = Self.text(of: reply) else { throw Failure(message: "\(model) gave no answer.") }
             return (text, model)
         }
@@ -178,7 +226,7 @@ struct DeepThinker: Sendable {
     // MARK: On a ChatGPT plan
 
     /// The request for one question on a ChatGPT plan, in the Responses form Codex uses, for the pinned model and effort.
-    static func chatGPTRequest(_ pin: ChatGPTPin = .thinkHarder, question: String, context: String, pictures: [Data], seen: String) -> JSONValue {
+    static func chatGPTRequest(_ pin: ChatGPTPin = .thinkHarder, question: String, context: String, pictures: [Data], seen: String, brief: String = Self.brief) -> JSONValue {
         var asked = question
         if !context.isEmpty { asked += "\n\nWhat the conversation so far makes relevant:\n\(context)" }
         if !pictures.isEmpty, !seen.isEmpty { asked += "\n\n\(seen)" }
@@ -224,7 +272,7 @@ struct DeepThinker: Sendable {
     }
 
     /// Asks the model pinned for Think Harder, at its effort, once Codex's list shows the plan has it.
-    static func answerWithChatGPT(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
+    static func answerWithChatGPT(question: String, context: String, pictures: [Data], seen: String, brief: String = Self.brief) async throws -> (text: String, model: String) {
         let pin = ChatGPTPin.thinkHarder
         let headers = try await ChatGPTAuth.headers()
         try await pin.check(headers: headers)
@@ -234,7 +282,7 @@ struct DeepThinker: Sendable {
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONEncoder().encode(chatGPTRequest(pin, question: question, context: context, pictures: pictures, seen: seen))
+        request.httpBody = try JSONEncoder().encode(chatGPTRequest(pin, question: question, context: context, pictures: pictures, seen: seen, brief: brief))
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Failure(message: pin.refusal(AIClient.problem(in: data, status: 0), status: status)) }
@@ -245,7 +293,7 @@ struct DeepThinker: Sendable {
     }
 
     /// Asks the model chosen for chatting in Settings › AI Models.
-    static func answerWithChatModel(question: String, context: String, pictures: [Data], seen: String) async throws -> (text: String, model: String) {
+    static func answerWithChatModel(question: String, context: String, pictures: [Data], seen: String, brief: String = Self.brief) async throws -> (text: String, model: String) {
         let client = AIClient(AISettings.chatProvider)
         var asked = question
         if !context.isEmpty { asked += "\n\nWhat the conversation so far makes relevant:\n\(context)" }

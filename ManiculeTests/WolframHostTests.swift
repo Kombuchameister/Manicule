@@ -79,7 +79,31 @@ final class WolframHostTests: XCTestCase {
         XCTAssertTrue(onPage.contains("replaces"))
         let inPanel = TutorSession.wolframContext(code: "1 + 1", lhs: nil, item: nil)
         XCTAssertFalse(inPanel.contains("replaces"))
-        XCTAssertTrue(TutorSession.instructions(for: .assistant, computes: true).contains("lhs"))
+        XCTAssertTrue(TutorSession.instructions(for: .assistant, computes: true).contains("request"))
+    }
+
+    /// The thinking model writes the Wolfram code from the page: its JSON answer is read fenced or not, a problem it
+    /// reports comes back as such, and text with no code is nothing.
+    func testTheThinkersWolframAnswerIsRead() {
+        let fenced = "```json\n{\"code\": \"Integrate[x, {x, 0, 1}]\", \"lhs\": \"\\\\int_0^1 x\\\\,dx\", \"finishes_line\": true, \"x\": 412, \"y\": 300}\n```"
+        XCTAssertEqual(DeepThinker.wolframAnswer(in: fenced),
+                       .plan(DeepThinker.WolframPlan(code: "Integrate[x, {x, 0, 1}]", lhs: "\\int_0^1 x\\,dx", finishesLine: true, x: 412, y: 300)))
+        XCTAssertEqual(DeepThinker.wolframAnswer(in: "{\"code\": \"1 + 1\", \"lhs\": \"\"}"), .plan(DeepThinker.WolframPlan(code: "1 + 1")))
+        XCTAssertEqual(DeepThinker.wolframAnswer(in: "{\"problem\": \"The upper limit is illegible.\"}"), .problem("The upper limit is illegible."))
+        XCTAssertNil(DeepThinker.wolframAnswer(in: "The integral is 1/2."))
+        XCTAssertNil(DeepThinker.wolframAnswer(in: "{\"code\": \"  \"}"))
+    }
+
+    /// A Wolfram request goes to the thinker with its own brief, on every provider.
+    func testTheWolframBriefReplacesTheThinkHarderBrief() {
+        let gemini = DeepThinker.request(question: "Q", context: "", pictures: [], brief: DeepThinker.wolframBrief)
+        XCTAssertEqual(gemini["systemInstruction"]?["parts"]?.arrayValue?.first?["text"]?.stringValue, DeepThinker.wolframBrief)
+        let chatGPT = DeepThinker.chatGPTRequest(ChatGPTPin(model: "m", effort: "high"), question: "Q", context: "", pictures: [], seen: "", brief: DeepThinker.wolframBrief)
+        XCTAssertEqual(chatGPT["instructions"]?.stringValue, DeepThinker.wolframBrief)
+        XCTAssertTrue(DeepThinker.wolframBrief.contains("Subscript[k, \"E\"]"))
+        XCTAssertTrue(DeepThinker.wolframBrief.contains("\\[CapitalLambda]"))
+        XCTAssertEqual(DeepThinker.request(question: "Q", context: "", pictures: [])["systemInstruction"]?["parts"]?.arrayValue?.first?["text"]?.stringValue,
+                       DeepThinker.brief)
     }
 
     func testTheWakeListenerIsOnePortBelowTheHost() {

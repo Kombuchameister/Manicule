@@ -19,6 +19,9 @@ enum WolframHost {
 
     struct Failure: LocalizedError {
         let message: String
+        /// The kernel refused the code itself (it didn't parse, stayed unevaluated, ran too long), so better code may work;
+        /// otherwise the host couldn't be reached, started or trusted.
+        var fromCode = false
         var errorDescription: String? { message }
     }
 
@@ -138,7 +141,7 @@ enum WolframHost {
         let messages = answer["messages"]?.arrayValue?.compactMap(\.stringValue) ?? []
         guard status == 200, answer["ok"]?.boolValue == true else {
             let error = answer["error"]?.stringValue ?? String(localized: "The Wolfram host refused (status \(status)).")
-            throw Failure(message: ([error] + messages).joined(separator: " "))
+            throw Failure(message: ([error] + messages).joined(separator: " "), fromCode: status == 200)
         }
         return Result(tex: answer["tex"]?.stringValue ?? "", text: answer["text"]?.stringValue ?? "", messages: messages,
                       seconds: answer["seconds"]?.doubleValue ?? 0)
