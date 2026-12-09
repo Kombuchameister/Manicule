@@ -99,6 +99,13 @@ final class WolframPlotTests: XCTestCase {
         XCTAssertFalse(DeepThinker.wolframBrief.contains("no plots"))
     }
 
+    func testTheWolframFlagIsLargeEnoughToSeeAndTap() {
+        XCTAssertGreaterThanOrEqual(WolframFlagArt.side, 22)
+        let flag = WolframFlagArt.rect(itemSize: CGSize(width: 320, height: 240))
+        XCTAssertGreaterThan(flag.minX, 320, "outside the item, beside its top right corner")
+        XCTAssertEqual(flag.minY, 0)
+    }
+
     func testTheAssistantIsToldWhichGraphsGoToWolfram() {
         XCTAssertTrue(TutorSession.wolframInstructions.contains("plot_graph can't draw"))
     }

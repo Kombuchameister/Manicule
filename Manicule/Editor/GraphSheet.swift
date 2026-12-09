@@ -28,6 +28,10 @@ struct GraphSheet: View {
         _fitsY = State(initialValue: graph.fixedYRange == nil)
     }
 
+    /// A graph Wolfram computed: its curves, their names and its ranges come from its code, so only colours and the grid
+    /// change here. Editing a name or a range would change the key or the axes without changing what is drawn.
+    private var fromWolfram: Bool { graph.wolframCode != nil }
+
     private static func text(_ value: Double) -> String {
         value.rounded() == value ? String(Int(value)) : String(value)
     }
@@ -69,8 +73,14 @@ struct GraphSheet: View {
                     .accessibilityIdentifier("graph.preview")
 
                     VStack(alignment: .leading, spacing: Space.x3) {
-                        Text("Functions of x").font(.headline).foregroundStyle(Color.ink)
+                        Text(fromWolfram ? "Curves" : "Functions of x").font(.headline).foregroundStyle(Color.ink)
                         ForEach($graph.curves) { $curve in curveRow($curve) }
+                        if fromWolfram {
+                            Text("Computed by Wolfram: the curves, their names and the ranges come from its code. To change them, open Wolfram Code beside the graph, edit the code and run it again.")
+                                .font(.footnote)
+                                .foregroundStyle(Color.textSecondary)
+                                .accessibilityIdentifier("graph.wolframNote")
+                        } else {
                         Button {
                             let curve = FunctionGraph.Curve(expression: "", tint: graph.nextTint)
                             graph.curves.append(curve)
@@ -84,15 +94,21 @@ struct GraphSheet: View {
                         Text("Write them as you would on paper: x^2 - 4, 2sin(3x), sqrt(x), |x|, e^(-x), ln x, f(x) = 1/x.")
                             .font(.footnote)
                             .foregroundStyle(Color.textSecondary)
+                        }
                     }
 
                     VStack(alignment: .leading, spacing: Space.x3) {
                         Text("Range").font(.headline).foregroundStyle(Color.ink)
-                        rangeRow("x from", $xMin, "to", $xMax, identifier: "graph.x")
-                        Toggle("Fit y to the Curves", isOn: $fitsY)
-                            .accessibilityIdentifier("graph.fit")
-                        if !fitsY {
-                            rangeRow("y from", $yMin, "to", $yMax, identifier: "graph.y")
+                        if fromWolfram {
+                            fixedRange("x", graph.xRange)
+                            fixedRange("y", graph.yRange)
+                        } else {
+                            rangeRow("x from", $xMin, "to", $xMax, identifier: "graph.x")
+                            Toggle("Fit y to the Curves", isOn: $fitsY)
+                                .accessibilityIdentifier("graph.fit")
+                            if !fitsY {
+                                rangeRow("y from", $yMin, "to", $yMax, identifier: "graph.y")
+                            }
                         }
                         Toggle("Grid", isOn: $graph.showsGrid)
                     }
@@ -144,7 +160,14 @@ struct GraphSheet: View {
                 if !fromWolfram {
                     Text("y =").foregroundStyle(Color.textSecondary)
                 }
-                TextField(fromWolfram ? "Name in the key" : "x^2 - 4", text: curve.expression)
+                if fromWolfram {
+                    Text(text.isEmpty ? String(localized: "Unnamed curve") : text)
+                        .font(.body.monospaced())
+                        .foregroundStyle(text.isEmpty ? Color.textSecondary : Color.ink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("graph.function")
+                } else {
+                TextField("x^2 - 4", text: curve.expression)
                     .font(.body.monospaced())
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -152,7 +175,8 @@ struct GraphSheet: View {
                     .focused($focused, equals: curve.wrappedValue.id)
                     .maniculeField(focused: focused == curve.wrappedValue.id) { focused = curve.wrappedValue.id }
                     .accessibilityIdentifier("graph.function")
-                if graph.curves.count > 1 {
+                }
+                if graph.curves.count > 1, !self.fromWolfram {
                     Button(role: .destructive) {
                         graph.curves.removeAll { $0.id == curve.wrappedValue.id }
                     } label: {
@@ -163,11 +187,17 @@ struct GraphSheet: View {
             }
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.textSecondary).padding(.leading, 52)
-            } else if fromWolfram {
-                Text("Computed by Wolfram. Change it with its code: the Wolfram Code button beside the graph.")
-                    .font(.footnote).foregroundStyle(Color.textSecondary).padding(.leading, 52)
             }
         }
+    }
+
+    /// A range set by a Wolfram graph's code, shown and not edited.
+    private func fixedRange(_ axis: String, _ range: ClosedRange<Double>) -> some View {
+        let format = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...4))
+        return Text("\(axis) from \(range.lowerBound.formatted(format)) to \(range.upperBound.formatted(format))")
+            .monospacedDigit()
+            .foregroundStyle(Color.ink)
+            .accessibilityIdentifier("graph.\(axis).fixed")
     }
 
     private func rangeRow(_ from: LocalizedStringKey, _ low: Binding<String>, _ to: LocalizedStringKey, _ high: Binding<String>, identifier: String) -> some View {
