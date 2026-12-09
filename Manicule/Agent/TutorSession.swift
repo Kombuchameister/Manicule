@@ -959,12 +959,13 @@ final class TutorSession: AudioSessionUser {
 
     /// Runs code on the Wolfram host and puts its result in the panel or on the page as a text box that keeps the code.
     private func runWolfram(_ code: String, lhs: String?, replaces: String?, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
-        TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 200))")
+        TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 400)); lhs \(lhs.map { TutorLog.quote($0, limit: 200) } ?? "none"), "
+                       + "\(onPage ? "to the page, \(place ?? "below")\(x.map { " at \(Int($0)), \(Int(y ?? 0))" } ?? "")" : "to the panel")")
         let result: WolframHost.Result
         do {
             result = try await WolframHost.run(code)
         } catch {
-            TutorLog.write("Wolfram failed: \(error.localizedDescription)")
+            TutorLog.write("Wolfram failed: \(TutorLog.quote(error.localizedDescription, limit: 400))")
             return .object(["error": .string(error.localizedDescription)])
         }
         var answer: [String: JSONValue] = ["result": .string(result.text)]
@@ -1984,7 +1985,7 @@ final class TutorSession: AudioSessionUser {
         ] + (computes ? [
             declare(.wolfram, "Compute an exact result with the Wolfram Engine on the user's Mac and put it in the panel or on the page, with the code attached for the user to see. Only when the user asks for Wolfram, or a value has to be worked out. Returns the result, or the kernel's error to fix.",
                     ["code": .object(["type": .string("STRING"), "description": .string("Wolfram Language that stands alone (each run starts fresh, nothing carries over from earlier runs) and ends in the expression whose value is the answer, such as Integrate[Exp[-a x^2], {x, -Infinity, Infinity}, Assumptions -> a > 0]. Formulas and values only, no plots.")]),
-                     "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it.")]),
+                     "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it; leave it out when the user has written it on the page already, ending in an equals sign, and the result finishes their line.")]),
                      "replaces": .object(["type": .string("STRING"), "description": .string("Optional. The id of a Wolfram result on the page the user handed you, to update it where it is instead of adding a new one.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
                                          "description": .string("Where the result goes: page when the user wants it in the note, panel otherwise.")]),
@@ -2022,9 +2023,12 @@ final class TutorSession: AudioSessionUser {
     result, a derivation, steps), write it yourself with write_math or show_math as you would without Wolfram. \
     When you do run it, give lhs: the expression that was computed, in TeX, such as the integral itself. The app sets lhs, \
     an equals sign and the result as one equation, with a small flag that shows the code, so the user can check the code \
-    computed exactly what the left side says. Don't write the left side separately, and don't show or write a Wolfram \
+    computed exactly what the left side says. When the user has already written the left side on the page and it ends \
+    in an equals sign, they want only the result to finish their line: leave lhs out and place it "right" with x and y \
+    just past their equals sign. Don't write the left side separately, and don't show or write a Wolfram \
     result again with show_math or write_math: it would lose its code. Write code that stands alone and ends in the \
-    answer; give assumptions with Assumptions -> or Simplify[…, …]. If the run fails, read the error, fix the code and \
+    answer; give assumptions with Assumptions -> or Simplify[…, …]. Name variables with letters and digits only, \
+    such as kE for k_E: an underscore makes a pattern in Wolfram Language, so a name like k_E computes nothing. If the run fails, read the error, fix the code and \
     try again, at most twice; then tell the user the error the host gave, as it gave it, and don't guess at another cause. When you answer from a Wolfram result, say so in a few words.
     """
 

@@ -75,6 +75,10 @@ texOf[ConditionalExpression[value_, condition_]] :=
   ToString[TeXForm[greeked[value]]] <> "\\quad \\text{for } " <> ToString[TeXForm[greeked[condition]]];
 texOf[result_] := ToString[TeXForm[greeked[result]]];
 
+(* What comes back unchanged when Wolfram can't do it. *)
+$unevaluated = (Integrate | Sum | Product | Limit | Solve | DSolve | NSolve | RSolve | Reduce | Minimize | Maximize |
+  LaplaceTransform | InverseLaplaceTransform | FourierTransform | InverseFourierTransform | Residue | SeriesCoefficient)[___];
+
 clip[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n] <> " …", s];
 
 run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
@@ -98,6 +102,16 @@ run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <
               "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
           result === $memoryOut,
             <|"ok" -> False, "error" -> "It needed more than 2 GB of memory and was stopped.", "messages" -> {}|>,
+          (* k_E is a pattern in Wolfram Language, not a variable: whatever it is in comes back as it went in. *)
+          !FreeQ[result, _Pattern | _Blank],
+            <|"ok" -> False, "error" -> "The code uses an underscore in a name, such as k_E: in Wolfram Language that " <>
+              "makes a pattern, not a variable, so nothing was worked out. Name it without one, such as kE, and run it again.",
+              "messages" -> {}|>,
+          MatchQ[result, $unevaluated | ConditionalExpression[$unevaluated, _]],
+            <|"ok" -> False, "error" -> "Wolfram couldn't work this out: it came back unchanged as " <>
+              clip[ToString[result, InputForm], 300] <> ". Check the code, or give assumptions, and run it again; " <>
+              "don't present this as a result.",
+              "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
           !FreeQ[result, _Graphics | _Graphics3D | _Graph | _Image | _Legended],
             <|"ok" -> False, "error" -> "The result is a picture; this host returns only formulas and values for now.",
               "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
@@ -165,4 +179,7 @@ log["Manicule's Wolfram host is listening on ", $address, " (", $Version, ")"];
 $stopping = False;
 While[!$stopping && AbsoluteTime[] - $lastActive < 60 $idleMinutes, Pause[0.1]];
 If[!$stopping, log["No runs for ", $idleMinutes, " minutes: stopping."]];
+(* Lets the answer to a stop request go out, and closes the listener before the kernel goes. *)
+Pause[0.3];
+Quiet[DeleteObject[listener]];
 Exit[0];

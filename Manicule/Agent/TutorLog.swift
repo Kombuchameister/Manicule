@@ -16,15 +16,20 @@ enum TutorLog {
         return formatter
     }()
 
-    /// What was said, asked or written, for a log line: the text itself, cut to `limit`, in a debug build; only how long
-    /// it is in a release build, so the log on someone's device never holds their conversations or notes.
+    /// What was said, asked or written, for a log line: the text itself, cut to `limit`, in a debug build or the
+    /// development app installed beside Manicule; only how long it is in Manicule itself, so the log on someone's
+    /// device never holds their conversations or notes.
     nonisolated static func quote(_ text: some StringProtocol, limit: Int) -> String {
-        #if DEBUG
-        String(text.prefix(limit))
-        #else
-        "(\(text.count) characters)"
-        #endif
+        quotesText ? String(text.prefix(limit)) : "(\(text.count) characters)"
     }
+
+    nonisolated static let quotesText: Bool = {
+        #if DEBUG
+        true
+        #else
+        Bundle.main.bundleIdentifier?.hasPrefix("com.freyphilipp.dev.") == true
+        #endif
+    }()
 
     static func write(_ message: String) {
         guard let url else { return }

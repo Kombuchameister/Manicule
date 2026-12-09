@@ -192,6 +192,16 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private var itemHoldIsFinger = false
     private lazy var tapeTap = UITapGestureRecognizer(target: self, action: #selector(tappedTape))
     private lazy var wolframTap = UITapGestureRecognizer(target: self, action: #selector(tappedWolframFlag))
+    /// The Pencil set down on a Wolfram flag lifts its ink at once, so the tap that shows the code leaves no dot.
+    private lazy var wolframFlagGuard: TouchDownGuard = {
+        let guarded = TouchDownGuard()
+        guarded.touchedDown = { [weak self] touch in
+            guard let self, self.replay == nil, self.textOverlay == nil,
+                  let source = self.wolframCode(at: touch.location(in: self.scrollView)), let page = source.item?.pageID else { return }
+            self.dropDot(onPage: page)
+        }
+        return guarded
+    }()
     private lazy var fingerTaps: [(tap: FingerTap, recognizer: UITapGestureRecognizer)] = FingerTap.allCases.map { tap in
         let recognizer = UITapGestureRecognizer(target: self, action: #selector(fingersTapped))
         recognizer.numberOfTapsRequired = tap.taps
@@ -313,6 +323,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             recognizer.delegate = self
             scrollView.addGestureRecognizer(recognizer)
         }
+        scrollView.addGestureRecognizer(wolframFlagGuard)
         strokeHold.onTouchDown = { [weak self] in self?.session.onTouchDown?() }
         strokeHold.fingersDraw = { [weak self] in self?.effectivePolicy == .anyInput }
         strokeHold.onPencilDown = { FingerDrawHint.pencilTouched() }
@@ -1868,6 +1879,15 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
+    /// Lets go of the touches the named recognisers in `view` and under it were following.
+    private static func cancel(_ names: Set<String>, in view: UIView) {
+        for recognizer in view.gestureRecognizers ?? [] where recognizer.isEnabled && recognizer.name.map(names.contains) == true {
+            recognizer.isEnabled = false
+            recognizer.isEnabled = true
+        }
+        for subview in view.subviews { cancel(names, in: subview) }
+    }
+
     private func dropDot(onPage id: UUID) {
         for canvas in canvases[id]?.both ?? [] where canvas.drawingGestureRecognizer.isEnabled {
             canvas.drawingGestureRecognizer.isEnabled = false
@@ -1883,12 +1903,18 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let object = ItemClipboard.hasItem, ink = !object && InkClipboard.hasInk
         guard object || ink ? pasteTarget(at: point)?.pageID == id : InkClipboard.pasteboard.hasImages else { return }
         dropDot(onPage: id)
-        for canvas in canvases[id]?.both ?? [] { LoneFingerHoldGuard.cancelHolds(in: canvas) }
+        for canvas in canvases[id]?.both ?? [] {
+            LoneFingerHoldGuard.cancelHolds(in: canvas)
+            // Nor does lifting the finger open PencilKit's Select All and Insert Space over the card.
+            Self.cancel(ShapeTapGuard.guardedNames, in: canvas)
+        }
         if lassoTap.isEnabled {
             lassoTap.isEnabled = false
             lassoTap.isEnabled = true
         }
-        session.inkMenu = InkMenu(rect: CGRect(origin: gesture.location(in: view), size: .zero), pastePoint: point, picture: !ink && !object, object: object)
+        // The card opens over the fingertip, clear of the finger and the hand under it.
+        let finger = gesture.location(in: view)
+        session.inkMenu = InkMenu(rect: CGRect(x: finger.x - 44, y: finger.y - 44, width: 88, height: 88), pastePoint: point, picture: !ink && !object, object: object)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 

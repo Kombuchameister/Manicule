@@ -119,6 +119,8 @@ private struct PanelAsk: Equatable {
 struct PanelPresenter<Panel: View>: ViewModifier {
     @Binding var isPresented: Bool
     var beside = false
+    /// Over its control, centred on it, where there is room: for a card opened under a finger, which would hide one below.
+    var above = false
     /// A menu opened from a row of another closes that one with it.
     var chained = false
     /// A notice stands in the middle of the screen. Its button's work is done before its binding is put back, as an alert's is.
@@ -195,7 +197,7 @@ struct PanelPresenter<Panel: View>: ViewModifier {
 
     @ViewBuilder
     private var stage: some View {
-        if notice { NoticeStage(panel: panel) } else { PanelStage(anchor: anchor, beside: beside || opensBeside, close: close, panel: panel) }
+        if notice { NoticeStage(panel: panel) } else { PanelStage(anchor: anchor, beside: beside || opensBeside, above: above, close: close, panel: panel) }
     }
 
     private func close(then action: (() -> Void)?) {
@@ -217,6 +219,7 @@ struct PanelPresenter<Panel: View>: ViewModifier {
 private struct PanelStage<Panel: View>: View {
     let anchor: CGRect
     let beside: Bool
+    let above: Bool
     let close: (_ then: (() -> Void)?) -> Void
     @ViewBuilder var panel: () -> Panel
     @State private var shown = false
@@ -224,7 +227,7 @@ private struct PanelStage<Panel: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            PanelPlacement(anchor: place(in: proxy), beside: beside) {
+            PanelPlacement(anchor: place(in: proxy), beside: beside, above: above) {
                 panel().opacity(shown ? 1 : 0)
             }
         }
@@ -270,6 +273,7 @@ private struct NoticeStage<Panel: View>: View {
 private struct PanelPlacement: Layout {
     let anchor: CGRect
     let beside: Bool
+    var above = false
 
     private static let margin: CGFloat = 8
     private static let gap: CGFloat = 2
@@ -284,7 +288,10 @@ private struct PanelPlacement: Layout {
         let width = min(panel.sizeThatFits(.unspecified).width, bounds.width - margin * 2)
         var height = min(panel.sizeThatFits(ProposedViewSize(width: width, height: nil)).height, bounds.height - margin * 2)
         var x = anchor.minX, y = anchor.maxY + gap
-        if beside {
+        if above, anchor.minY - gap - margin >= height {
+            x = anchor.midX - width / 2
+            y = anchor.minY - gap - height
+        } else if beside {
             x = anchor.maxX - Space.x2
             if x + width > bounds.width - margin { x = anchor.minX + Space.x2 - width }
             y = anchor.minY

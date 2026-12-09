@@ -154,8 +154,10 @@ extension View {
 
 extension View {
     /// Opens a card of rows under `rect` of this view while `isPresented` is true, for a menu that no button of its own opens.
-    func cardMenu<Rows: View>(_ title: Text, isPresented: Binding<Bool>, under rect: CGRect, @ViewBuilder rows: @escaping () -> Rows) -> some View {
-        modifier(PanelPresenter(isPresented: isPresented, within: rect) {
+    /// With `above`, it opens over `rect` when there is room, as for a card opened at a finger.
+    func cardMenu<Rows: View>(_ title: Text, isPresented: Binding<Bool>, under rect: CGRect, above: Bool = false,
+                              @ViewBuilder rows: @escaping () -> Rows) -> some View {
+        modifier(PanelPresenter(isPresented: isPresented, above: above, within: rect) {
             PanelChrome(fill: .board) { title } content: { MenuRows { rows() } }
         })
     }

@@ -447,3 +447,24 @@ extension ShapeObjects {
         return (middle, CGSize(width: maxX - minX, height: maxY - minY), turn)
     }
 }
+
+/// Calls `touchedDown` as a touch lands, and never recognises: for stopping PencilKit's ink the moment the Pencil
+/// lands somewhere a tap means something else.
+final class TouchDownGuard: UIGestureRecognizer {
+    var touchedDown: ((UITouch) -> Void)?
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if (event.allTouches ?? touches).count == 1, let touch = touches.first { touchedDown?(touch) }
+        state = .failed
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}

@@ -32,7 +32,7 @@ struct InkCard: View {
         Color.clear
             .cardMenu((session.inkMenu ?? last)?.picture == true ? Text("Picture") : (session.inkMenu ?? last)?.object == true ? Text("Paste") : Text("Ink"),
                       isPresented: Binding(get: { session.inkMenu != nil }, set: { if !$0 { session.inkMenu = nil } }),
-                      under: (session.inkMenu ?? last)?.rect ?? .zero) { rows }
+                      under: (session.inkMenu ?? last)?.rect ?? .zero, above: (session.inkMenu ?? last)?.pastePoint != nil) { rows }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: session.inkMenu) { _, menu in if let menu { last = menu } }
