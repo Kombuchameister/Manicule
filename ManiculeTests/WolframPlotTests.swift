@@ -99,6 +99,28 @@ final class WolframPlotTests: XCTestCase {
         XCTAssertFalse(DeepThinker.wolframBrief.contains("no plots"))
     }
 
+    func testARerunKeepsColoursNamesAndTheUsersOwnFunctions() throws {
+        let plot = try XCTUnwrap(WolframHost.parse(answer, status: 200).plot)
+        var graph = FunctionGraph(wolfram: plot, labels: ["circle", "line"], code: "old")
+        graph.curves[0].tint = .plum
+        graph.showsGrid = false
+        graph.curves.append(FunctionGraph.Curve(expression: "x/2", tint: .moss))
+
+        let rerun = graph.replotted(plot, labels: nil, code: "new")
+        XCTAssertEqual(rerun.wolframCode, "new")
+        XCTAssertEqual(rerun.curves.map(\.expression), ["circle", "line", "x/2"], "the typed function stays, after Wolfram's")
+        XCTAssertEqual(rerun.curves.map(\.tint), [.plum, .tomato, .moss])
+        XCTAssertNil(rerun.curves[2].samples)
+        XCTAssertFalse(rerun.showsGrid)
+        XCTAssertEqual(rerun.plottable.map(\.curve.expression), ["x/2"])
+
+        XCTAssertEqual(graph.replotted(plot, labels: ["a", "b"], code: "c").curves.prefix(2).map(\.expression), ["a", "b"],
+                       "new names from the model replace the old ones")
+        // A typed function whose colour a Wolfram curve now has takes a free one.
+        graph.curves[2].tint = .tomato
+        XCTAssertNotEqual(graph.replotted(plot, labels: nil, code: "c").curves[2].tint, .tomato)
+    }
+
     func testTheWolframFlagIsLargeEnoughToSeeAndTap() {
         XCTAssertGreaterThanOrEqual(WolframFlagArt.side, 22)
         let flag = WolframFlagArt.rect(itemSize: CGSize(width: 320, height: 240))

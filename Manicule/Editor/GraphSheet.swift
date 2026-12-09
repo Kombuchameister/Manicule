@@ -76,11 +76,11 @@ struct GraphSheet: View {
                         Text(fromWolfram ? "Curves" : "Functions of x").font(.headline).foregroundStyle(Color.ink)
                         ForEach($graph.curves) { $curve in curveRow($curve) }
                         if fromWolfram {
-                            Text("Computed by Wolfram: the curves, their names and the ranges come from its code. To change them, open Wolfram Code beside the graph, edit the code and run it again.")
+                            Text("The curves Wolfram computed, their names and the ranges come from its code. To change them, open Wolfram Code beside the graph, edit the code and run it again. Functions you add here are yours to change.")
                                 .font(.footnote)
                                 .foregroundStyle(Color.textSecondary)
                                 .accessibilityIdentifier("graph.wolframNote")
-                        } else {
+                        }
                         Button {
                             let curve = FunctionGraph.Curve(expression: "", tint: graph.nextTint)
                             graph.curves.append(curve)
@@ -89,12 +89,11 @@ struct GraphSheet: View {
                             Label("Add Function", systemImage: "plus")
                         }
                         .buttonStyle(.manicule(.secondary, compact: true))
-                        .disabled(graph.curves.count >= 6)
+                        .disabled(graph.curves.filter { $0.samples == nil }.count >= 6)
                         .accessibilityIdentifier("graph.add")
                         Text("Write them as you would on paper: x^2 - 4, 2sin(3x), sqrt(x), |x|, e^(-x), ln x, f(x) = 1/x.")
                             .font(.footnote)
                             .foregroundStyle(Color.textSecondary)
-                        }
                     }
 
                     VStack(alignment: .leading, spacing: Space.x3) {
@@ -176,7 +175,8 @@ struct GraphSheet: View {
                     .maniculeField(focused: focused == curve.wrappedValue.id) { focused = curve.wrappedValue.id }
                     .accessibilityIdentifier("graph.function")
                 }
-                if graph.curves.count > 1, !self.fromWolfram {
+                // Only a function typed here can be taken out: a Wolfram curve goes only when its code changes.
+                if graph.curves.count > 1, !fromWolfram {
                     Button(role: .destructive) {
                         graph.curves.removeAll { $0.id == curve.wrappedValue.id }
                     } label: {

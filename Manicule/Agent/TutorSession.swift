@@ -1245,15 +1245,12 @@ final class TutorSession: AudioSessionUser {
             guard let index = items.firstIndex(where: { $0.id == target.itemID }) else { return }
             let old = items[index]
             if let plot = result.plot {
-                let names = labels.flatMap { $0.isEmpty ? nil : $0 } ?? old.graph?.curves.map(\.expression) ?? []
-                var graph = FunctionGraph(wolfram: plot, labels: names, code: code)
                 if let before = old.graph {
-                    graph.showsGrid = before.showsGrid
-                    for curve in graph.curves.indices where curve < before.curves.count { graph.curves[curve].tint = before.curves[curve].tint }
+                    items[index].content = .graph(before.replotted(plot, labels: labels, code: code))
                 } else {
                     items[index].size = FunctionGraph.size(aspect: plot.aspect)
+                    items[index].content = .graph(FunctionGraph(wolfram: plot, labels: labels ?? [], code: code))
                 }
-                items[index].content = .graph(graph)
             } else {
                 var box = old.text ?? AgentMark.box("", size: 24, tint: TutorSettings.keptColor)
                 box.string = "$$\(Self.wolframEquation(lhs: box.wolframFinishesLine ? nil : lhs, result: result.tex))$$"

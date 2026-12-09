@@ -85,6 +85,23 @@ struct FunctionGraph: Sendable, Hashable {
         wolframCode = code
     }
 
+    /// This graph with its Wolfram curves replaced by a new run's: they keep their colours in order and, unless `labels`
+    /// names them anew, their names. Functions the user typed in beside them are theirs, and stay; so does the grid.
+    func replotted(_ plot: WolframHost.Plot, labels: [String]?, code: String) -> FunctionGraph {
+        let computed = curves.filter { $0.samples != nil }
+        let names = labels.flatMap { $0.isEmpty ? nil : $0 } ?? computed.map(\.expression)
+        var graph = FunctionGraph(wolfram: plot, labels: names, code: code)
+        graph.showsGrid = showsGrid
+        for curve in graph.curves.indices where curve < computed.count { graph.curves[curve].tint = computed[curve].tint }
+        // A typed function takes a colour no Wolfram curve has, where one is free.
+        for typed in curves where typed.samples == nil {
+            var kept = typed
+            if graph.curves.contains(where: { $0.tint == kept.tint }) { kept.tint = graph.nextTint }
+            graph.curves.append(kept)
+        }
+        return graph
+    }
+
     /// How large a Wolfram plot is placed: the default width, and its height over width as Wolfram drew it, within reason.
     static func size(aspect: Double) -> CGSize {
         let width = defaultSize.width
