@@ -7,8 +7,9 @@ import XCTest
 final class AgentLayerUndoTests: XCTestCase {
     private let page = UUID()
 
+    /// The notebook's own undo manager, which drops steps from targets it doesn't know: the marks' once went that way.
     private func layer() -> (AgentLayer, UndoManager) {
-        let layer = AgentLayer(), undo = UndoManager()
+        let layer = AgentLayer(), undo = DocumentUndoManager()
         undo.groupsByEvent = false
         layer.undoManager = undo
         return (layer, undo)
