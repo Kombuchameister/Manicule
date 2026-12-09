@@ -6,5 +6,8 @@ ICLOUD_CONTAINER = iCloud.$(BUNDLE_ID_PREFIX).Manicule
 APP_ENTITLEMENTS = Config/Manicule-iCloud.entitlements
 MAC_APP_ENTITLEMENTS = Config/Manicule-iCloud-Mac.entitlements
 APP_CODE_SIGN_STYLE = Automatic
+// The name under the icon. A second copy of the app on the same device (a development build) sets its own here and
+// its own BUNDLE_ID_PREFIX in Signing.local.xcconfig, so it installs beside the everyday one.
+APP_DISPLAY_NAME = Manicule
 
 #include? "Signing.local.xcconfig"
