@@ -60,10 +60,20 @@ parseError[code_String] := With[{n = SyntaxLength[code], length = StringLength[c
     "The code doesn't parse as Wolfram Language: it stops making sense at character " <> ToString[n + 1] <> " of " <>
       ToString[length] <> ", after \"" <> StringTake[code, {Max[1, n - 20], Max[1, n]}] <> "\"."]];
 
+(* A variable named after a Greek letter, such as Lambda or alpha, is set as that letter: TeXForm would spell it out. *)
+$greek = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu",
+  "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"};
+greekName[name_String] := Which[
+  MemberQ[$greek, name], Capitalize[name],
+  MemberQ[$greek, Decapitalize[name]] && UpperCaseQ[StringTake[name, 1]], "Capital" <> name,
+  True, None];
+greeked[expr_] := expr /. s_Symbol /; Context[s] =!= "System`" && greekName[SymbolName[Unevaluated[s]]] =!= None :>
+  RuleCondition[ToExpression["\\[" <> greekName[SymbolName[Unevaluated[s]]] <> "]"]];
+
 (* TeX for a result. A result that holds only under conditions is shown with them, not in TeXForm's box. *)
 texOf[ConditionalExpression[value_, condition_]] :=
-  ToString[TeXForm[value]] <> "\\quad \\text{for } " <> ToString[TeXForm[condition]];
-texOf[result_] := ToString[TeXForm[result]];
+  ToString[TeXForm[greeked[value]]] <> "\\quad \\text{for } " <> ToString[TeXForm[greeked[condition]]];
+texOf[result_] := ToString[TeXForm[greeked[result]]];
 
 clip[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n] <> " …", s];
 
@@ -104,7 +114,6 @@ run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <
 ];
 
 handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, headers, auth, body, code, answer},
-  $lastActive = AbsoluteTime[];
   text = ByteArrayToString[request, "ISO8859-1"];
   split = First[StringPosition[text, "\r\n\r\n", 1], {}];
   lines = StringSplit[StringTake[text, split[[1]] - 1], "\r\n"];
@@ -115,14 +124,19 @@ handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, 
     log["refused ", method, " ", path, ": wrong or missing token"];
     Return[respond[socket, 401, <|"ok" -> False, "error" -> "Wrong or missing token."|>]]];
   Which[
+    (* The app asks often while a session runs, to show whether the host is up; that alone doesn't keep it running. *)
     method === "GET" && path === "/health",
-      log["health check: answered"];
-      respond[socket, 200, <|"ok" -> True, "version" -> $Version|>],
+      respond[socket, 200, <|"ok" -> True, "version" -> $Version, "idleMinutes" -> $idleMinutes|>],
+    method === "POST" && path === "/stop",
+      log["Asked to stop."];
+      respond[socket, 200, <|"ok" -> True|>];
+      $stopping = True,
     method === "POST" && path === "/run",
       body = Quiet @ Check[ImportByteArray[request[[split[[2]] + 1 ;;]], "RawJSON"], $Failed];
       code = If[AssociationQ[body], Lookup[body, "code", Missing[]], Missing[]];
       If[!StringQ[code] || StringTrim[code] === "",
         respond[socket, 400, <|"ok" -> False, "error" -> "Send JSON with the code in \"code\"."|>],
+        $lastActive = AbsoluteTime[];
         log["run: ", clip[StringReplace[code, "\n" -> " "], 120]];
         answer = run[code];
         log[If[answer["ok"], "  -> " <> clip[answer["text"], 120], "  x " <> answer["error"]]];
@@ -148,6 +162,7 @@ received[event_Association] := Module[{socket = event["SourceSocket"], data, tex
 listener = SocketListen[$address, received, HandlerFunctionsKeys -> {"SourceSocket", "DataByteArray"}];
 If[Head[listener] =!= SocketListener, log["Couldn't listen on ", $address]; Exit[1]];
 log["Manicule's Wolfram host is listening on ", $address, " (", $Version, ")"];
-While[AbsoluteTime[] - $lastActive < 60 $idleMinutes, Pause[0.1]];
-log["No requests for ", $idleMinutes, " minutes: stopping."];
+$stopping = False;
+While[!$stopping && AbsoluteTime[] - $lastActive < 60 $idleMinutes, Pause[0.1]];
+If[!$stopping, log["No runs for ", $idleMinutes, " minutes: stopping."]];
 Exit[0];

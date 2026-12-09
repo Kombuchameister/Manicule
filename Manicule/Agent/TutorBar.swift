@@ -477,6 +477,8 @@ struct AssistantPanel: View {
                     Button { UIPasteboard.general.string = line.text } label: { Label("Copy TeX", systemImage: "doc.on.doc") }
                     if let code = line.code {
                         Button { wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id) } label: { Label("Show the Wolfram Code", systemImage: "function") }
+                        Button { tutor.addWolframLineToNote(line.id) } label: { Label("Add to Note", systemImage: "square.and.arrow.down") }
+                            .accessibilityIdentifier("assistant.wolframToNote")
                     }
                 }
                 .accessibilityLabel(Text(line.text))

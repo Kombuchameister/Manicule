@@ -87,4 +87,32 @@ final class WolframHostTests: XCTestCase {
         XCTAssertTrue(WolframHost.isNotRunning(URLError(.cannotConnectToHost)))
         XCTAssertFalse(WolframHost.isNotRunning(URLError(.timedOut)), "a run that timed out is still running on the host")
     }
+
+    func testADisplayedFormulaKeepsItsFullSizeUnlessPunctuationFollows() {
+        XCTAssertTrue(TextBox.isPunctuated(after: 0, in: "  ."))
+        XCTAssertTrue(TextBox.isPunctuated(after: 0, in: ","))
+        XCTAssertFalse(TextBox.isPunctuated(after: 0, in: ""))
+        XCTAssertFalse(TextBox.isPunctuated(after: 0, in: " and"))
+        var box = TextBox(string: "$$\\frac{\\sqrt{\\pi}}{\\sqrt{a}}$$")
+        box.fontSize = 60
+        let natural = box.naturalWidth(limit: 900)
+        XCTAssertEqual(box.height(width: natural + 4), box.height(width: 900), accuracy: 0.5, "sized to itself, it isn't shrunk")
+    }
+
+    func testAThingOnThePageIsCopiedAndPastedAsANewOne() throws {
+        let saved = InkClipboard.pasteboard
+        InkClipboard.pasteboard = UIPasteboard.withUniqueName()
+        defer { InkClipboard.pasteboard = saved }
+        var box = TextBox(string: "$$x^2$$")
+        box.wolframCode = "x^2"
+        let item = PageItem(content: .text(box), center: CGPoint(x: 50, y: 60), size: CGSize(width: 40, height: 30))
+        XCTAssertFalse(ItemClipboard.hasItem)
+        XCTAssertTrue(ItemClipboard.copy(item))
+        XCTAssertTrue(ItemClipboard.hasItem)
+        XCTAssertEqual(InkClipboard.pasteboard.string, "$$x^2$$", "other apps get its words")
+        let pasted = try XCTUnwrap(ItemClipboard.item())
+        XCTAssertNotEqual(pasted.id, item.id)
+        XCTAssertEqual(pasted.text?.wolframCode, "x^2")
+        XCTAssertEqual(pasted.size, item.size)
+    }
 }

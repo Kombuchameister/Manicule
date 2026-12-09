@@ -27,8 +27,8 @@ final class TutorSession: AudioSessionUser {
         var lhs: String? = nil
     }
 
-    /// Whether the assistant has run_wolfram. A session starts with it off; the chip turns it on, starting the host on
-    /// the Mac when it has stopped.
+    /// Whether the Wolfram host on the Mac is running, which is when the assistant has run_wolfram. The chip starts or
+    /// stops it; it also starts when a run or the code window needs it, and stops itself when idle.
     enum WolframStatus: Equatable {
         case notSetUp, off, starting, available, unavailable
     }
@@ -287,19 +287,52 @@ final class TutorSession: AudioSessionUser {
         reconnects = 0
         sentKey = nil
         frame = nil
-        // Each session starts without Wolfram, unless it resumes one that had it, or the user handed it Wolfram code.
+        // The chip shows whether the host is running; code handed over before the session starts it.
         if !WolframHost.isSetUp {
             wolfram = .notSetUp
         } else if wantsWolfram {
             wantsWolfram = false
             await setWolfram(true)
-        } else if !resumingEarlier || wolfram != .available {
-            wolfram = .off
+        } else {
+            wolfram = await WolframHost.problem() == nil ? .available : .off
         }
         connect()
+        watchWolfram()
     }
 
-    /// The chip: turns Wolfram on, starting the host if needed, or off again.
+    /// How often a running session asks whether the host is up, so the chip follows it.
+    static let wolframCheckInterval: Duration = .seconds(15)
+    @ObservationIgnored private var wolframWatch: Task<Void, Never>?
+
+    /// While the session runs, keeps the chip in step with the host, which may start for the code window or stop when idle.
+    private func watchWolfram() {
+        wolframWatch?.cancel()
+        guard WolframHost.isSetUp else { return }
+        wolframWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.wolframCheckInterval)
+                guard let self, !Task.isCancelled, self.isActive else { return }
+                // A change reconnects; not while the assistant is answering.
+                if self.state == .listening, self.work == .none { await self.refreshWolfram() }
+            }
+        }
+    }
+
+    /// Asks whether the host is up, without starting it, and gives or takes run_wolfram to match.
+    func refreshWolfram() async {
+        guard WolframHost.isSetUp else { wolfram = .notSetUp; return reconnectForWolfram() }
+        guard wolfram != .starting else { return }
+        let up = await WolframHost.problem() == nil
+        guard wolfram != .starting else { return }
+        let now: WolframStatus = up ? .available : (wolfram == .unavailable ? .unavailable : .off)
+        guard now != wolfram else { return }
+        wolfram = now
+        if up { wolframProblem = nil }
+        TutorLog.write(up ? "Wolfram host is running." : "Wolfram host has stopped.")
+        reconnectForWolfram()
+    }
+
+    /// The chip: starts the host, or stops it.
     func toggleWolfram() async {
         guard wolfram != .starting else { return }
         await setWolfram(wolfram != .available)
@@ -311,9 +344,10 @@ final class TutorSession: AudioSessionUser {
     func setWolfram(_ on: Bool) async {
         guard WolframHost.isSetUp else { wolfram = .notSetUp; return reconnectForWolfram() }
         guard on else {
+            await WolframHost.stop()
             wolfram = .off
             wolframProblem = nil
-            TutorLog.write("Wolfram turned off.")
+            TutorLog.write("Wolfram host stopped from the chip.")
             return reconnectForWolfram()
         }
         wolfram = .starting
@@ -337,13 +371,15 @@ final class TutorSession: AudioSessionUser {
         }
         resumeHandle = nil
         carryOver = true
-        show(notice: wolfram == .available ? String(localized: "Wolfram is available") : String(localized: "Wolfram isn't available"))
+        show(notice: wolfram == .available ? String(localized: "Wolfram is running") : String(localized: "Wolfram has stopped"))
         reconnect()
     }
 
     func stop() {
         guard state != .off else { return }
         pendingContext = nil
+        wolframWatch?.cancel()
+        wolframWatch = nil
         let wasActive = isActive
         watcher?.cancel()
         watcher = nil
@@ -1034,7 +1070,21 @@ final class TutorSession: AudioSessionUser {
         } else {
             throw WolframRerunError.gone
         }
+        // The run may have started the host: the chip and the assistant's tools follow.
+        if isActive, wolfram != .available { await refreshWolfram() }
         return result.messages
+    }
+
+    /// Puts a result from the panel on the page showing, as a box that keeps its code, like one the assistant placed.
+    func addWolframLineToNote(_ id: UUID) {
+        guard let line = lines.first(where: { $0.id == id }), let code = line.code, !document.isReadOnly else { return }
+        var tex = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tex.hasPrefix("$$"), tex.hasSuffix("$$"), tex.count >= 4 { tex = String(tex.dropFirst(2).dropLast(2)) }
+        var box = AgentMark.box("$$\(tex)$$", size: 24, tint: TutorSettings.keptColor)
+        box.wolframCode = code
+        box.wolframLHS = line.lhs
+        let width = box.naturalWidth(limit: 700) + 4
+        editor.addItem(.text(box), size: CGSize(width: width, height: box.height(width: width)), actionName: String(localized: "Add Wolfram Result"))
     }
 
     /// Hands a Wolfram result's code to the assistant, so the user can ask for changes by voice. Starts a session when
@@ -1961,7 +2011,10 @@ final class TutorSession: AudioSessionUser {
 
     /// Added while the Wolfram host answers.
     static let wolframInstructions = """
-    Wolfram is available: run_wolfram computes with the Wolfram Engine on the user's Mac. It is a calculator for results, \
+    Wolfram is available: run_wolfram computes with the Wolfram Engine on the user's Mac. With deliver page it puts the \
+    result in the note as an object that carries its code; that is the only way a Wolfram result goes in the note. When \
+    the user wants a Wolfram result in the note, or one from your panel moved there, call run_wolfram again with deliver \
+    page; never copy a Wolfram result or its code onto the page with write_math or write_text. It is a calculator for results, \
     not the way you write maths. Use it only when the user asks for Wolfram or to have something computed or checked, or \
     when an answer needs a value worked out that you would otherwise have to calculate: an integral's or a sum's value, \
     solving an equation or a differential equation, a limit or series, simplifying under assumptions, special functions, \

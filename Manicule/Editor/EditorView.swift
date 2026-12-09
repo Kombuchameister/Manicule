@@ -1288,6 +1288,9 @@ fileprivate struct EditorContent: View {
                 arrangeButton("Duplicate", "plus.square.on.square") { session.duplicateSelection() }
             } else if isCompact, item?.text != nil || item?.link != nil || item?.assetFile != nil {
                 ManiculeMenu {
+                    if let item, ItemClipboard.canCopy(item) {
+                        Button { session.canvas?.copySelectedItem() } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    }
                     Button { session.duplicateSelection() } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
                     Button { session.moveSelection(forward: true) } label: { Label("Bring Forward", systemImage: "square.2.layers.3d.top.filled") }
                     Button { session.moveSelection(forward: false) } label: { Label("Send Backward", systemImage: "square.2.layers.3d.bottom.filled") }
@@ -1295,6 +1298,10 @@ fileprivate struct EditorContent: View {
                     Label("More", systemImage: "ellipsis")
                 }
             } else {
+                if let item, ItemClipboard.canCopy(item) {
+                    arrangeButton("Copy", "doc.on.doc") { session.canvas?.copySelectedItem() }
+                        .accessibilityIdentifier("editor.arrange.copy")
+                }
                 arrangeButton("Duplicate", "plus.square.on.square") { session.duplicateSelection() }
                 arrangeButton("Bring Forward", "square.2.layers.3d.top.filled") { session.moveSelection(forward: true) }
                 arrangeButton("Send Backward", "square.2.layers.3d.bottom.filled") { session.moveSelection(forward: false) }

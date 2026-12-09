@@ -105,6 +105,13 @@ enum WolframHost {
         return last ?? String(localized: "The host didn't start in time.")
     }
 
+    /// Asks the host to stop now, freeing its kernel. Nothing happens when it isn't running.
+    static func stop() async {
+        guard var request = request("stop", timeout: 4) else { return }
+        request.httpMethod = "POST"
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
     /// The wake listener's address: the host's own, one port lower.
     static func wakeURL(for address: URL) -> URL? {
         guard var parts = URLComponents(url: address, resolvingAgainstBaseURL: false) else { return nil }

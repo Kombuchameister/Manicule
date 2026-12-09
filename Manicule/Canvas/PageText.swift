@@ -274,8 +274,10 @@ extension TextBox {
                 text.replaceCharacters(in: range, with: "$")
             } else if let math = MathFormula(run.source, size: size, display: run.display, textFont: font) {
                 var look = text.attributes(at: range.location, effectiveRange: nil)
-                // A displayed equation leaves room for the full stop or comma that usually follows it.
-                let fit = room.map { min(1, max($0 - (run.display ? font.pointSize * 0.6 : 0), 1) / math.width) } ?? 1
+                // A displayed equation leaves room for the full stop or comma that follows it, when one does: one
+                // standing alone, as in a box of formulas sized to them, keeps its full size.
+                let punctuated = run.display && Self.isPunctuated(after: NSMaxRange(range), in: text.string as NSString)
+                let fit = room.map { min(1, max($0 - (punctuated ? font.pointSize * 0.6 : 0), 1) / math.width) } ?? 1
                 let stand = NSTextAttachment()
                 stand.image = UIImage()
                 stand.bounds = CGRect(x: 0, y: -math.descent * fit, width: math.width * fit, height: (math.ascent + math.descent) * fit)
@@ -290,6 +292,17 @@ extension TextBox {
             shift += range.length - 1
         }
         return formulas
+    }
+
+    /// Whether a full stop, comma, semicolon or colon follows on the same line, past any spaces.
+    static func isPunctuated(after location: Int, in text: NSString) -> Bool {
+        var index = location
+        while index < text.length {
+            let unit = text.character(at: index)
+            if unit == 32 || unit == 9 || unit == 0xA0 { index += 1; continue }
+            return [46, 44, 59, 58].contains(unit)
+        }
+        return false
     }
 
     /// Centres the paragraph holding the formula at `location` when the formula is all there is on it besides punctuation.

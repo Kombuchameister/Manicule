@@ -183,16 +183,16 @@ struct WolframStatusChip: View {
         .help(Text(help))
         .accessibilityLabel(Text(help))
         .accessibilityValue(Text(status == .unavailable ? problem ?? "" : ""))
-        .accessibilityHint(Text(status == .available ? "Turns Wolfram off." : "Starts Wolfram on your Mac and lets the assistant use it."))
+        .accessibilityHint(Text(status == .available ? "Stops Wolfram on your Mac." : "Starts Wolfram on your Mac and lets the assistant use it."))
         .accessibilityAddTraits(status == .available ? .isSelected : [])
         .accessibilityIdentifier("assistant.wolfram")
     }
 
     private var help: LocalizedStringKey {
         switch status {
-        case .available: "Wolfram is on"
+        case .available: "Wolfram is running on your Mac"
         case .starting: "Starting Wolfram on your Mac"
-        case .off: "Wolfram is off"
+        case .off: "Wolfram isn't running"
         case .unavailable, .notSetUp: "Wolfram isn't available"
         }
     }

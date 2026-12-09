@@ -1880,15 +1880,15 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         guard itemHoldIsFinger, textView == nil, bakedScale > 0 else { return }
         let point = stackPoint(gesture)
         guard let id = stackFrames.first(where: { $0.value.contains(point) })?.key else { return }
-        let ink = InkClipboard.hasInk
-        guard ink ? pasteTarget(at: point)?.pageID == id : InkClipboard.pasteboard.hasImages else { return }
+        let object = ItemClipboard.hasItem, ink = !object && InkClipboard.hasInk
+        guard object || ink ? pasteTarget(at: point)?.pageID == id : InkClipboard.pasteboard.hasImages else { return }
         dropDot(onPage: id)
         for canvas in canvases[id]?.both ?? [] { LoneFingerHoldGuard.cancelHolds(in: canvas) }
         if lassoTap.isEnabled {
             lassoTap.isEnabled = false
             lassoTap.isEnabled = true
         }
-        session.inkMenu = InkMenu(rect: CGRect(origin: gesture.location(in: view), size: .zero), pastePoint: point, picture: !ink)
+        session.inkMenu = InkMenu(rect: CGRect(origin: gesture.location(in: view), size: .zero), pastePoint: point, picture: !ink && !object, object: object)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -2205,14 +2205,15 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)) { return !isModalShowing && (canPasteInk || canDraw && UIPasteboard.general.hasImages) }
-        if action == #selector(copy(_:)) { return (textSelection != nil || !inkSelection.isEmpty) && !isModalShowing }
+        if action == #selector(paste(_:)) { return !isModalShowing && (canPasteItem || canPasteInk || canDraw && UIPasteboard.general.hasImages) }
+        if action == #selector(copy(_:)) { return (textSelection != nil || !inkSelection.isEmpty || copyableSelection != nil) && !isModalShowing }
         if action == #selector(cut(_:)) { return !inkSelection.isEmpty && !document.isReadOnly && !isModalShowing }
         return super.canPerformAction(action, withSender: sender)
     }
 
     override func copy(_ sender: Any?) {
         if !inkSelection.isEmpty { return copyInkSelection() }
+        if copySelectedItem() { return }
         guard let text = textSelection?.selection.text else { return }
         UIPasteboard.general.string = text
         AccessibilityNotification.Announcement(String(localized: "Copied")).post()
@@ -2222,6 +2223,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// Copied ink comes with a picture of itself for other apps; here it is pasted as ink.
     override func paste(_ sender: Any?) {
+        if pasteItem() { return }
         if pasteInk() { return }
         guard canDraw, let images = UIPasteboard.general.images, !images.isEmpty else { return }
         place(images, onPage: nil, at: nil)
@@ -3849,6 +3851,36 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     var canPasteInk: Bool { pasteTarget(at: nil) != nil && InkClipboard.hasInk }
+    var canPasteItem: Bool { pasteTarget(at: nil) != nil && ItemClipboard.hasItem }
+
+    /// The selected thing, when it can go on the clipboard.
+    private var copyableSelection: PageItem? {
+        selectedItem().map(\.item).flatMap { ItemClipboard.canCopy($0) ? $0 : nil }
+    }
+
+    /// Puts the selected thing on the clipboard; false when nothing that can be copied is selected.
+    @discardableResult
+    func copySelectedItem() -> Bool {
+        guard let item = copyableSelection, ItemClipboard.copy(item) else { return false }
+        AccessibilityNotification.Announcement(String(localized: "Copied")).post()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        return true
+    }
+
+    /// Pastes a copied thing with its middle at a point of the stack, or in the middle of what shows of the page, and
+    /// selects it, as one undo step.
+    @discardableResult
+    func pasteItem(at point: CGPoint? = nil) -> Bool {
+        guard let target = pasteTarget(at: point), var item = ItemClipboard.item() else { return false }
+        let frame = layout.frames[target.index]
+        let center = point.map { CGPoint(x: $0.x - frame.minX, y: $0.y - frame.minY) } ?? visibleCenter(ofPage: target.index)
+            ?? CGPoint(x: frame.width / 2, y: frame.height / 2)
+        let size = pages[target.index].size
+        item.center = CGPoint(x: min(max(center.x, 0), size.width), y: min(max(center.y, 0), size.height))
+        document.updateItems(onPage: target.pageID, actionName: String(localized: "Paste")) { $0.append(item) }
+        select(ItemSelection(pageID: target.pageID, itemID: item.id))
+        return true
+    }
 
     /// VoiceOver's Paste on a page, in place of a touch on its bare paper: the ink or the picture goes in the middle of what shows of it.
     private func pasteAction(on canvas: PageCanvasView?) -> UIAccessibilityCustomAction? {

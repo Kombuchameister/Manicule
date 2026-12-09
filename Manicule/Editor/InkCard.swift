@@ -8,6 +8,8 @@ struct InkMenu: Equatable {
     var pastePoint: CGPoint?
     /// The clipboard holds a picture, not ink.
     var picture = false
+    /// The clipboard holds a thing copied off a page, such as a text box.
+    var object = false
 }
 
 /// Where a pasted picture goes: on the page that was held, or on a page of its own beside it.
@@ -28,7 +30,7 @@ struct InkCard: View {
 
     var body: some View {
         Color.clear
-            .cardMenu((session.inkMenu ?? last)?.picture == true ? Text("Picture") : Text("Ink"),
+            .cardMenu((session.inkMenu ?? last)?.picture == true ? Text("Picture") : (session.inkMenu ?? last)?.object == true ? Text("Paste") : Text("Ink"),
                       isPresented: Binding(get: { session.inkMenu != nil }, set: { if !$0 { session.inkMenu = nil } }),
                       under: (session.inkMenu ?? last)?.rect ?? .zero) { rows }
             .allowsHitTesting(false)
@@ -47,6 +49,9 @@ struct InkCard: View {
                 .accessibilityIdentifier("editor.picture.pasteBefore")
             Button { session.canvas?.pastePicture(at: point, placing: .pageAfter) } label: { Label("Paste as Page After", systemImage: "arrow.down.doc") }
                 .accessibilityIdentifier("editor.picture.pasteAfter")
+        } else if let menu = session.inkMenu ?? last, let point = menu.pastePoint, menu.object {
+            Button { session.canvas?.pasteItem(at: point) } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                .accessibilityIdentifier("editor.item.paste")
         } else if let point = (session.inkMenu ?? last)?.pastePoint {
             Button { session.canvas?.pasteInk(at: point) } label: { Label("Paste", systemImage: "doc.on.clipboard") }
                 .accessibilityIdentifier("editor.ink.paste")
