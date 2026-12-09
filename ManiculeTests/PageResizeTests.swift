@@ -157,7 +157,7 @@ final class PageResizeTests: XCTestCase {
         // Where Go to Page puts a page's top: under the safe area and a tray along the top, past half the gap above the page.
         func underTheBar() throws -> CGFloat {
             let slot = try XCTUnwrap(controller.canvas(forPage: 2)?.superview)
-            return controller.view.safeAreaInsets.top + controller.toolsObscuredTop + PageStackLayout.margin / 2 * slot.bounds.width / sheet.width
+            return controller.view.safeAreaInsets.top + controller.toolsObscuredTop + PageStackLayout.gap / 2 * slot.bounds.width / sheet.width
         }
         session.go(to: 2, animated: false)
         XCTAssertEqual(try place(of: .zero, onPage: 2, controller).y, try underTheBar(), accuracy: 1)

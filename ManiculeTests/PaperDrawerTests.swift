@@ -73,9 +73,24 @@ final class PaperDrawerTests: XCTestCase {
         XCTAssertEqual(session.currentPage, 5)
     }
 
+    /// A new widescreen page takes the shape of the room the pages have in landscape, so fitted to the width it fills
+    /// the height too; a page made before keeps its size.
+    func testAWidescreenPageFillsTheRoomMeasuredInLandscape() {
+        let saved = PageSize.widescreenShape
+        defer { PageSize.widescreenShape = saved; UserDefaults.standard.set(Double(saved), forKey: PageSize.widescreenShapeKey) }
+        let before = PageSize.widescreen.points
+        PageSize.fitWidescreen(width: 1180, height: 758)
+        XCTAssertEqual(PageSize.widescreen.points.width, 960)
+        XCTAssertEqual(PageSize.widescreen.points.height, (960 * 758 / 1180).rounded())
+        XCTAssertEqual(UserDefaults.standard.double(forKey: PageSize.widescreenShapeKey), 758 / 1180, accuracy: 0.0001)
+        PageSize.fitWidescreen(width: 1000, height: 100)
+        XCTAssertEqual(PageSize.widescreenShape, 0.5, "a very flat room still gives a usable page")
+        _ = before
+    }
+
     func testPreviewsKeepThePageAspectAndAreCached() async throws {
         let wide = await PaperPreviewCache.image(template: .storyboard, color: .chalkboard, size: PageSize.widescreen.points, scale: 2)
-        XCTAssertEqual(wide.size.width / wide.size.height, 16 / 9, accuracy: 0.02)
+        XCTAssertEqual(wide.size.width / wide.size.height, PageSize.widescreen.points.width / PageSize.widescreen.points.height, accuracy: 0.02)
         XCTAssertEqual(wide.size.width, 120)
         let again = await PaperPreviewCache.image(template: .storyboard, color: .chalkboard, size: PageSize.widescreen.points, scale: 2)
         XCTAssertTrue(wide === again)

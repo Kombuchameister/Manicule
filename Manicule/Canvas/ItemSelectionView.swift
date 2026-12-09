@@ -195,16 +195,17 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    /// The item with its centre kept on the page.
-    private func keptOnPage(_ changed: PageItem) -> PageItem {
+    /// The item with its centre kept on the page; dragged, only across it, since the pages are stacked one below
+    /// another and it may go on to the page above or below (where it lands is settled when it's let go).
+    private func keptOnPage(_ changed: PageItem, upAndDown: Bool = false) -> PageItem {
         var changed = changed
         changed.center.x = min(max(changed.center.x, 0), pageSize.width)
-        changed.center.y = min(max(changed.center.y, 0), pageSize.height)
+        if !upAndDown { changed.center.y = min(max(changed.center.y, 0), pageSize.height) }
         return changed
     }
 
-    private func report(_ changed: PageItem, state: UIGestureRecognizer.State) {
-        let changed = keptOnPage(changed)
+    private func report(_ changed: PageItem, state: UIGestureRecognizer.State, upAndDown: Bool = false) {
+        let changed = keptOnPage(changed, upAndDown: upAndDown)
         let others = (recognizers + [handlePan, turnPan] + grips.map(\.pan)).contains { $0.state == .began || $0.state == .changed }
         switch state {
         case .changed:
@@ -254,7 +255,7 @@ final class ItemSelectionView: UIView, UIGestureRecognizerDelegate {
         guard let base else { return }
         let moved = gesture.translation(in: superview)
         gesture.setTranslation(.zero, in: superview)
-        report(composed(from: base, translation: CGPoint(x: moved.x / max(scale, 0.01), y: moved.y / max(scale, 0.01))), state: gesture.state)
+        report(composed(from: base, translation: CGPoint(x: moved.x / max(scale, 0.01), y: moved.y / max(scale, 0.01))), state: gesture.state, upAndDown: true)
     }
 
     @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {

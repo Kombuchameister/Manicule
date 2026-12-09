@@ -194,5 +194,9 @@ final class PageItemTests: XCTestCase {
         item.center = CGPoint(x: 300, y: -60)
         XCTAssertEqual(PageStackController.landing(of: item, from: second, frames: frames)?.0, first)
         XCTAssertNil(PageStackController.landing(of: item, from: UUID(), frames: frames))
+        item.center = CGPoint(x: 300, y: 1700)
+        let pastTheEnd = try XCTUnwrap(PageStackController.landing(of: item, from: second, frames: frames))
+        XCTAssertEqual(pastTheEnd.0, second)
+        XCTAssertEqual(pastTheEnd.1.center, CGPoint(x: 300, y: 800), "past the last page, it stays at its foot")
     }
 }

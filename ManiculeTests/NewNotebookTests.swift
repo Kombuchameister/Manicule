@@ -5,7 +5,7 @@ import XCTest
 final class NewNotebookTests: XCTestCase {
     private let id = UUID(uuidString: "3F2504E0-4F89-11D3-9A0C-0305E82C3301")!
 
-    func testEveryStarterHasADistinctTitleAndValidValues() {
+    func testEveryStarterHasADistinctTitleAndValidValues() throws {
         let titles = NotebookStarter.allCases.map(\.title)
         XCTAssertEqual(Set(titles).count, titles.count)
         for starter in NotebookStarter.allCases {
@@ -23,7 +23,9 @@ final class NewNotebookTests: XCTestCase {
         XCTAssertEqual(NotebookStarter.planner.template, .weekPlanner)
         XCTAssertEqual(NotebookStarter.music.spec(for: id).cloth, .oxblood)
         XCTAssertEqual(NotebookStarter.plain.spec(for: id).cloth, .seeded(by: id))
-        XCTAssertEqual(NotebookStarter.plain.notebookTitle, "Untitled Notebook")
+        XCTAssertEqual(NotebookStarter.plain.notebookTitle, NotebookStarter.datedTitle())
+        let day = try XCTUnwrap(Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 12)))
+        XCTAssertEqual(NotebookStarter.datedTitle(day, locale: Locale(identifier: "en_AU")), "Note 10 Dec 2026")
     }
 
     func testAPairOfInksIsJoinedInTheLanguageItIsSaidIn() throws {

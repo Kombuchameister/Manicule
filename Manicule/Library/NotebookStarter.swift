@@ -18,8 +18,13 @@ enum NotebookStarter: String, CaseIterable, Identifiable {
         }
     }
 
-    /// What a notebook made from this starter is called until it's given a title.
-    var notebookTitle: String { self == .plain ? String(localized: "Untitled Notebook") : title }
+    /// What a notebook made from this starter is called until it's given a title: a plain one by the day it was
+    /// started, as in Notability, such as "Note 10 Dec 2026".
+    var notebookTitle: String { self == .plain ? Self.datedTitle() : title }
+
+    static func datedTitle(_ date: Date = .now, locale: Locale = .current) -> String {
+        String(localized: "Note \(date.formatted(Date.FormatStyle(locale: locale).day().month(.abbreviated).year()))")
+    }
 
     var template: PaperTemplate {
         switch self {

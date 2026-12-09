@@ -5,6 +5,9 @@ import UIKit
 /// In single flow one page is laid out alone the same way, and the others wait their turn.
 struct PageStackLayout {
     static let margin: CGFloat = 16
+    /// Between one page and the next: none, so they read as one long sheet, the hairline round each page marking where
+    /// one ends. The margin stays round the stack.
+    static let gap: CGFloat = 0
 
     private(set) var frames: [CGRect] = []
     private(set) var size = CGSize(width: 1, height: 1)
@@ -28,11 +31,11 @@ struct PageStackLayout {
         var y = Self.margin
         let stacked = shown.map { page in
             let size = page.isBoard ? CGSize(width: sheet, height: (sheet * Whiteboard.shownSize.height / Whiteboard.shownSize.width).rounded()) : page.size
-            defer { y += size.height + Self.margin }
+            defer { y += size.height + Self.gap }
             return CGRect(x: ((width - size.width) / 2).rounded(), y: y, width: size.width, height: size.height)
         }
         frames = self.single.map { single in pages.indices.map { $0 == single ? stacked[0] : .zero } } ?? stacked
-        size = CGSize(width: width, height: max(y, 1))
+        size = CGSize(width: width, height: max(shown.isEmpty ? y : y - Self.gap + Self.margin, 1))
     }
 
     /// The widest page that has a width; a whiteboard counts as a Letter page when there is none.
@@ -51,14 +54,14 @@ struct PageStackLayout {
         return (single.map { $0 == index } ?? true) && !pages[index].isBoard
     }
 
-    /// The page at `y`, counting the gap below a page as part of it.
+    /// The page at `y`, counting half the gap below a page as part of it.
     func pageIndex(atY y: CGFloat) -> Int {
         if let alone { return alone }
         guard !frames.isEmpty else { return 0 }
         var low = 0, high = frames.count - 1
         while low < high {
             let mid = (low + high) / 2
-            if frames[mid].maxY + Self.margin / 2 < y { low = mid + 1 } else { high = mid }
+            if frames[mid].maxY + Self.gap / 2 < y { low = mid + 1 } else { high = mid }
         }
         return low
     }

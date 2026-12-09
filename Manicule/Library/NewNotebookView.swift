@@ -50,7 +50,7 @@ struct NewNotebookView: View {
         CoverSpec(style: style, cloth: cloth, inks: RisoInk.pairs[inkPair], seed: seed)
     }
 
-    private var placeholder: String { starter?.notebookTitle ?? String(localized: "Untitled Notebook") }
+    private var placeholder: String { starter?.notebookTitle ?? NotebookStarter.datedTitle() }
 
     private var displayTitle: String {
         let trimmed = title.trimmingCharacters(in: .whitespaces)

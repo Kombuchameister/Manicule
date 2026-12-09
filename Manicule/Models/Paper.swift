@@ -109,8 +109,26 @@ enum PageSize: String, Codable, CaseIterable, Identifiable {
         case .letter: CGSize(width: 612, height: 792)
         case .a4: CGSize(width: 595.28, height: 841.89)
         case .a5: CGSize(width: 419.53, height: 595.28)
-        case .widescreen: CGSize(width: 960, height: 540)
+        case .widescreen: CGSize(width: 960, height: (960 * Self.widescreenShape).rounded())
         }
+    }
+
+    static let widescreenShapeKey = "paper.widescreenShape"
+    /// A widescreen page's height over its width: that of the room the pages have in landscape on this device, so a
+    /// page fitted to the width fills the height too; 16:9 until the editor has measured it. Pages keep the size they
+    /// were made with.
+    nonisolated(unsafe) static var widescreenShape: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: widescreenShapeKey)
+        return saved > 0 ? saved : 9.0 / 16
+    }()
+
+    /// Measures the room the pages have in landscape, `width` by `height`, for new widescreen pages.
+    static func fitWidescreen(width: CGFloat, height: CGFloat) {
+        guard width > 0, height > 0 else { return }
+        let shape = min(max(height / width, 0.5), 0.8)
+        guard abs(shape - widescreenShape) > 0.002 else { return }
+        widescreenShape = shape
+        UserDefaults.standard.set(Double(shape), forKey: widescreenShapeKey)
     }
 }
 

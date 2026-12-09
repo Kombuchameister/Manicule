@@ -429,6 +429,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         super.viewDidLayoutSubviews()
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0, bounds.size != lastBounds.size else { return }
+        // A new widescreen page fills the width and the height the pages have in landscape, as in Notability.
+        if bounds.width > bounds.height { PageSize.fitWidescreen(width: max(bounds.width - trayAside * 2, bounds.width / 2), height: pageArea.height) }
         let isFirst = lastBounds == .zero
         let top = windowTop
         defer { lastTop = top }
@@ -876,7 +878,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         } else if (frame.minY...frame.maxY).contains(anchor) {
             anchor * bakedScale - scrollView.adjustedContentInset.top - line
         } else {
-            (frame.minY - PageStackLayout.margin / 2) * bakedScale - area.minY
+            (frame.minY - PageStackLayout.gap / 2) * bakedScale - area.minY
         }
         scrollView.contentOffset = clamped(CGPoint(x: frame.midX * bakedScale - area.midX, y: y))
         // A short page centred by Fit Page can sit below the line that picks the current page; it stays current until the next scroll.
@@ -903,7 +905,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     /// Where the scroll puts a page's top just under the bar.
     private func pageTopOffset(_ index: Int) -> CGFloat {
-        (layout.frames[index].minY - PageStackLayout.margin / 2) * effectiveScale - scrollView.contentInset.top
+        (layout.frames[index].minY - PageStackLayout.gap / 2) * effectiveScale - scrollView.contentInset.top
     }
 
     func scrollBy(viewportFraction: CGFloat, animated: Bool = false) {
@@ -1719,27 +1721,31 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         // being cut off there.
         liftSlot(final ? nil : slot)
         guard final else { return }
-        if let (target, moved) = Self.landing(of: item, from: selection.pageID, frames: stackFrames), target != selection.pageID {
+        let landed = Self.landing(of: item, from: selection.pageID, frames: stackFrames)
+        if let (target, moved) = landed, target != selection.pageID {
             let actionName = String(localized: "Move to Another Page")
             document.updateItems(onPage: selection.pageID, actionName: actionName) { items in items.removeAll { $0.id == item.id } }
             document.updateItems(onPage: target, actionName: actionName) { items in items.append(moved) }
             session.selection = ItemSelection(pageID: target, itemID: item.id)
             return
         }
+        let kept = landed?.1 ?? item
         document.updateItems(onPage: selection.pageID, actionName: String(localized: "Arrange")) { items in
-            if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
+            if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = kept }
         }
+        if kept != item { selectionView?.show(kept) }
     }
 
     /// The page an item dragged to `item.center` lands on, and the item placed on it: the page its middle is over, or
-    /// the nearest one. Nil when the page it came from isn't laid out.
+    /// the nearest one, with its middle kept on that page (dragged past the last page, it stays at its foot). Nil when
+    /// the page it came from isn't laid out.
     nonisolated static func landing(of item: PageItem, from pageID: UUID, frames: [UUID: CGRect]) -> (UUID, PageItem)? {
         guard let from = frames[pageID] else { return nil }
-        let middle = CGPoint(x: item.center.x + from.minX, y: item.center.y + from.minY)
         if CGRect(origin: .zero, size: from.size).contains(item.center) { return (pageID, item) }
+        let middle = CGPoint(x: item.center.x + from.minX, y: item.center.y + from.minY)
         guard let target = InkLasso.page(at: middle, frames: frames), let onto = frames[target] else { return nil }
         var moved = item
-        moved.center = CGPoint(x: middle.x - onto.minX, y: middle.y - onto.minY)
+        moved.center = CGPoint(x: min(max(middle.x - onto.minX, 0), onto.width), y: min(max(middle.y - onto.minY, 0), onto.height))
         return (target, moved)
     }
 
@@ -5199,17 +5205,18 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     /// The zoom at which the page being read fills the width the pages have, with no margin either side, and its
-    /// frame in the stack: when `zoom` is within `reach` of it, from more than halfway up from fitting the stack's
-    /// width. A whiteboard has no width to fill.
-    private func widthSnap(near zoom: CGFloat, reach: CGFloat = 1.1) -> (zoom: CGFloat, frame: CGRect)? {
+    /// frame in the stack: when `zoom` is within `reach` of it above, or anywhere between it and the stack fitted with
+    /// its margins below. A whiteboard has no width to fill.
+    private func widthSnap(near zoom: CGFloat, reach: CGFloat = 1.3) -> (zoom: CGFloat, frame: CGRect)? {
         guard layout.solo == nil, fitScale > 0 else { return nil }
         let index = currentPage
         guard layout.frames.indices.contains(index), pages.indices.contains(index), !pages[index].isBoard else { return nil }
         let frame = layout.frames[index], width = max(view.bounds.width - trayAside * 2, view.bounds.width / 2)
         guard frame.width > 0 else { return nil }
         let target = min(width / (frame.width * fitScale), maximumZoom)
-        // Halfway, as the eye judges it, between the stack fitted with its margins and the page filling the width.
-        let low = target > 1 ? sqrt(target) : target / reach
+        // Anything above the stack fitted with its margins, so that a pinch let go there still shows the margins; when
+        // the page is much narrower than the stack, from halfway, as the eye judges it, between the two.
+        let low = target > 1 ? min(sqrt(target), max(1.005, target / reach)) : target / reach
         guard zoom >= low, zoom <= target * reach else { return nil }
         return (target, frame)
     }
