@@ -24,7 +24,7 @@ ip=$(tailscale ip -4 2>/dev/null | head -1)
 mkdir -p $dest $agents
 cp $here/server.wl $here/sandbox.sb $here/start.sh $here/wake.sh $dest/
 chmod 755 $dest/start.sh $dest/wake.sh
-path=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
+agent_path=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 cat > $agents/com.manicule.wolfram-host.plist <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -33,7 +33,7 @@ cat > $agents/com.manicule.wolfram-host.plist <<PLIST
   <key>Label</key><string>com.manicule.wolfram-host</string>
   <key>ProgramArguments</key><array><string>/bin/zsh</string><string>$dest/start.sh</string></array>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>$path</string>
+    <key>PATH</key><string>$agent_path</string>
     <key>MANICULE_WOLFRAM_PORT</key><string>$port</string>
   </dict>
   <key>RunAtLoad</key><false/>
@@ -50,7 +50,7 @@ cat > $agents/com.manicule.wolfram-wake.plist <<PLIST
 <plist version="1.0"><dict>
   <key>Label</key><string>com.manicule.wolfram-wake</string>
   <key>ProgramArguments</key><array><string>/bin/zsh</string><string>$dest/wake.sh</string></array>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$path</string></dict>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$agent_path</string></dict>
   <key>inetdCompatibility</key><dict><key>Wait</key><false/></dict>
   <key>Sockets</key><dict><key>Listener</key><dict>
     <key>SockNodeName</key><string>$ip</string>
