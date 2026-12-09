@@ -4,7 +4,8 @@ Lets Manicule's assistant run Wolfram Language on the Wolfram Engine on this Mac
 
     ./start.sh
 
-It prints the address to put in the app (Settings › Assistant › Wolfram), and keeps the token the app needs in
+It prints the address to put in the app, by the Mac's Tailscale name (iOS allows plain HTTP to `*.ts.net`
+names but not to a bare `100.x` address) (Settings › Assistant › Wolfram), and keeps the token the app needs in
 `~/.config/manicule-wolfram/token` (made on first start; paste it into the app once).
 
 - `POST /run` with `{"code": "..."}` and `Authorization: Bearer <token>` runs the code on its own, in a fresh context,

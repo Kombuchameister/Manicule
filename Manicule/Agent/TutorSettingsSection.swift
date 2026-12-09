@@ -106,7 +106,7 @@ struct TutorSettingsSection: View {
         SettingsSection("Wolfram", note: "With a Wolfram host set up, the assistant can work out integrals, series, equations and the like exactly with the Wolfram Engine on your Mac, reached over Tailscale. Start it on the Mac with WolframHost/start.sh, which prints the address and keeps the token in ~/.config/manicule-wolfram/token. The bar shows whether it answered when the session started; tap it to check again. Each result carries a flag that shows the code behind it.") {
             VStack(alignment: .leading, spacing: Space.x2) {
                 Text("Address")
-                TextField("http://100.x.y.z:8765", text: $wolframAddress)
+                TextField("http://your-mac.your-tailnet.ts.net:8765", text: $wolframAddress)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)

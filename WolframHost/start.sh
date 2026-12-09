@@ -14,5 +14,8 @@ if [[ ! -s $tokenfile ]]; then
 fi
 export MANICULE_WOLFRAM_TOKEN=$(<$tokenfile)
 export MANICULE_WOLFRAM_ADDRESS="$ip:$port"
-echo "Address for the app: http://$ip:$port"
+# The app reaches it by its Tailscale name: iOS allows plain HTTP to *.ts.net names (Tailscale encrypts the traffic),
+# not to the bare 100.x address.
+name=$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
+echo "Address for the app: http://${name:-$ip}:$port"
 exec sandbox-exec -f $here/sandbox.sb -D HOME=$HOME -D HOST=$here wolframscript -file $here/server.wl
