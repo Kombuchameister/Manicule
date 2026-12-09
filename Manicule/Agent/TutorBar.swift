@@ -273,11 +273,14 @@ struct AssistantPanel: View {
             }
             Spacer(minLength: 0)
             if tutor.wolfram != .notSetUp {
-                WolframStatusChip(status: tutor.wolfram, problem: tutor.wolframProblem) { Task { await tutor.toggleWolfram() } }
+                WolframStatusChip(status: tutor.wolfram, problem: tutor.wolframProblem, computing: tutor.isComputingWolfram) { Task { await tutor.toggleWolfram() } }
             }
-            iconButton("brain", label: tutor.thinksHarder ? "Stop Thinking Harder" : "Think Harder", on: tutor.thinksHarder) {
+            // Pulses while the thinking model works, for Think Harder or for Wolfram code, whether or not Think Harder is on.
+            iconButton("brain", label: tutor.thinksHarder ? "Stop Thinking Harder" : "Think Harder", on: tutor.thinksHarder,
+                       working: tutor.isThinkerWorking) {
                 tutor.setThinksHarder(!tutor.thinksHarder)
             }
+            .accessibilityValue(Text(tutor.isThinkerWorking ? "The thinking model is working" : ""))
             .accessibilityIdentifier("assistant.thinkHarder")
             iconButton("rectangle.dashed", label: tutor.isSelectingArea ? "Cancel Selecting an Area" : "Select an Area",
                        on: tutor.isSelectingArea) {
@@ -372,12 +375,14 @@ struct AssistantPanel: View {
         }
     }
 
-    private func iconButton(_ symbol: String, label: LocalizedStringKey, on: Bool = false, tint: Color? = nil, fill: Color? = nil,
-                            action: @escaping () -> Void) -> some View {
+    /// `working` tints the symbol and makes it pulse, for a part of the system busy in the background.
+    private func iconButton(_ symbol: String, label: LocalizedStringKey, on: Bool = false, working: Bool = false, tint: Color? = nil,
+                            fill: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint ?? (on ? Color(uiColor: AgentMark.ink) : Color.ink))
+                .foregroundStyle(tint ?? (on || working ? Color(uiColor: AgentMark.ink) : Color.ink))
+                .symbolEffect(.pulse, options: .repeating, isActive: working && !reduceMotion)
                 .frame(width: 36, height: 36)
                 .background(fill ?? Color.ink.opacity(on ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .contentShape(Rectangle())

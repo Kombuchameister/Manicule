@@ -307,6 +307,11 @@ final class TutorSession: AudioSessionUser {
 
     /// When the run under way began. The host does one run at a time, so another waits behind it and times out.
     @ObservationIgnored private var wolframRunSince: Date?
+    /// How many questions the thinking model is working on (Think Harder, or writing Wolfram code): the brain button pulses.
+    private var thinkerJobs = 0
+    var isThinkerWorking: Bool { thinkerJobs > 0 }
+    /// Wolfram is computing on the Mac: its chip pulses.
+    private(set) var isComputingWolfram = false
     /// The code the user last handed the assistant from a result in the panel, for the next Wolfram request to change.
     @ObservationIgnored private var handedWolfram: (code: String, lhs: String?)?
 
@@ -934,7 +939,9 @@ final class TutorSession: AudioSessionUser {
     /// Asks the thinking model chosen in Settings, whether or not Think Harder is on: Wolfram requests go to it too.
     private func askThinker(_ question: String, context: String = "", pictures: [Data], seen: String,
                             brief: String = DeepThinker.brief) async throws -> (text: String, model: String) {
-        switch TutorSettings.thinker {
+        thinkerJobs += 1
+        defer { thinkerJobs -= 1 }
+        return switch TutorSettings.thinker {
         case .chatGPT:
             try await DeepThinker.answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
         case .gemini:
@@ -1051,6 +1058,8 @@ final class TutorSession: AudioSessionUser {
             }
             warming = nil
             do {
+                isComputingWolfram = true
+                defer { isComputingWolfram = false }
                 let ran = try await WolframHost.run(written.code)
                 if ran.tex.isEmpty {
                     lastProblem = "The code gave no value."
@@ -1211,7 +1220,12 @@ final class TutorSession: AudioSessionUser {
     @discardableResult
     func rerunWolfram(code: String, lhs: String?, item: ItemSelection?, line: UUID?) async throws -> [String] {
         TutorLog.write("Rerunning Wolfram Language from its window: \(TutorLog.quote(code, limit: 200))")
-        let result = try await WolframHost.run(code)
+        isComputingWolfram = true
+        let result: WolframHost.Result
+        do {
+            defer { isComputingWolfram = false }
+            result = try await WolframHost.run(code)
+        }
         guard !result.tex.isEmpty else { throw WolframRerunError.noValue }
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
         if let item {

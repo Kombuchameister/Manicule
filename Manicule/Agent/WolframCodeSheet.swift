@@ -160,16 +160,20 @@ enum WolframFlagArt {
 struct WolframStatusChip: View {
     let status: TutorSession.WolframStatus
     var problem: String? = nil
+    /// Code is running on the Mac: the dot turns the assistant's colour and breathes.
+    var computing = false
     let toggle: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: 5) {
                 if status == .starting {
                     ProgressView().controlSize(.mini)
+                } else if computing && !reduceMotion {
+                    dot.phaseAnimator([1.0, 0.25]) { dot, fade in dot.opacity(fade) } animation: { _ in .easeInOut(duration: 0.6) }
                 } else {
-                    Circle().fill(status == .available ? Color.green : status == .unavailable ? Color.red.opacity(0.7) : Color.ink.opacity(0.3))
-                        .frame(width: 7, height: 7)
+                    dot
                 }
                 Text("Wolfram").font(.caption.weight(.medium))
                     .foregroundStyle(status == .available ? Color.ink : Color.textSecondary)
@@ -188,8 +192,15 @@ struct WolframStatusChip: View {
         .accessibilityIdentifier("assistant.wolfram")
     }
 
+    private var dot: some View {
+        Circle().fill(computing ? Color(uiColor: AgentMark.ink)
+                      : status == .available ? Color.green : status == .unavailable ? Color.red.opacity(0.7) : Color.ink.opacity(0.3))
+            .frame(width: 7, height: 7)
+    }
+
     private var help: LocalizedStringKey {
-        switch status {
+        if computing { return "Wolfram is computing on your Mac" }
+        return switch status {
         case .available: "Wolfram is running on your Mac"
         case .starting: "Starting Wolfram on your Mac"
         case .off: "Wolfram isn't running"
