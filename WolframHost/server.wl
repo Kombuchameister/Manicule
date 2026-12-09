@@ -15,6 +15,10 @@ If[!StringQ[$token] || StringLength[$token] < 16 || !StringQ[$address],
   Print["MANICULE_WOLFRAM_TOKEN and MANICULE_WOLFRAM_ADDRESS must be set; start the host with start.sh."]; Exit[1]];
 
 $timeLimit = 30;
+(* Minutes without a request after which the host stops, freeing the kernel and its licence slot. The wake listener
+   (wake.sh, installed by install.sh) starts it again when the app asks. *)
+$idleMinutes = Replace[Quiet@ToExpression[Environment["MANICULE_WOLFRAM_IDLE_MINUTES"]], Except[_Integer?Positive] -> 20];
+$lastActive = AbsoluteTime[];
 $memoryLimit = 2*^9;
 $maxBody = 200000;
 
@@ -86,6 +90,7 @@ run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <
 ];
 
 handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, headers, auth, body, code, answer},
+  $lastActive = AbsoluteTime[];
   text = ByteArrayToString[request, "ISO8859-1"];
   split = First[StringPosition[text, "\r\n\r\n", 1], {}];
   lines = StringSplit[StringTake[text, split[[1]] - 1], "\r\n"];
@@ -129,4 +134,6 @@ received[event_Association] := Module[{socket = event["SourceSocket"], data, tex
 listener = SocketListen[$address, received, HandlerFunctionsKeys -> {"SourceSocket", "DataByteArray"}];
 If[Head[listener] =!= SocketListener, log["Couldn't listen on ", $address]; Exit[1]];
 log["Manicule's Wolfram host is listening on ", $address, " (", $Version, ")"];
-While[True, Pause[0.1]];
+While[AbsoluteTime[] - $lastActive < 60 $idleMinutes, Pause[0.1]];
+log["No requests for ", $idleMinutes, " minutes: stopping."];
+Exit[0];

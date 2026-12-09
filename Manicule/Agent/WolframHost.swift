@@ -49,8 +49,8 @@ enum WolframHost {
         }
     }
 
-    /// Runs the code on the host. Throws with the host's own explanation when the code fails there: it doesn't parse,
-    /// takes too long, or uses something the host doesn't allow.
+    /// Runs the code on the host, starting it first if it has stopped. Throws with the host's own explanation when the
+    /// code fails there: it doesn't parse, takes too long, or uses something the host doesn't allow.
     static func run(_ code: String) async throws -> Result {
         guard var request = request("run", timeout: 45) else {
             throw Failure(message: String(localized: "No Wolfram host is set up in Settings › Assistant."))
@@ -58,9 +58,66 @@ enum WolframHost {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(JSONValue.object(["code": .string(code)]))
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where isNotRunning(error) {
+            // It stopped after sitting idle: wake it and send the code again.
+            if let problem = await start() { throw Failure(message: problem) }
+            (data, response) = try await URLSession.shared.data(for: request)
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         return try parse(data, status: status)
+    }
+
+    /// The host isn't listening: it stops itself when idle. A run that timed out is still running there, so it isn't this.
+    static func isNotRunning(_ error: URLError) -> Bool {
+        [.cannotConnectToHost, .networkConnectionLost, .cannotFindHost].contains(error.code)
+    }
+
+    /// How long a host that was woken gets to answer: the kernel takes some seconds to start and check its licence.
+    static let startLimit: Duration = .seconds(45)
+
+    /// Makes sure the host is running: if it doesn't answer, asks the Mac's wake listener (the host's port minus one) to
+    /// start it, and waits for it. Nil once it answers, or why it couldn't be started.
+    static func start() async -> String? {
+        if await problem() == nil { return nil }
+        guard var wake = wakeRequest() else {
+            return String(localized: "Set the host's address and token in Settings › Assistant › Wolfram.")
+        }
+        wake.httpMethod = "POST"
+        do {
+            let (data, response) = try await URLSession.shared.data(for: wake)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else {
+                return (try? JSONValue.parse(data))?["error"]?.stringValue ?? String(localized: "The Mac refused to start the host (status \(status)).")
+            }
+        } catch {
+            return String(localized: "The Mac didn't answer the wake request. Is the host installed with install.sh? \(error.localizedDescription)")
+        }
+        let clock = ContinuousClock(), deadline = clock.now + startLimit
+        var last: String?
+        while clock.now < deadline {
+            try? await Task.sleep(for: .seconds(1))
+            last = await problem()
+            if last == nil { return nil }
+        }
+        return last ?? String(localized: "The host didn't start in time.")
+    }
+
+    /// The wake listener's address: the host's own, one port lower.
+    static func wakeURL(for address: URL) -> URL? {
+        guard var parts = URLComponents(url: address, resolvingAgainstBaseURL: false) else { return nil }
+        parts.port = (parts.port ?? 8765) - 1
+        parts.path = "/wake"
+        return parts.url
+    }
+
+    private static func wakeRequest() -> URLRequest? {
+        guard let address, let url = wakeURL(for: address), let token = WolframToken.read() else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return request
     }
 
     /// The host's answer read: a result, or the error it gives.

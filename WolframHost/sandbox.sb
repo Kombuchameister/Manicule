@@ -32,6 +32,8 @@
   (subpath (string-append (param "HOME") "/Library/Group Containers"))
   (subpath (string-append (param "HOME") "/Library/Containers")))
 (allow file-read* (subpath (param "HOST")))
+;; Nor may it change the host's own scripts, which start.sh runs outside the sandbox.
+(deny file-write* (subpath (param "HOST")))
 ;; No outgoing connections but the kernel's own, to wolframscript on this Mac. Answering the iPad is incoming.
 (deny network-outbound (remote ip "*:*"))
 (allow network-outbound (remote ip "localhost:*"))

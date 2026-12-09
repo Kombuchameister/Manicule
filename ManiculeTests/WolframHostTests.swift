@@ -80,4 +80,11 @@ final class WolframHostTests: XCTestCase {
         XCTAssertFalse(inPanel.contains("replaces"))
         XCTAssertTrue(TutorSession.instructions(for: .assistant, computes: true).contains("lhs"))
     }
+
+    func testTheWakeListenerIsOnePortBelowTheHost() {
+        XCTAssertEqual(WolframHost.wakeURL(for: URL(string: "http://mac.tail1234.ts.net:8765")!)?.absoluteString, "http://mac.tail1234.ts.net:8764/wake")
+        XCTAssertEqual(WolframHost.wakeURL(for: URL(string: "http://100.1.2.3:9000/")!)?.absoluteString, "http://100.1.2.3:8999/wake")
+        XCTAssertTrue(WolframHost.isNotRunning(URLError(.cannotConnectToHost)))
+        XCTAssertFalse(WolframHost.isNotRunning(URLError(.timedOut)), "a run that timed out is still running on the host")
+    }
 }

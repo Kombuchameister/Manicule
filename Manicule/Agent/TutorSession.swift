@@ -27,9 +27,10 @@ final class TutorSession: AudioSessionUser {
         var lhs: String? = nil
     }
 
-    /// Whether the Wolfram host set up in Settings answered when the session started, so the assistant has run_wolfram.
+    /// Whether the assistant has run_wolfram. A session starts with it off; the chip turns it on, starting the host on
+    /// the Mac when it has stopped.
     enum WolframStatus: Equatable {
-        case notSetUp, checking, available, unavailable
+        case notSetUp, off, starting, available, unavailable
     }
 
     /// The part of a page the tutor was last shown, in page points. Its tools place marks in this picture's terms.
@@ -143,6 +144,8 @@ final class TutorSession: AudioSessionUser {
     /// Something the user handed the assistant before its connection was ready, such as a Wolfram result's code; sent
     /// in place of the greeting once it is.
     @ObservationIgnored private var pendingContext: String?
+    /// Set when code is handed over before a session starts: it starts with Wolfram on.
+    @ObservationIgnored private var wantsWolfram = false
     @ObservationIgnored private var resumingEarlier = false
     /// Whether Start picks the last conversation up again: Gemini keeps one for two hours after it ends.
     private(set) var canResume = false
@@ -284,16 +287,38 @@ final class TutorSession: AudioSessionUser {
         reconnects = 0
         sentKey = nil
         frame = nil
-        await checkWolfram()
+        // Each session starts without Wolfram, unless it resumes one that had it, or the user handed it Wolfram code.
+        if !WolframHost.isSetUp {
+            wolfram = .notSetUp
+        } else if wantsWolfram {
+            wantsWolfram = false
+            await setWolfram(true)
+        } else if !resumingEarlier || wolfram != .available {
+            wolfram = .off
+        }
         connect()
     }
 
-    /// Asks the Wolfram host whether it is there. In a running session a change reconnects, so the assistant gains or
-    /// loses run_wolfram; like Think Harder, Gemini won't resume a conversation set up with other tools.
-    func checkWolfram() async {
+    /// The chip: turns Wolfram on, starting the host if needed, or off again.
+    func toggleWolfram() async {
+        guard wolfram != .starting else { return }
+        await setWolfram(wolfram != .available)
+    }
+
+    /// Turns run_wolfram on (starting the host on the Mac when it has stopped) or off. In a running session a change
+    /// reconnects, so the assistant gains or loses the tool; like Think Harder, Gemini won't resume a conversation set
+    /// up with other tools.
+    func setWolfram(_ on: Bool) async {
         guard WolframHost.isSetUp else { wolfram = .notSetUp; return reconnectForWolfram() }
-        wolfram = .checking
-        let problem = await WolframHost.problem()
+        guard on else {
+            wolfram = .off
+            wolframProblem = nil
+            TutorLog.write("Wolfram turned off.")
+            return reconnectForWolfram()
+        }
+        wolfram = .starting
+        show(notice: String(localized: "Starting Wolfram on your Mac…"))
+        let problem = await WolframHost.start()
         wolframProblem = problem
         wolfram = problem == nil ? .available : .unavailable
         TutorLog.write(problem.map { "Wolfram host isn't available: \($0)" } ?? "Wolfram host answered.")
@@ -1018,12 +1043,21 @@ final class TutorSession: AudioSessionUser {
         let context = Self.wolframContext(code: code, lhs: lhs, item: item)
         isPanelOpen = true
         append(String(localized: "(shared the Wolfram code)"), by: .note)
-        if isActive, setupDone {
-            awaitReply()
-            client?.sendText(context)
-        } else {
+        guard isActive else {
             pendingContext = context
-            if !isActive { Task { await start() } }
+            wantsWolfram = true
+            Task { await start() }
+            return
+        }
+        Task {
+            // The assistant needs run_wolfram to change it; turning it on reconnects, and the code goes once that is done.
+            if wolfram != .available { await setWolfram(true) }
+            if setupDone, (wolfram == .available) == computes {
+                awaitReply()
+                client?.sendText(context)
+            } else {
+                pendingContext = context
+            }
         }
     }
 

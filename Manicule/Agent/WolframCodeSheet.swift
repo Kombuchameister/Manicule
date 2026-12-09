@@ -156,19 +156,20 @@ enum WolframFlagArt {
     }
 }
 
-/// How the bar shows whether the assistant can use the Wolfram host this session.
+/// The bar's switch for Wolfram: off at the start of each session; on starts the host on the Mac if it has stopped.
 struct WolframStatusChip: View {
     let status: TutorSession.WolframStatus
     var problem: String? = nil
-    let recheck: () -> Void
+    let toggle: () -> Void
 
     var body: some View {
-        Button(action: recheck) {
+        Button(action: toggle) {
             HStack(spacing: 5) {
-                if status == .checking {
+                if status == .starting {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Circle().fill(status == .available ? Color.green : Color.ink.opacity(0.3)).frame(width: 7, height: 7)
+                    Circle().fill(status == .available ? Color.green : status == .unavailable ? Color.red.opacity(0.7) : Color.ink.opacity(0.3))
+                        .frame(width: 7, height: 7)
                 }
                 Text("Wolfram").font(.caption.weight(.medium))
                     .foregroundStyle(status == .available ? Color.ink : Color.textSecondary)
@@ -182,14 +183,16 @@ struct WolframStatusChip: View {
         .help(Text(help))
         .accessibilityLabel(Text(help))
         .accessibilityValue(Text(status == .unavailable ? problem ?? "" : ""))
-        .accessibilityHint(Text("Checks the Wolfram host again."))
+        .accessibilityHint(Text(status == .available ? "Turns Wolfram off." : "Starts Wolfram on your Mac and lets the assistant use it."))
+        .accessibilityAddTraits(status == .available ? .isSelected : [])
         .accessibilityIdentifier("assistant.wolfram")
     }
 
     private var help: LocalizedStringKey {
         switch status {
-        case .available: "Wolfram is available"
-        case .checking: "Checking for Wolfram"
+        case .available: "Wolfram is on"
+        case .starting: "Starting Wolfram on your Mac"
+        case .off: "Wolfram is off"
         case .unavailable, .notSetUp: "Wolfram isn't available"
         }
     }
