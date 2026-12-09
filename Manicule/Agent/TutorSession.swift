@@ -1090,18 +1090,17 @@ final class TutorSession: AudioSessionUser {
             if let px = plan.x, let py = plan.y, let shot { equals = shot.frame.point(px, py) }
             else if let x, let y, let frame { equals = frame.point(x, y) }
         }
-        let lhs = equals == nil ? plan.lhs : nil
-        let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
-        if let target, replaceWolfram(target, tex: tex, code: plan.code, lhs: lhs) {
+        let lhs = plan.lhs
+        if let target, replaceWolfram(target, result: result.tex, code: plan.code, lhs: lhs) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't write or show it again.")
             return .object(answer)
         }
-        if onPage, let landed = await placeWolfram(tex, code: plan.code, lhs: lhs, place: place, x: x, y: y, equals: equals) {
+        if onPage, let landed = await placeWolfram(result.tex, code: plan.code, lhs: lhs, place: place, x: x, y: y, equals: equals) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             answer["delivered"] = .string("On the page, \(landed), with its code attached\(equals != nil ? "; it finishes the user's line, so only the result is shown" : ""). Don't write or show it again.")
         } else {
-            append("$$\(tex)$$", by: .shown)
+            append("$$\(Self.wolframEquation(lhs: lhs, result: result.tex))$$", by: .shown)
             if let last = lines.indices.last {
                 lines[last].code = plan.code
                 lines[last].lhs = lhs
@@ -1132,7 +1131,9 @@ final class TutorSession: AudioSessionUser {
 
     /// Places a Wolfram result where write_math would, as a text box of the user's own that carries its code.
     /// `equals` is where the user's equals sign is, on the page, when the result finishes their line.
-    private func placeWolfram(_ tex: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?,
+    /// The box shows `result` alone after the user's equals sign, or after `lhs` and an equals sign anywhere else, such as
+    /// below when no equals sign is found; `lhs` is kept with the code either way.
+    private func placeWolfram(_ result: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?,
                               equals: CGPoint? = nil) async -> String? {
         guard !document.isReadOnly else { return nil }
         if frame == nil { await sendPicture(force: true) }
@@ -1140,16 +1141,17 @@ final class TutorSession: AudioSessionUser {
         var at = x.flatMap { x in y.map { frame.point(x, $0) } }
         var placed: (shape: AgentMark.Shape, landed: String)?
         if let equals {
-            placed = await afterEquals(tex, near: equals, frame: frame)
+            placed = await afterEquals(result, near: equals, frame: frame)
             if placed == nil { TutorLog.write("No equals sign near the point given; the Wolfram result goes below instead.") }
             at = equals
         }
         let landed: (shape: AgentMark.Shape, landed: String)
-        if let placed { landed = placed } else { landed = await placeText(tex, math: true, place: equals != nil ? "below" : place, at: at, width: nil, size: nil, frame: frame) }
+        if let placed { landed = placed } else { landed = await placeText(Self.wolframEquation(lhs: lhs, result: result), math: true, place: equals != nil ? "below" : place, at: at, width: nil, size: nil, frame: frame) }
         guard case .text(let string, let origin, let width, let size) = landed.shape else { return nil }
         var box = AgentMark.box(string, size: size, tint: TutorSettings.keptColor)
         box.wolframCode = code
         box.wolframLHS = lhs
+        box.wolframFinishesLine = equals != nil && placed != nil
         let fitted = min(width, box.naturalWidth(limit: width) + 4)
         let height = box.height(width: fitted)
         editor.addItem(.text(box), size: CGSize(width: fitted, height: height), onPage: index,
@@ -1190,13 +1192,14 @@ final class TutorSession: AudioSessionUser {
         document.pages.first { $0.items.contains { $0.id == id && $0.text?.wolframCode != nil } }.map { ItemSelection(pageID: $0.id, itemID: id) }
     }
 
-    /// Puts a new result in a Wolfram box where it stands, as one undo step; false when the box is gone.
-    private func replaceWolfram(_ target: ItemSelection, tex: String, code: String, lhs: String?) -> Bool {
+    /// Puts a new result in a Wolfram box where it stands, as one undo step, shown as the box showed the old one: after
+    /// lhs and an equals sign, or alone when it finishes the user's line. False when the box is gone.
+    private func replaceWolfram(_ target: ItemSelection, result: String, code: String, lhs: String?) -> Bool {
         guard !document.isReadOnly, let page = document.pages.first(where: { $0.id == target.pageID }),
               page.items.contains(where: { $0.id == target.itemID && $0.text != nil }) else { return false }
         document.updateItems(onPage: target.pageID, actionName: String(localized: "Rerun Wolfram")) { items in
             guard let index = items.firstIndex(where: { $0.id == target.itemID }), var box = items[index].text else { return }
-            box.string = "$$\(tex)$$"
+            box.string = "$$\(Self.wolframEquation(lhs: box.wolframFinishesLine ? nil : lhs, result: result))$$"
             box.wolframCode = code
             box.wolframLHS = lhs
             items[index].content = .text(box)
@@ -1229,7 +1232,7 @@ final class TutorSession: AudioSessionUser {
         guard !result.tex.isEmpty else { throw WolframRerunError.noValue }
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
         if let item {
-            guard replaceWolfram(item, tex: tex, code: code, lhs: lhs) else { throw WolframRerunError.gone }
+            guard replaceWolfram(item, result: result.tex, code: code, lhs: lhs) else { throw WolframRerunError.gone }
         } else if let line, let index = lines.firstIndex(where: { $0.id == line }) {
             lines[index].text = "$$\(tex)$$"
             lines[index].code = code
@@ -1280,7 +1283,7 @@ final class TutorSession: AudioSessionUser {
 
     static func wolframContext(code: String, lhs: String?, item: ItemSelection?) -> String {
         let place = item.map { " It is on the page, id \($0.itemID.uuidString)." } ?? " It is in your panel."
-        let shows = lhs.map { " It shows \($0) = the result." } ?? ""
+        let shows = lhs.map { " It computes \($0)." } ?? ""
         let change = item == nil ? "call run_wolfram with what to change in request; the code goes with it"
                                  : "call run_wolfram with what to change in request and replaces set to that id, so it is updated where it is"
         return "(The user opened the Wolfram Language behind a result and handed it to you.\(place)\(shows) The code:\n\(code)\nIn a few words, ask what they want changed, unless they have said. To change it, \(change).)"

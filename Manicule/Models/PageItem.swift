@@ -49,6 +49,9 @@ struct TextBox: Sendable, Hashable {
     var wolframCode: String?
     /// What that code computes, in TeX, shown before the result and an equals sign; kept so a rerun can show it again.
     var wolframLHS: String?
+    /// The result finishes the user's own handwritten line, which shows what it computes: the box shows only the result,
+    /// and `wolframLHS` is kept for the code window.
+    var wolframFinishesLine = false
 }
 
 extension TextBox {
@@ -442,6 +445,7 @@ struct PageItem: Sendable, Hashable, Identifiable {
             box.dropStrayChecks()
             box.wolframCode = object["wolfram"]?.stringValue
             box.wolframLHS = object["wolframLeft"]?.stringValue
+            box.wolframFinishesLine = object["wolframFinishesLine"]?.boolValue == true
             content = .text(box)
         case ("link", _, _):
             let label = object["label"]?.stringValue ?? ""
@@ -496,6 +500,7 @@ struct PageItem: Sendable, Hashable, Identifiable {
             object["checkedText"] = box.checked.isEmpty ? nil : .string(box.string)
             object["wolfram"] = box.wolframCode.map { .string($0) }
             object["wolframLeft"] = box.wolframLHS.map { .string($0) }
+            object["wolframFinishesLine"] = box.wolframFinishesLine ? .bool(true) : nil
             let foreign = box.face == .system && object["face"] != nil || box.list == nil && object["list"] != nil
             if !foreign { object["fit"] = box.face != .system || box.isItalic || box.list != nil || box.hasFormulas ? Self.fit(box, size: size) : nil }
         case .link(let link):

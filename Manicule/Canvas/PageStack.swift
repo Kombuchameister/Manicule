@@ -1746,7 +1746,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
             for item in slot.page.items.reversed() {
                 guard let code = item.text?.wolframCode else { continue }
-                let source = WolframSource(code: code, lhs: item.text?.wolframLHS, item: ItemSelection(pageID: slot.page.id, itemID: item.id))
+                let source = WolframSource(code: code, lhs: item.text?.wolframLHS, finishesLine: item.text?.wolframFinishesLine == true, item: ItemSelection(pageID: slot.page.id, itemID: item.id))
                 let dx = onPage.x - item.center.x, dy = onPage.y - item.center.y
                 let x = dx * cos(-item.rotation) - dy * sin(-item.rotation) + item.size.width / 2
                 let y = dx * sin(-item.rotation) + dy * cos(-item.rotation) + item.size.height / 2

@@ -32,7 +32,15 @@ final class WolframHostTests: XCTestCase {
         let back = try XCTUnwrap(PageItem(json: item.json))
         XCTAssertEqual(back.text?.wolframCode, box.wolframCode)
         XCTAssertEqual(back.text?.wolframLHS, box.wolframLHS)
+        XCTAssertFalse(back.text?.wolframFinishesLine ?? true)
+        XCTAssertNil(item.json["wolframFinishesLine"], "a result shown after its left side saves no flag")
         XCTAssertEqual(back.json, PageItem(json: back.json)?.json)
+
+        // A result that finishes the user's line keeps what it computes for the code window, and says so.
+        box.wolframFinishesLine = true
+        let finishing = try XCTUnwrap(PageItem(json: PageItem(content: .text(box), center: .zero, size: CGSize(width: 120, height: 40)).json))
+        XCTAssertTrue(finishing.text?.wolframFinishesLine ?? false)
+        XCTAssertEqual(finishing.text?.wolframLHS, box.wolframLHS)
 
         let plain = PageItem(content: .text(TextBox(string: "Oats")), center: .zero, size: CGSize(width: 50, height: 20))
         XCTAssertNil(plain.json["wolfram"], "a box with no code is saved as before")
