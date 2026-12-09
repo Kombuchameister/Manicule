@@ -172,6 +172,8 @@ final class TutorSession: AudioSessionUser {
     private(set) var wolframProblem: String?
     /// Whether the connection was set up with run_wolfram.
     @ObservationIgnored private var computes = false
+    /// The host is set up on the Mac but isn't running: the assistant has start_wolfram, and is told it can't compute yet.
+    @ObservationIgnored private var offersWolfram = false
     @ObservationIgnored private var settingsWatch: NSObjectProtocol?
 
     init(editor: EditorSession) {
@@ -434,6 +436,7 @@ final class TutorSession: AudioSessionUser {
     private func connect() {
         thinks = TutorSettings.thinksHarder
         computes = wolfram == .available
+        offersWolfram = !computes && WolframHost.isSetUp
         // Only Gemini keeps a conversation to resume; another provider starts a new one from the transcript.
         if !TutorSettings.liveProvider.resumes, resumeHandle != nil {
             resumeHandle = nil
@@ -1155,6 +1158,12 @@ final class TutorSession: AudioSessionUser {
             append("(\(tool.spoken))", by: .note)
             return .string("The graph of \(functions.joined(separator: ", ")) is on the page, in the middle of what the user sees. It is theirs to move, resize or edit; don't draw it again.")
         }
+        if tool == .startWolfram { return startWolframForAssistant() }
+        if tool == .show || tool == .writeMath || tool == .write,
+           let wolframCode = [args["latex"]?.stringValue, args["text"]?.stringValue].compactMap({ $0 }).first(where: Self.looksLikeWolframLanguage) {
+            TutorLog.write("Refused Wolfram Language in \(tool.rawValue): \(TutorLog.quote(wolframCode, limit: 200))")
+            return .object(["error": .string(Self.wolframLanguageRefusal(computes: computes, offers: offersWolfram))])
+        }
         if tool == .wolfram {
             guard let code = args["code"]?.stringValue, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Self.badArguments }
             let lhs = args["lhs"]?.stringValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
@@ -1183,7 +1192,7 @@ final class TutorSession: AudioSessionUser {
         }
         let shape: AgentMark.Shape?
         switch tool {
-        case .look, .thinkHard, .plot, .wolfram:
+        case .look, .thinkHard, .plot, .wolfram, .startWolfram:
             shape = nil
         case .show:
             shape = nil
@@ -1839,6 +1848,7 @@ final class TutorSession: AudioSessionUser {
         case thinkHard = "think_hard"
         case plot = "plot_graph"
         case wolfram = "run_wolfram"
+        case startWolfram = "start_wolfram"
 
         var spoken: String {
             switch self {
@@ -1859,6 +1869,7 @@ final class TutorSession: AudioSessionUser {
             case .thinkHard: "thought it through"
             case .plot: "drew a graph"
             case .wolfram: "worked it out with Wolfram"
+            case .startWolfram: "started Wolfram"
             }
         }
     }
@@ -1872,7 +1883,8 @@ final class TutorSession: AudioSessionUser {
                 // The live model stays quick: set to think, it stops calling its tools. Think Harder is the think_hard tool.
                 "thinkingConfig": .object(["thinkingLevel": .string("MINIMAL")]),
             ]),
-            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style, thinksHarder: thinks, computes: computes))])])]),
+            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style, thinksHarder: thinks, computes: computes,
+                                                                                                         wolframIdle: offersWolfram))])])]),
             "tools": .array([.object(["functionDeclarations": .array(declarations())])]),
             "inputAudioTranscription": .object([:]),
             "outputAudioTranscription": .object([:]),
@@ -1982,7 +1994,9 @@ final class TutorSession: AudioSessionUser {
                      "x_min": number("Optional. Left end of x; -5 by default."), "x_max": number("Optional. Right end of x; 5 by default."),
                      "y_min": number("Optional. Bottom of y; fitted to the curves by default."), "y_max": number("Optional. Top of y.")],
                     required: ["functions"]),
-        ] + (computes ? [
+        ] + (offersWolfram ? [
+            declare(.startWolfram, "Start the Wolfram Engine on the user's Mac, when the user asks for Wolfram, a Wolfram result or a Wolfram object. Takes a few seconds; you are told when it is running, and then have run_wolfram."),
+        ] : []) + (computes ? [
             declare(.wolfram, "Compute an exact result with the Wolfram Engine on the user's Mac and put it in the panel or on the page, with the code attached for the user to see. Only when the user asks for Wolfram, or a value has to be worked out. Returns the result, or the kernel's error to fix.",
                     ["code": .object(["type": .string("STRING"), "description": .string("Wolfram Language that stands alone (each run starts fresh, nothing carries over from earlier runs) and ends in the expression whose value is the answer, such as Integrate[Exp[-a x^2], {x, -Infinity, Infinity}, Assumptions -> a > 0]. Formulas and values only, no plots.")]),
                      "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it; leave it out when the user has written it on the page already, ending in an equals sign, and the result finishes their line.")]),
@@ -2005,14 +2019,57 @@ final class TutorSession: AudioSessionUser {
         ] : [])
     }
 
-    static func instructions(for style: TutorSettings.Style, thinksHarder: Bool = false, computes: Bool = false) -> String {
+    static func instructions(for style: TutorSettings.Style, thinksHarder: Bool = false, computes: Bool = false, wolframIdle: Bool = false) -> String {
         (style == .assistant ? assistantRole : tutorRole) + "\n\n" + commonInstructions + (thinksHarder ? "\n\n" + thinkHarderInstructions : "")
-            + (computes ? "\n\n" + wolframInstructions : "")
+            + (computes ? "\n\n" + wolframInstructions : wolframIdle ? "\n\n" + wolframIdleInstructions : "")
+    }
+
+    /// Added while the host is set up on the Mac but isn't running.
+    static let wolframIdleInstructions = """
+    The Wolfram Engine on the user's Mac is set up but not running, so you can't compute with Wolfram right now and \
+    have no Wolfram result. When the user asks for Wolfram, a Wolfram result or a Wolfram object, call start_wolfram \
+    and say in a few words that you're starting it; it takes a few seconds, and you'll be told when it is running and \
+    can carry on. Until then never say you used Wolfram, never present a result as Wolfram's, never write Wolfram \
+    Language with show_math, write_math or write_text, and never say you put a Wolfram object anywhere.
+    """
+
+    /// Whether text given as TeX is Wolfram Language, such as Integrate[…] or Inactive[…], which only run_wolfram runs.
+    static func looksLikeWolframLanguage(_ text: String) -> Bool {
+        text.range(of: #"\b(Integrate|Inactive|NIntegrate|Sum|NSum|Product|Solve|NSolve|DSolve|Limit|Simplify|FullSimplify|Series|Assumptions|Exp|Log|Sqrt)\s*\["#,
+                   options: .regularExpression) != nil
+    }
+
+    static func wolframLanguageRefusal(computes: Bool, offers: Bool) -> String {
+        let start = "That is Wolfram Language, not TeX: nothing was shown or written. "
+        if computes { return start + "To compute it, call run_wolfram; to show maths, write it in TeX." }
+        if offers { return start + "Wolfram isn't running, so there is no Wolfram result. If the user wants Wolfram, call start_wolfram; otherwise write the maths in TeX." }
+        return start + "Wolfram isn't set up for this user, so there is no Wolfram result: say so, and write the maths in TeX if they want it."
+    }
+
+    /// start_wolfram: wakes the host. The tool's answer goes back at once; once the host is up the session reconnects
+    /// with run_wolfram and the assistant is told to carry on.
+    private func startWolframForAssistant() -> JSONValue {
+        guard WolframHost.isSetUp else { return .object(["error": .string("Wolfram isn't set up on this device. Say so.")]) }
+        if wolfram == .available { return .string("Wolfram is already running; you'll have run_wolfram once the app has reconnected.") }
+        append("(\(Tool.startWolfram.spoken))", by: .note)
+        Task {
+            pendingContext = "Wolfram is running now and you have run_wolfram. Carry on with what the user asked for with Wolfram: run it now."
+            await setWolfram(true)
+            if wolfram != .available {
+                pendingContext = nil
+                let problem = wolframProblem ?? String(localized: "it didn't answer")
+                awaitReply()
+                client?.sendText("Wolfram couldn't start: \(problem). Tell the user, in a few words, and don't present any result as Wolfram's.")
+            }
+        }
+        return .string("Starting Wolfram on the user's Mac; it takes a few seconds. Say so in a few words, then wait: you'll be told when it is running.")
     }
 
     /// Added while the Wolfram host answers.
     static let wolframInstructions = """
-    Wolfram is available: run_wolfram computes with the Wolfram Engine on the user's Mac. With deliver page it puts the \
+    Wolfram is available: run_wolfram computes with the Wolfram Engine on the user's Mac. A Wolfram result exists only \
+    when run_wolfram returned one: after an error there is none, and you never say you used Wolfram or placed a Wolfram \
+    object unless run_wolfram said it was delivered. With deliver page it puts the \
     result in the note as an object that carries its code; that is the only way a Wolfram result goes in the note. When \
     the user wants a Wolfram result in the note, or one from your panel moved there, call run_wolfram again with deliver \
     page; never copy a Wolfram result or its code onto the page with write_math or write_text. It is a calculator for results, \

@@ -10,6 +10,10 @@ struct InkMenu: Equatable {
     var picture = false
     /// The clipboard holds a thing copied off a page, such as a text box.
     var object = false
+    /// Opened by a finger on this page's bare paper: it pastes at `pastePoint`, if given, and selects the whole page.
+    var page: UUID?
+    /// The page has something Select All can take.
+    var selectsAll = false
 }
 
 /// Where a pasted picture goes: on the page that was held, or on a page of its own beside it.
@@ -30,9 +34,9 @@ struct InkCard: View {
 
     var body: some View {
         Color.clear
-            .cardMenu((session.inkMenu ?? last)?.picture == true ? Text("Picture") : (session.inkMenu ?? last)?.object == true ? Text("Paste") : Text("Ink"),
-                      isPresented: Binding(get: { session.inkMenu != nil }, set: { if !$0 { session.inkMenu = nil } }),
-                      under: (session.inkMenu ?? last)?.rect ?? .zero, above: (session.inkMenu ?? last)?.pastePoint != nil) { rows }
+            .cardMenu(title, isPresented: Binding(get: { session.inkMenu != nil }, set: { if !$0 { session.inkMenu = nil } }),
+                      under: (session.inkMenu ?? last)?.rect ?? .zero,
+                      above: (session.inkMenu ?? last).map { $0.page != nil || $0.pastePoint != nil } ?? false) { rows }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: session.inkMenu) { _, menu in if let menu { last = menu } }
@@ -40,9 +44,34 @@ struct InkCard: View {
             .onChange(of: session.pickedShape, initial: true) { _, now in if session.inkMenu != nil || now != nil { shape = now } }
     }
 
+    private var title: Text {
+        let menu = session.inkMenu ?? last
+        if menu?.page != nil { return Text("Page") }
+        return menu?.picture == true ? Text("Picture") : Text("Ink")
+    }
+
     @ViewBuilder
     private var rows: some View {
-        if let menu = session.inkMenu ?? last, let point = menu.pastePoint, menu.picture {
+        if let menu = session.inkMenu ?? last, let page = menu.page {
+            if let point = menu.pastePoint {
+                if menu.object {
+                    Button { session.canvas?.pasteItem(at: point) } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                        .accessibilityIdentifier("editor.page.paste")
+                } else if menu.picture {
+                    Button { session.canvas?.pastePicture(at: point, placing: .here) } label: { Label("Paste Here", systemImage: "doc.on.clipboard") }
+                        .accessibilityIdentifier("editor.page.paste")
+                    Button { session.canvas?.pastePicture(at: point, placing: .pageBefore) } label: { Label("Paste as Page Before", systemImage: "arrow.up.doc") }
+                    Button { session.canvas?.pastePicture(at: point, placing: .pageAfter) } label: { Label("Paste as Page After", systemImage: "arrow.down.doc") }
+                } else {
+                    Button { session.canvas?.pasteInk(at: point) } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                        .accessibilityIdentifier("editor.page.paste")
+                }
+            }
+            if menu.selectsAll {
+                Button { session.canvas?.selectAll(onPage: page) } label: { Label("Select All", systemImage: "selection.pin.in.out") }
+                    .accessibilityIdentifier("editor.page.selectAll")
+            }
+        } else if let menu = session.inkMenu ?? last, let point = menu.pastePoint, menu.picture {
             Button { session.canvas?.pastePicture(at: point, placing: .here) } label: { Label("Paste Here", systemImage: "doc.on.clipboard") }
                 .accessibilityIdentifier("editor.picture.paste")
             Button { session.canvas?.pastePicture(at: point, placing: .pageBefore) } label: { Label("Paste as Page Before", systemImage: "arrow.up.doc") }

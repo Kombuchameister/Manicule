@@ -1816,11 +1816,67 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if let hit, let line = checklistLine(hit, at: gesture.location(in: scrollView)) { toggleCheck(hit, line: line); return }
         guard !isPresenting, !document.isReadOnly else { return }
         // A finger tap on a shape picks it up alone; one anywhere else puts it down. With the lasso in hand, its own tap does.
+        let putsDown = pickedShape != nil || session.selection != nil
         if hit == nil, !lassoDraws {
             if !fingersDraw, pickShape(at: stackPoint(gesture)) { return }
             if pickedShape != nil { clearInkSelection() }
         }
-        if hit != nil || session.selection != nil { select(hit) }
+        if hit != nil || session.selection != nil { return select(hit) }
+        // On bare paper, with nothing to put down, it opens the page's card. Not on a Wolfram flag, which shows its code.
+        if !putsDown, !fingersDraw, !lassoDraws, !strokeHold.pencilIsNear(), wolframCode(at: gesture.location(in: scrollView)) == nil {
+            schedulePageCard(at: gesture.location(in: view), point: stackPoint(gesture))
+        }
+    }
+
+    // MARK: The page's card
+
+    private var pendingPageCard: DispatchWorkItem?
+
+    /// Opens the page's card after a tap, once it is clear the tap isn't the first of a double tap chosen in Settings.
+    private func schedulePageCard(at finger: CGPoint, point: CGPoint) {
+        pendingPageCard?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            pendingPageCard = nil
+            if openPageCard(at: finger, point: point) { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        }
+        pendingPageCard = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (FingerTap.doubleTap.action() == .off ? 0 : 0.3), execute: work)
+    }
+
+    /// The one card a finger opens on bare paper, by a tap or a hold: it pastes what the clipboard holds there, and
+    /// selects everything on the page. It opens over the fingertip, clear of the finger and the hand under it, and
+    /// not where it would offer nothing.
+    @discardableResult
+    private func openPageCard(at finger: CGPoint, point: CGPoint) -> Bool {
+        guard textView == nil, bakedScale > 0, !isLocked, !document.isReadOnly, !isModalShowing, session.inkMenu == nil,
+              let id = stackFrames.first(where: { $0.value.contains(point) })?.key, let page = pages.first(where: { $0.id == id }) else { return false }
+        let object = ItemClipboard.hasItem, ink = !object && InkClipboard.hasInk, picture = !object && !ink && InkClipboard.pasteboard.hasImages
+        let pastes = object || ink ? pasteTarget(at: point)?.pageID == id : picture && canDraw
+        let selects = !(document.loadedInk(id)?.strokes.isEmpty ?? true) || page.items.count == 1
+        guard pastes || selects else { return false }
+        session.inkMenu = InkMenu(rect: CGRect(x: finger.x - 44, y: finger.y - 44, width: 88, height: 88), pastePoint: pastes ? point : nil,
+                                  picture: pastes && picture, object: pastes && object, page: id, selectsAll: selects)
+        return true
+    }
+
+    /// Selects everything on a page, its ink and the things on it, to move, copy or delete together, and opens their
+    /// card. A page with no ink and one thing on it picks that thing up.
+    func selectAll(onPage id: UUID) {
+        guard !document.isReadOnly, let page = pages.first(where: { $0.id == id }) else { return }
+        guard let ink = document.loadedInk(id), !ink.strokes.isEmpty else {
+            if page.items.count == 1 { select(ItemSelection(pageID: id, itemID: page.items[0].id)) }
+            return
+        }
+        if session.mode != .selecting { session.enter(.selecting) }
+        updateInkLasso()
+        guard inkLasso != nil else { return }
+        settleInkTrial()
+        pickedShape = nil
+        caughtItems = page.items.isEmpty ? [:] : [id: Set(page.items.map(\.id))]
+        setInkSelection([id: Array(ink.strokes.indices)])
+        AccessibilityNotification.Announcement(String(localized: "Everything on the page selected")).post()
+        showInkMenu()
     }
 
     /// The line of a checklist whose box is under a point in the scroll view.
@@ -1895,13 +1951,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         }
     }
 
-    /// A finger held on bare paper opens the card that pastes the clipboard's ink or picture there. The Pencil and a pointer, which write, don't.
+    /// A finger held on bare paper opens the page's card, as a tap does. The Pencil and a pointer, which write, don't.
     private func offerPaste(_ gesture: UILongPressGestureRecognizer) {
         guard itemHoldIsFinger, textView == nil, bakedScale > 0 else { return }
         let point = stackPoint(gesture)
-        guard let id = stackFrames.first(where: { $0.value.contains(point) })?.key else { return }
-        let object = ItemClipboard.hasItem, ink = !object && InkClipboard.hasInk
-        guard object || ink ? pasteTarget(at: point)?.pageID == id : InkClipboard.pasteboard.hasImages else { return }
+        guard let id = stackFrames.first(where: { $0.value.contains(point) })?.key,
+              openPageCard(at: gesture.location(in: view), point: point) else { return }
         dropDot(onPage: id)
         for canvas in canvases[id]?.both ?? [] {
             LoneFingerHoldGuard.cancelHolds(in: canvas)
@@ -1912,9 +1967,6 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             lassoTap.isEnabled = false
             lassoTap.isEnabled = true
         }
-        // The card opens over the fingertip, clear of the finger and the hand under it.
-        let finger = gesture.location(in: view)
-        session.inkMenu = InkMenu(rect: CGRect(x: finger.x - 44, y: finger.y - 44, width: 88, height: 88), pastePoint: point, picture: !ink && !object, object: object)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -2864,7 +2916,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             }
         }
         inkTurn = inkSelection.isEmpty || abs(turn) < 1e-6 ? 0 : turn
-        inkLasso?.showSelection(InkLasso.box(of: inkSelection, turn: inkTurn, drawings: liveInk, frames: stackFrames))
+        inkLasso?.showSelection(caughtBox(drawings: liveInk))
         showPickedShape()
         let count = inkSelection.values.reduce(0) { $0 + $1.count }
         if session.inkSelectionCount != count { session.inkSelectionCount = count }
@@ -3317,7 +3369,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     func mirrorInkSelection(horizontally: Bool) {
         settleInkTrial()
         guard !document.isReadOnly, !holdsInk,
-              let middle = InkLasso.box(of: inkSelection, turn: inkTurn, drawings: liveInk, frames: stackFrames)?.center else { return }
+              let middle = caughtBox(drawings: liveInk)?.center else { return }
         let flip = CGAffineTransform(translationX: -middle.x, y: -middle.y)
             .concatenating(CGAffineTransform(scaleX: horizontally ? -1 : 1, y: horizontally ? 1 : -1))
             .concatenating(CGAffineTransform(translationX: middle.x, y: middle.y))
@@ -3421,15 +3473,10 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         return ShapeObjects.hit(at: local, in: ink, records: records, reach: 14 / max(effectiveScale, 0.01)).map { (id, page, ink, $0) }
     }
 
-    /// Whether a fingertip landing here would pick up a shape with its tap, which then keeps PencilKit's own tap menu shut.
-    /// Whether a fingertip landed on something a tap picks up: a shape, a thing on the page such as a text box, or the
-    /// selection's outline and handles. PencilKit's own tap would open Select All and Insert Space over it.
+    /// Whether PencilKit's own tap menu (Select All, Insert Space) is kept shut for a fingertip landing here: always,
+    /// where fingers don't draw, since the page's own card stands in for it.
     private func tapPicksShape(_ touch: UITouch) -> Bool {
-        guard !lassoDraws, !fingersDraw, !isLocked, bakedScale > 0 else { return false }
-        if let selectionView, !selectionView.isHidden, selectionView.point(inside: touch.location(in: selectionView), with: nil) { return true }
-        if item(at: touch.location(in: scrollView)) != nil { return true }
-        let point = touch.location(in: contentView)
-        return shape(at: CGPoint(x: point.x / bakedScale, y: point.y / bakedScale)) != nil
+        !lassoDraws && !fingersDraw && !isLocked && bakedScale > 0
     }
 
     /// Whether a point of the stack is on the picked shape's box, a handle of it, or one of the shape's points.
@@ -3797,7 +3844,25 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         guard inkTrial != nil else { return }
         inkTrial = nil
         showSavedInk(onPages: Array(inkSelection.keys))
-        inkLasso?.showSelection(InkLasso.box(of: inkSelection, turn: inkTurn, drawings: inkUnderSelection(), frames: stackFrames))
+        inkLasso?.showSelection(caughtBox(drawings: inkUnderSelection()))
+    }
+
+    /// The box round what is caught, in stack points: its ink, and, while it stands upright, the things caught with
+    /// it, so a page selected whole has everything on it inside the box.
+    private func caughtBox(drawings: [UUID: PKDrawing]) -> InkBox? {
+        let frames = stackFrames
+        guard let box = InkLasso.box(of: inkSelection, turn: inkTurn, drawings: drawings, frames: frames) else { return nil }
+        guard inkTurn == 0, !caughtItems.isEmpty else { return box }
+        var rect = CGRect(x: box.center.x - box.size.width / 2, y: box.center.y - box.size.height / 2, width: box.size.width, height: box.size.height)
+        for (pageID, ids) in caughtItems {
+            guard let frame = frames[pageID], let page = pages.first(where: { $0.id == pageID }) else { continue }
+            for item in page.items where ids.contains(item.id) {
+                let turned = CGRect(x: -item.size.width / 2, y: -item.size.height / 2, width: item.size.width, height: item.size.height)
+                    .applying(CGAffineTransform(rotationAngle: item.rotation))
+                rect = rect.union(turned.offsetBy(dx: item.center.x + frame.minX, dy: item.center.y + frame.minY))
+            }
+        }
+        return InkBox(center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)
     }
 
     private func showSavedInk(onPages ids: [UUID]) {
@@ -5005,6 +5070,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     @objc private func fingersTapped(_ gesture: UITapGestureRecognizer) {
         guard let tap = fingerTaps.first(where: { $0.recognizer === gesture })?.tap else { return }
+        // The tap before a double tap doesn't open the page's card.
+        pendingPageCard?.cancel()
+        pendingPageCard = nil
         perform(tap.action(), preferred: .ignore, at: gesture.location(in: view))
     }
 
