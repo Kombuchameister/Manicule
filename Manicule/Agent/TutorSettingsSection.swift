@@ -21,6 +21,13 @@ struct TutorSettingsSection: View {
     @State private var key = ""
     @State private var hasKey = TutorKey.isSet
     @FocusState private var keyFocused: Bool
+    @AppStorage(WolframHost.addressKey) private var wolframAddress = ""
+    @State private var wolframToken = ""
+    @State private var hasWolframToken = WolframToken.read() != nil
+    @State private var wolframCheck: String?
+    @FocusState private var wolframField: WolframField?
+
+    private enum WolframField { case address, token }
 
     var body: some View {
         SettingsSection("Assistant", note: ChatGPTAuth.isOffered
@@ -95,6 +102,56 @@ struct TutorSettingsSection: View {
                 ChatGPTPlanRows(use: .thinkHarder)
                     .id(chatGPT != nil)
             }
+        }
+        SettingsSection("Wolfram", note: "With a Wolfram host set up, the assistant can work out integrals, series, equations and the like exactly with the Wolfram Engine on your Mac, reached over Tailscale. Start it on the Mac with WolframHost/start.sh, which prints the address and keeps the token in ~/.config/manicule-wolfram/token. The bar shows whether it answered when the session started; tap it to check again. Each result carries a flag that shows the code behind it.") {
+            VStack(alignment: .leading, spacing: Space.x2) {
+                Text("Address")
+                TextField("http://100.x.y.z:8765", text: $wolframAddress)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .focused($wolframField, equals: .address)
+                    .maniculeField(focused: wolframField == .address) { wolframField = .address }
+                    .accessibilityIdentifier("settings.wolfram.address")
+                Text(hasWolframToken ? "Token: saved" : "Token")
+                HStack(spacing: Space.x2) {
+                    SecureField(hasWolframToken ? "Paste a new token to replace it" : "Paste the host's token", text: $wolframToken)
+                        .textContentType(.password)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .focused($wolframField, equals: .token)
+                        .maniculeField(focused: wolframField == .token) { wolframField = .token }
+                        .accessibilityIdentifier("settings.wolfram.token")
+                    Button("Save") {
+                        WolframToken.save(wolframToken)
+                        wolframToken = ""
+                        wolframField = nil
+                        hasWolframToken = WolframToken.read() != nil
+                    }
+                    .buttonStyle(.manicule(.secondary, compact: true))
+                    .disabled(wolframToken.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if hasWolframToken {
+                        Button("Remove", role: .destructive) {
+                            WolframToken.save("")
+                            hasWolframToken = false
+                        }
+                        .buttonStyle(.manicule(.secondary, compact: true))
+                    }
+                }
+                HStack(spacing: Space.x2) {
+                    Button("Check") {
+                        wolframCheck = String(localized: "Checking…")
+                        Task { wolframCheck = await WolframHost.isAvailable() ? String(localized: "The host answered.") : String(localized: "No answer from the host with this address and token.") }
+                    }
+                    .buttonStyle(.manicule(.secondary, compact: true))
+                    .disabled(!hasWolframToken || wolframAddress.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if let wolframCheck {
+                        Text(wolframCheck).font(.footnote).foregroundStyle(Color.textSecondary)
+                    }
+                }
+            }
+            .padding(.vertical, Space.x2)
+            .settingsRow()
         }
         SettingsSection("Assistant's Marks", note: "What the assistant writes and draws stays red until you keep it, then takes the colour chosen here. Line thickness, text size and font show straight away.") {
             SettingsChoiceRow(title: "Colour When Kept", value: keptColor.displayName, selection: $keptColor) {

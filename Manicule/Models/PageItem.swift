@@ -44,6 +44,9 @@ struct TextBox: Sendable, Hashable {
     var highlight: Highlight?
     /// The lines of a checklist that are ticked, counted from 0. Kept while the box is another kind of list.
     var checked: Set<Int> = []
+    /// The Wolfram Language that worked out what the box shows, when the assistant had a Wolfram host compute it. The box
+    /// carries a small flag that opens it.
+    var wolframCode: String?
 }
 
 extension TextBox {
@@ -417,6 +420,7 @@ struct PageItem: Sendable, Hashable, Identifiable {
             box.checked = Set(object["checked"]?.arrayValue?.compactMap { $0.intValue.flatMap { (0..<100_000).contains($0) ? $0 : nil } } ?? [])
             if let was = object["checkedText"]?.stringValue, was != string { box.checked = TextBox.checks(box.checked, carriedFrom: was, to: string) }
             box.dropStrayChecks()
+            box.wolframCode = object["wolfram"]?.stringValue
             content = .text(box)
         case ("link", _, _):
             let label = object["label"]?.stringValue ?? ""
@@ -469,6 +473,7 @@ struct PageItem: Sendable, Hashable, Identifiable {
             object["highlight"] = Self.optional(box.highlight, was: object["highlight"])
             object["checked"] = box.checked.isEmpty ? nil : .array(box.checked.sorted().map { .number(Double($0)) })
             object["checkedText"] = box.checked.isEmpty ? nil : .string(box.string)
+            object["wolfram"] = box.wolframCode.map { .string($0) }
             let foreign = box.face == .system && object["face"] != nil || box.list == nil && object["list"] != nil
             if !foreign { object["fit"] = box.face != .system || box.isItalic || box.list != nil || box.hasFormulas ? Self.fit(box, size: size) : nil }
         case .link(let link):

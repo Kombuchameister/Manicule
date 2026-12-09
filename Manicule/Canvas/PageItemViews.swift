@@ -10,6 +10,8 @@ final class PageItemView: UIView {
     private let picture = CALayer()
     /// Where a sticker, text box, link or tape is drawn. A picture has none.
     private var art: ItemArtView?
+    /// The flag beside a text box a Wolfram host worked out; a tap on it is caught by the page, which shows the code.
+    private var wolframFlag: UIImageView?
     private var onDark = false
     private var linkTitle = ""
     private var linkResolved = true
@@ -60,6 +62,10 @@ final class PageItemView: UIView {
         }
         art?.frame = bounds
         art?.fitScale()
+        if let wolframFlag {
+            let flag = WolframFlagArt.rect(itemSize: item.size)
+            wolframFlag.frame = CGRect(x: flag.minX * scale, y: flag.minY * scale, width: flag.width * scale, height: flag.height * scale)
+        }
     }
 
     /// The picture as shown, the whole file, for cropping it without reading it again.
@@ -80,6 +86,17 @@ final class PageItemView: UIView {
     }
 
     private func reload() {
+        if item.text?.wolframCode != nil {
+            if wolframFlag == nil {
+                let flag = UIImageView(image: WolframFlagArt.image(side: 36))
+                flag.contentMode = .scaleAspectFit
+                addSubview(flag)
+                wolframFlag = flag
+            }
+        } else {
+            wolframFlag?.removeFromSuperview()
+            wolframFlag = nil
+        }
         accessibilityHint = String(localized: "Touch and hold to move or resize")
         accessibilityTraits = .image
         accessibilityValue = nil

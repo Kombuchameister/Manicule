@@ -1,0 +1,131 @@
+(* Manicule's Wolfram host: runs Wolfram Language code sent by the app on the iPad and answers with the result as TeX.
+
+   POST /run   {"code": "..."}   with  Authorization: Bearer <token>
+     → {"ok": true,  "tex": "...", "text": "...", "messages": [...], "seconds": 0.12}
+     → {"ok": false, "error": "...", "messages": [...]}
+   GET  /health                  with the same header → {"ok": true, "version": "15.0 ..."}
+
+   Each request runs on its own, in a fresh context, so the code it was sent with reproduces its result alone. Started by
+   start.sh, which binds it to this Mac's Tailscale address and runs the kernel in a macOS sandbox (sandbox.sb): no outgoing
+   network, no writes outside ~/Library, no reads of keys, mail or documents. The list of blocked functions below is a second fence, not the first. *)
+
+$token = Environment["MANICULE_WOLFRAM_TOKEN"];
+$address = Environment["MANICULE_WOLFRAM_ADDRESS"];
+If[!StringQ[$token] || StringLength[$token] < 16 || !StringQ[$address],
+  Print["MANICULE_WOLFRAM_TOKEN and MANICULE_WOLFRAM_ADDRESS must be set; start the host with start.sh."]; Exit[1]];
+
+$timeLimit = 30;
+$memoryLimit = 2*^9;
+$maxBody = 200000;
+
+(* Functions that reach outside the kernel: files, processes, the network, or building code from strings past this check. *)
+$blocked = {"Run", "RunProcess", "StartProcess", "KillProcess", "Import", "ImportString", "ImportByteArray", "Get", "Needs",
+  "Read", "ReadList", "ReadLine", "ReadString", "ReadByteArray", "OpenRead", "OpenWrite", "OpenAppend", "Put", "PutAppend",
+  "Export", "Save", "DumpSave", "DeleteFile", "DeleteDirectory", "CreateDirectory", "CreateFile", "CopyFile",
+  "RenameFile", "SetDirectory", "FileNames", "URLRead", "URLExecute", "URLFetch", "URLSubmit", "URLDownload", "URLSave",
+  "SystemOpen", "Install", "LinkLaunch", "LinkCreate", "LinkConnect", "ExternalEvaluate", "StartExternalSession",
+  "SocketConnect", "SocketListen", "SocketOpen", "SendMail", "Quit", "Exit", "ToExpression", "Symbol", "MakeExpression",
+  "Uncompress", "BinaryDeserialize", "BinaryWrite", "WriteString", "Write", "CloudDeploy", "CloudEvaluate", "CloudPut",
+  "CloudGet", "Environment", "SetEnvironment", "Names", "Definition", "LibraryFunctionLoad", "Interpreter", "Databin",
+  "ServiceConnect", "ServiceExecute", "ResourceFunction", "ResourceObject", "LocalSubmit", "ParallelEvaluate",
+  "LaunchKernels", "RemoteEvaluate", "SystemCredential", "Encrypt", "Decrypt"};
+
+log[parts__] := Print[DateString[{"Hour", ":", "Minute", ":", "Second"}], "  ", parts];
+
+(* Pieces of a request that arrive apart, by socket, until the body is all there. *)
+$pending = <||>;
+
+reason[200] = "OK"; reason[400] = "Bad Request"; reason[401] = "Unauthorized"; reason[404] = "Not Found";
+reason[413] = "Payload Too Large";
+
+respond[socket_, status_Integer, answer_Association] := Module[{body, head},
+  body = ExportByteArray[answer, "RawJSON", "Compact" -> True];
+  head = "HTTP/1.1 " <> ToString[status] <> " " <> reason[status] <> "\r\nContent-Type: application/json; charset=utf-8\r\n" <>
+    "Content-Length: " <> ToString[Length[body]] <> "\r\nConnection: close\r\n\r\n";
+  Quiet[BinaryWrite[socket, Join[StringToByteArray[head, "ISO8859-1"], body]]];
+  Quiet[Close[socket]];
+  $pending = KeyDrop[$pending, Key[socket]];
+];
+
+symbolNames[held_] := DeleteDuplicates @ Cases[held, s_Symbol :> SymbolName[Unevaluated[s]], {0, Infinity}, Heads -> True];
+
+clip[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n] <> " …", s];
+
+run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
+  answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm},
+    held = Quiet @ Check[ToExpression[code, InputForm, Hold], $Failed];
+    Which[
+      held === $Failed,
+        <|"ok" -> False, "error" -> "The code doesn't parse as Wolfram Language.", "messages" -> {}|>,
+      (bad = Intersection[symbolNames[held], $blocked]) =!= {},
+        <|"ok" -> False, "error" -> "Not allowed on this host: " <> StringRiffle[bad, ", "] <>
+          ". Only computation runs here: no files, processes or network.", "messages" -> {}|>,
+      True,
+        start = AbsoluteTime[];
+        data = EvaluationData[TimeConstrained[MemoryConstrained[ReleaseHold[held], $memoryLimit, $memoryOut], $timeLimit, $timeOut]];
+        result = data["Result"];
+        Which[
+          result === $timeOut,
+            <|"ok" -> False, "error" -> "It ran past " <> ToString[$timeLimit] <> " seconds and was stopped.",
+              "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
+          result === $memoryOut,
+            <|"ok" -> False, "error" -> "It needed more than 2 GB of memory and was stopped.", "messages" -> {}|>,
+          !FreeQ[result, _Graphics | _Graphics3D | _Graph | _Image | _Legended],
+            <|"ok" -> False, "error" -> "The result is a picture; this host returns only formulas and values for now.",
+              "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
+          True,
+            <|"ok" -> True,
+              "tex" -> If[result === Null, "", clip[ToString[TeXForm[result]], 20000]],
+              "text" -> If[result === Null, "", clip[ToString[result, InputForm], 4000]],
+              "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
+              "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>]
+    ]
+  ];
+  Quiet[Remove[context <> "*"]];
+  answer
+];
+
+handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, headers, auth, body, code, answer},
+  text = ByteArrayToString[request, "ISO8859-1"];
+  split = First[StringPosition[text, "\r\n\r\n", 1], {}];
+  lines = StringSplit[StringTake[text, split[[1]] - 1], "\r\n"];
+  {method, path} = Replace[StringSplit[First[lines, ""]], {{m_, p_, ___} :> {m, p}, _ -> {"", ""}}];
+  headers = Association @ Cases[StringSplit[Rest[lines], ":", 2], {k_, v_} :> ToLowerCase[StringTrim[k]] -> StringTrim[v]];
+  auth = Lookup[headers, "authorization", ""];
+  If[auth =!= "Bearer " <> $token,
+    log["refused ", method, " ", path, ": wrong or missing token"];
+    Return[respond[socket, 401, <|"ok" -> False, "error" -> "Wrong or missing token."|>]]];
+  Which[
+    method === "GET" && path === "/health",
+      respond[socket, 200, <|"ok" -> True, "version" -> $Version|>],
+    method === "POST" && path === "/run",
+      body = Quiet @ Check[ImportByteArray[request[[split[[2]] + 1 ;;]], "RawJSON"], $Failed];
+      code = If[AssociationQ[body], Lookup[body, "code", Missing[]], Missing[]];
+      If[!StringQ[code] || StringTrim[code] === "",
+        respond[socket, 400, <|"ok" -> False, "error" -> "Send JSON with the code in \"code\"."|>],
+        log["run: ", clip[StringReplace[code, "\n" -> " "], 120]];
+        answer = run[code];
+        log[If[answer["ok"], "  -> " <> clip[answer["text"], 120], "  x " <> answer["error"]]];
+        respond[socket, 200, answer]],
+    True,
+      respond[socket, 404, <|"ok" -> False, "error" -> "Use POST /run or GET /health."|>]
+  ]
+];
+
+received[event_Association] := Module[{socket = event["SourceSocket"], data, text, split, length},
+  data = Join[Lookup[$pending, Key[socket], ByteArray[{}]], event["DataByteArray"]];
+  If[Length[data] > $maxBody, Return[respond[socket, 413, <|"ok" -> False, "error" -> "Too large."|>]]];
+  text = ByteArrayToString[data, "ISO8859-1"];
+  split = First[StringPosition[text, "\r\n\r\n", 1], None];
+  If[split === None, $pending[socket] = data; Return[]];
+  length = ToExpression @ First[StringCases[StringTake[text, split[[1]]],
+    RegularExpression["(?i)\r\ncontent-length:\\s*(\\d+)"] -> "$1"], "0"];
+  If[Length[data] - split[[2]] < length, $pending[socket] = data; Return[]];
+  $pending = KeyDrop[$pending, Key[socket]];
+  handle[socket, data]
+];
+
+listener = SocketListen[$address, received, HandlerFunctionsKeys -> {"SourceSocket", "DataByteArray"}];
+If[Head[listener] =!= SocketListener, log["Couldn't listen on ", $address]; Exit[1]];
+log["Manicule's Wolfram host is listening on ", $address, " (", $Version, ")"];
+While[True, Pause[0.1]];

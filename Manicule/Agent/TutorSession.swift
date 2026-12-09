@@ -21,6 +21,13 @@ final class TutorSession: AudioSessionUser {
         let speaker: Speaker
         var text: String
         let time: Date
+        /// For maths a Wolfram host worked out: the code that did it, which the panel offers to show.
+        var code: String? = nil
+    }
+
+    /// Whether the Wolfram host set up in Settings answered when the session started, so the assistant has run_wolfram.
+    enum WolframStatus: Equatable {
+        case notSetUp, checking, available, unavailable
     }
 
     /// The part of a page the tutor was last shown, in page points. Its tools place marks in this picture's terms.
@@ -152,6 +159,9 @@ final class TutorSession: AudioSessionUser {
     /// Think Harder, as set in the panel or in Settings. It is part of a connection's setup, so changing it while a
     /// session runs reconnects at once, carrying the conversation on.
     private(set) var thinksHarder = TutorSettings.thinksHarder
+    private(set) var wolfram = WolframStatus.notSetUp
+    /// Whether the connection was set up with run_wolfram.
+    @ObservationIgnored private var computes = false
     @ObservationIgnored private var settingsWatch: NSObjectProtocol?
 
     init(editor: EditorSession) {
@@ -267,7 +277,33 @@ final class TutorSession: AudioSessionUser {
         reconnects = 0
         sentKey = nil
         frame = nil
+        await checkWolfram()
         connect()
+    }
+
+    /// Asks the Wolfram host whether it is there. In a running session a change reconnects, so the assistant gains or
+    /// loses run_wolfram; like Think Harder, Gemini won't resume a conversation set up with other tools.
+    func checkWolfram() async {
+        guard WolframHost.isSetUp else { wolfram = .notSetUp; return reconnectForWolfram() }
+        wolfram = .checking
+        wolfram = await WolframHost.isAvailable() ? .available : .unavailable
+        TutorLog.write("Wolfram host \(wolfram == .available ? "answered" : "didn't answer").")
+        reconnectForWolfram()
+    }
+
+    private func reconnectForWolfram() {
+        guard isActive, setupDone, (wolfram == .available) != computes else { return }
+        TutorLog.write("Wolfram host is \(wolfram == .available ? "available" : "gone"); reconnecting to apply it.")
+        if replyOpen {
+            replyOpen = false
+            cutReply = true
+            audio?.flush()
+            if state == .speaking { state = .listening }
+        }
+        resumeHandle = nil
+        carryOver = true
+        show(notice: wolfram == .available ? String(localized: "Wolfram is available") : String(localized: "Wolfram isn't available"))
+        reconnect()
     }
 
     func stop() {
@@ -325,6 +361,7 @@ final class TutorSession: AudioSessionUser {
 
     private func connect() {
         thinks = TutorSettings.thinksHarder
+        computes = wolfram == .available
         // Only Gemini keeps a conversation to resume; another provider starts a new one from the transcript.
         if !TutorSettings.liveProvider.resumes, resumeHandle != nil {
             resumeHandle = nil
@@ -836,6 +873,51 @@ final class TutorSession: AudioSessionUser {
         }
     }
 
+    /// Runs code on the Wolfram host and puts its result in the panel or on the page as a text box that keeps the code.
+    private func runWolfram(_ code: String, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
+        TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 200))")
+        let result: WolframHost.Result
+        do {
+            result = try await WolframHost.run(code)
+        } catch {
+            TutorLog.write("Wolfram failed: \(error.localizedDescription)")
+            return .object(["error": .string(error.localizedDescription)])
+        }
+        var answer: [String: JSONValue] = ["result": .string(result.text)]
+        if !result.messages.isEmpty { answer["messages"] = .array(result.messages.map { .string($0) }) }
+        guard !result.tex.isEmpty else {
+            answer["delivered"] = .string("Nothing to show: the code gave no value. End it in the expression to show.")
+            return .object(answer)
+        }
+        if onPage, let landed = await placeWolfram(result.tex, code: code, place: place, x: x, y: y) {
+            append("(\(Tool.wolfram.spoken))", by: .note)
+            answer["delivered"] = .string("On the page, \(landed), with its code attached. Don't write or show it again.")
+        } else {
+            append("$$\(result.tex)$$", by: .shown)
+            if let last = lines.indices.last { lines[last].code = code }
+            answer["delivered"] = .string(onPage ? "It couldn't go on the page, so it is in the panel; say so."
+                                                 : "In the panel, with its code attached. Don't show it again.")
+        }
+        return .object(answer)
+    }
+
+    /// Places a Wolfram result where write_math would, as a text box of the user's own that carries its code.
+    private func placeWolfram(_ tex: String, code: String, place: String?, x: Double?, y: Double?) async -> String? {
+        guard !document.isReadOnly else { return nil }
+        if frame == nil { await sendPicture(force: true) }
+        guard let frame, let index = document.index(of: frame.pageID) else { return nil }
+        let at = x.flatMap { x in y.map { frame.point(x, $0) } }
+        let placed = await placeText(tex, math: true, place: place, at: at, width: nil, size: nil, frame: frame)
+        guard case .text(let string, let origin, let width, let size) = placed.shape else { return nil }
+        var box = AgentMark.box(string, size: size, tint: TutorSettings.keptColor)
+        box.wolframCode = code
+        let fitted = min(width, box.naturalWidth(limit: width) + 4)
+        let height = box.height(width: fitted)
+        editor.addItem(.text(box), size: CGSize(width: fitted, height: height), onPage: index,
+                       at: CGPoint(x: origin.x + fitted / 2, y: origin.y + height / 2), actionName: String(localized: "Add Wolfram Result"))
+        return placed.landed
+    }
+
     /// Writes a long answer on the page showing, below the latest writing, about as wide as the page shows; nil with no page.
     private func writeOnPage(_ text: String) async -> String? {
         if frame == nil { await sendPicture(force: true) }
@@ -871,6 +953,11 @@ final class TutorSession: AudioSessionUser {
             append("(\(tool.spoken))", by: .note)
             return .string("The graph of \(functions.joined(separator: ", ")) is on the page, in the middle of what the user sees. It is theirs to move, resize or edit; don't draw it again.")
         }
+        if tool == .wolfram {
+            guard let code = args["code"]?.stringValue, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Self.badArguments }
+            return await runWolfram(code, onPage: args["deliver"]?.stringValue == "page", place: args["place"]?.stringValue,
+                                    x: args["x"]?.doubleValue, y: args["y"]?.doubleValue)
+        }
         if tool == .show {
             let latex = args["latex"]?.stringValue ?? "", text = args["text"]?.stringValue ?? ""
             guard let shown = Self.panelTeX(latex: latex, text: text) else { return Self.badArguments }
@@ -893,7 +980,7 @@ final class TutorSession: AudioSessionUser {
         }
         let shape: AgentMark.Shape?
         switch tool {
-        case .look, .thinkHard, .plot:
+        case .look, .thinkHard, .plot, .wolfram:
             shape = nil
         case .show:
             shape = nil
@@ -1548,6 +1635,7 @@ final class TutorSession: AudioSessionUser {
         case clear = "clear_marks"
         case thinkHard = "think_hard"
         case plot = "plot_graph"
+        case wolfram = "run_wolfram"
 
         var spoken: String {
             switch self {
@@ -1567,6 +1655,7 @@ final class TutorSession: AudioSessionUser {
             case .clear: "cleared its marks"
             case .thinkHard: "thought it through"
             case .plot: "drew a graph"
+            case .wolfram: "worked it out with Wolfram"
             }
         }
     }
@@ -1580,7 +1669,7 @@ final class TutorSession: AudioSessionUser {
                 // The live model stays quick: set to think, it stops calling its tools. Think Harder is the think_hard tool.
                 "thinkingConfig": .object(["thinkingLevel": .string("MINIMAL")]),
             ]),
-            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style, thinksHarder: thinks))])])]),
+            "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style, thinksHarder: thinks, computes: computes))])])]),
             "tools": .array([.object(["functionDeclarations": .array(declarations())])]),
             "inputAudioTranscription": .object([:]),
             "outputAudioTranscription": .object([:]),
@@ -1690,7 +1779,16 @@ final class TutorSession: AudioSessionUser {
                      "x_min": number("Optional. Left end of x; -5 by default."), "x_max": number("Optional. Right end of x; 5 by default."),
                      "y_min": number("Optional. Bottom of y; fitted to the curves by default."), "y_max": number("Optional. Top of y.")],
                     required: ["functions"]),
-        ] + (thinks ? [
+        ] + (computes ? [
+            declare(.wolfram, "Run Wolfram Language on the Wolfram Engine on the user's Mac and put the exact result in the panel or on the page, with the code attached for the user to see. Returns the result, or the kernel's error to fix.",
+                    ["code": .object(["type": .string("STRING"), "description": .string("Wolfram Language that stands alone (each run starts fresh, nothing carries over from earlier runs) and ends in the expression whose value is the answer, such as Integrate[Exp[-a x^2], {x, -Infinity, Infinity}, Assumptions -> a > 0]. Formulas and values only, no plots.")]),
+                     "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
+                                         "description": .string("Where the result goes: page when the user wants it in the note, panel otherwise.")]),
+                     "place": place,
+                     "x": number("Optional, with deliver page. As for write_math."),
+                     "y": number("Optional, with deliver page. As for write_math.")],
+                    required: ["code", "deliver"]),
+        ] : []) + (thinks ? [
             declare(.thinkHard, "Hand a question to a stronger model that thinks it through at length. Takes up to a minute or two. The app puts its full answer where deliver says, by itself: you get back only a short summary, and you don't show or write the answer again.",
                     ["question": .object(["type": .string("STRING"), "description": .string("The question, complete and self-contained, as the user means it.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
@@ -1702,9 +1800,22 @@ final class TutorSession: AudioSessionUser {
         ] : [])
     }
 
-    static func instructions(for style: TutorSettings.Style, thinksHarder: Bool = false) -> String {
+    static func instructions(for style: TutorSettings.Style, thinksHarder: Bool = false, computes: Bool = false) -> String {
         (style == .assistant ? assistantRole : tutorRole) + "\n\n" + commonInstructions + (thinksHarder ? "\n\n" + thinkHarderInstructions : "")
+            + (computes ? "\n\n" + wolframInstructions : "")
     }
+
+    /// Added while the Wolfram host answers.
+    static let wolframInstructions = """
+    Wolfram is available: run_wolfram runs Wolfram Language on the Wolfram Engine on the user's Mac. Use it for exact \
+    symbolic work you'd otherwise do in your head: integrals, sums, series, limits, solving equations and differential \
+    equations, simplifying under assumptions, special functions, unit conversions and physical constants. Write code that \
+    stands alone and ends in the answer; give assumptions with Assumptions -> or Simplify[…, …]. The app puts the result \
+    where deliver says, set as a formula, with a small flag that shows the user the code that produced it, so they can check \
+    what was computed. Don't show or write a Wolfram result again with show_math or write_math: it would lose its code. If \
+    the run fails, read the error, fix the code and try again, at most twice; then say what went wrong. When you answer \
+    from a Wolfram result, say so in a few words.
+    """
 
     /// Added while Think Harder is on.
     static let thinkHarderInstructions = """

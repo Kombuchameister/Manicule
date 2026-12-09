@@ -188,6 +188,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private lazy var itemHold = UILongPressGestureRecognizer(target: self, action: #selector(heldPage))
     private var itemHoldIsFinger = false
     private lazy var tapeTap = UITapGestureRecognizer(target: self, action: #selector(tappedTape))
+    private lazy var wolframTap = UITapGestureRecognizer(target: self, action: #selector(tappedWolframFlag))
     private lazy var fingerTaps: [(tap: FingerTap, recognizer: UITapGestureRecognizer)] = FingerTap.allCases.map { tap in
         let recognizer = UITapGestureRecognizer(target: self, action: #selector(fingersTapped))
         recognizer.numberOfTapsRequired = tap.taps
@@ -303,7 +304,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         }
         itemTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         itemHold.minimumPressDuration = 0.45
-        for recognizer in [itemTap, itemHold, strokeHold, tapeTap] {
+        for recognizer in [itemTap, itemHold, strokeHold, tapeTap, wolframTap] {
             recognizer.cancelsTouchesInView = false
             recognizer.delaysTouchesEnded = false
             recognizer.delegate = self
@@ -1715,6 +1716,32 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         return nil
     }
 
+    // MARK: Wolfram results
+
+    /// The code behind the Wolfram flag under a point in the scroll view: each flag sits just outside its text box's top
+    /// right corner, turning with the box.
+    private func wolframCode(at point: CGPoint) -> String? {
+        guard bakedScale > 0 else { return nil }
+        let local = contentView.convert(point, from: scrollView)
+        for slot in slots.values where slot.page.hasItems && slot.card == nil && slot.frame.insetBy(dx: -30, dy: -30).contains(local) {
+            let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
+            for item in slot.page.items.reversed() {
+                guard let code = item.text?.wolframCode else { continue }
+                let dx = onPage.x - item.center.x, dy = onPage.y - item.center.y
+                let x = dx * cos(-item.rotation) - dy * sin(-item.rotation) + item.size.width / 2
+                let y = dx * sin(-item.rotation) + dy * cos(-item.rotation) + item.size.height / 2
+                if WolframFlagArt.rect(itemSize: item.size).insetBy(dx: -8, dy: -8).contains(CGPoint(x: x, y: y)) { return code }
+            }
+        }
+        return nil
+    }
+
+    /// A tap on a Wolfram result's flag, with a finger or the Pencil, shows the code that produced it.
+    @objc private func tappedWolframFlag(_ gesture: UITapGestureRecognizer) {
+        guard let code = wolframCode(at: gesture.location(in: scrollView)) else { return }
+        session.wolframCodeToShow = code
+    }
+
     // MARK: Study tape
 
     /// A tap on tape, with a finger or the Pencil, lifts it or puts it back. Nothing is saved: lifting is for looking.
@@ -1738,6 +1765,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if gestureRecognizer === inkGrip { return !holdsInk && !scrollView.isZooming && !(inkGripIsFinger && !fingersDraw && strokeHold.pencilIsNear()) }
         if gestureRecognizer === checkTap { return typedCheckbox(at: gestureRecognizer.location(in: textView)) != nil }
         if let tap = fingerTaps.first(where: { $0.recognizer === gestureRecognizer })?.tap { return allowsFingerTap(tap, gestureRecognizer) }
+        if gestureRecognizer === wolframTap {
+            return replay == nil && !isSelectingInk && textOverlay == nil && wolframCode(at: gestureRecognizer.location(in: scrollView)) != nil
+        }
         guard gestureRecognizer === tapeTap else { return true }
         return replay == nil && !isSelectingInk && textOverlay == nil && !isOnSelection(gestureRecognizer) && !isOnCaughtInk(gestureRecognizer)
             && item(at: gestureRecognizer.location(in: scrollView), tapeOnly: true) != nil
@@ -4800,7 +4830,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if lassoMoveOrigin != nil, pair.contains(where: { $0 === lassoHolder || $0 === heldScroll }),
            pair.contains(where: { $0 === scrollView.panGestureRecognizer || $0 === scrollView.pinchGestureRecognizer || $0 === heldScroll }) { return true }
         let doubleTap = fingerTaps.first { $0.tap == .doubleTap }?.recognizer
-        return [laserGesture, itemTap, itemHold, strokeHold, tapeTap, checkTap, doubleTap].contains { $0 === gestureRecognizer || $0 === other }
+        return [laserGesture, itemTap, itemHold, strokeHold, tapeTap, wolframTap, checkTap, doubleTap].contains { $0 === gestureRecognizer || $0 === other }
     }
 
     /// Two fingers are scrolling or zooming, not pointing.

@@ -1,0 +1,43 @@
+import XCTest
+@testable import Manicule
+
+@MainActor
+final class WolframHostTests: XCTestCase {
+    func testAResultIsReadWithItsTeXAndMessages() throws {
+        let data = Data(#"{"ok":true,"tex":"\\frac{x^3}{3}","text":"x^3\/3","messages":["Power::infy : Infinite expression 1/0 encountered."],"seconds":0.02}"#.utf8)
+        let result = try WolframHost.parse(data, status: 200)
+        XCTAssertEqual(result.tex, "\\frac{x^3}{3}")
+        XCTAssertEqual(result.text, "x^3/3")
+        XCTAssertEqual(result.messages.count, 1)
+        XCTAssertEqual(result.seconds, 0.02, accuracy: 0.0001)
+    }
+
+    func testTheHostsErrorIsPassedOnWithItsMessages() {
+        let data = Data(#"{"ok":false,"error":"Not allowed on this host: Run.","messages":["Run::x : y"]}"#.utf8)
+        XCTAssertThrowsError(try WolframHost.parse(data, status: 200)) { error in
+            XCTAssertEqual(error.localizedDescription, "Not allowed on this host: Run. Run::x : y")
+        }
+        XCTAssertThrowsError(try WolframHost.parse(Data(#"{"ok":false,"error":"Wrong or missing token."}"#.utf8), status: 401)) { error in
+            XCTAssertEqual(error.localizedDescription, "Wrong or missing token.")
+        }
+        XCTAssertThrowsError(try WolframHost.parse(Data("<html>".utf8), status: 502))
+    }
+
+    func testATextBoxKeepsTheCodeThatProducedItThroughSaving() throws {
+        var box = TextBox(string: "$$\\frac{2}{5}$$")
+        box.wolframCode = "Integrate[Sin[x]^2 Exp[-x], {x, 0, Infinity}]"
+        let item = PageItem(content: .text(box), center: CGPoint(x: 100, y: 100), size: CGSize(width: 120, height: 40))
+        let back = try XCTUnwrap(PageItem(json: item.json))
+        XCTAssertEqual(back.text?.wolframCode, box.wolframCode)
+        XCTAssertEqual(back.json, PageItem(json: back.json)?.json)
+
+        let plain = PageItem(content: .text(TextBox(string: "Oats")), center: .zero, size: CGSize(width: 50, height: 20))
+        XCTAssertNil(plain.json["wolfram"], "a box with no code is saved as before")
+        XCTAssertNil(PageItem(json: plain.json)?.text?.wolframCode)
+    }
+
+    func testTheAssistantIsToldAboutWolframOnlyWhenItIsAvailable() {
+        XCTAssertFalse(TutorSession.instructions(for: .assistant).contains("run_wolfram"))
+        XCTAssertTrue(TutorSession.instructions(for: .assistant, computes: true).contains("run_wolfram"))
+    }
+}

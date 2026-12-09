@@ -157,6 +157,8 @@ final class EditorSession {
     var inkConversion: InkConversion?
     /// The picked graph, when a tap on it asked for its sheet; the editor takes it up and opens the sheet.
     var graphToEdit: FunctionGraph?
+    /// The code behind a Wolfram result whose flag was tapped; the editor takes it up and shows it.
+    var wolframCodeToShow: String?
     /// Whether the round loop that started the selection can still be kept as the circle it reads as.
     var canKeepHeldLoop = false
     /// The shape a tap picked up, while one is: what its card can offer for it. The canvas keeps it.

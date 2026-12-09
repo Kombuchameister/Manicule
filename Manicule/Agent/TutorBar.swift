@@ -37,6 +37,12 @@ struct AssistantPanel: View {
     /// What a drag is doing to it, and how far it has gone.
     @State private var drag: (kind: DragKind, by: CGSize)?
     @State private var showsSettings = false
+    @State private var wolframCode: WolframCodeTarget?
+
+    private struct WolframCodeTarget: Identifiable {
+        let id = UUID()
+        let code: String
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum DragKind { case move, bottomRight, topLeft }
@@ -190,6 +196,7 @@ struct AssistantPanel: View {
                     .frame(idealWidth: 420, idealHeight: 560)
                     .presentationCompactAdaptation(.sheet)
                 }
+                .sheet(item: $wolframCode) { target in WolframCodeSheet(code: target.code).presentationCornerRadius(Radius.sheet) }
             layoutMenu
             if !docked {
                 iconButton(folded ? "chevron.up" : "chevron.down", label: folded ? "Expand" : "Fold") {
@@ -270,6 +277,9 @@ struct AssistantPanel: View {
                 }
             }
             Spacer(minLength: 0)
+            if tutor.wolfram != .notSetUp {
+                WolframStatusChip(status: tutor.wolfram) { Task { await tutor.checkWolfram() } }
+            }
             iconButton("brain", label: tutor.thinksHarder ? "Stop Thinking Harder" : "Think Harder", on: tutor.thinksHarder) {
                 tutor.setThinksHarder(!tutor.thinksHarder)
             }
@@ -459,8 +469,20 @@ struct AssistantPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.hairline))
+                .overlay(alignment: .topTrailing) {
+                    if let code = line.code {
+                        Button { wolframCode = WolframCodeTarget(code: code) } label: { WolframFlag() }
+                            .buttonStyle(.plain)
+                            .padding(Space.x2)
+                            .accessibilityLabel(Text("Show the Wolfram Code"))
+                            .accessibilityIdentifier("assistant.wolframCode")
+                    }
+                }
                 .contextMenu {
                     Button { UIPasteboard.general.string = line.text } label: { Label("Copy TeX", systemImage: "doc.on.doc") }
+                    if let code = line.code {
+                        Button { wolframCode = WolframCodeTarget(code: code) } label: { Label("Show the Wolfram Code", systemImage: "function") }
+                    }
                 }
                 .accessibilityLabel(Text(line.text))
         case .note:

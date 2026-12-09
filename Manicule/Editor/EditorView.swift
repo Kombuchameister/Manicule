@@ -124,6 +124,7 @@ fileprivate struct EditorContent: View {
     @State private var readingInk: InkToRead?
     @State private var readingMath: MathToRead?
     @State private var graphing: GraphTarget?
+    @State private var wolframCode: WolframCodeTarget?
     @State private var askingNotes: NotesChatTarget?
     @State private var hidesTranscript = false
     @State private var scanning = false
@@ -168,6 +169,11 @@ fileprivate struct EditorContent: View {
     }
 
     /// A graph being made, or the selected one being edited.
+    private struct WolframCodeTarget: Identifiable {
+        let id = UUID()
+        let code: String
+    }
+
     private struct GraphTarget: Identifiable {
         let id = UUID()
         let graph: FunctionGraph
@@ -551,6 +557,12 @@ fileprivate struct EditorContent: View {
             session.inkConversion = nil
             convertInk(kind)
         }
+        .onChange(of: session.wolframCodeToShow) { _, code in
+            guard let code else { return }
+            session.wolframCodeToShow = nil
+            wolframCode = WolframCodeTarget(code: code)
+        }
+        .sheet(item: $wolframCode) { target in WolframCodeSheet(code: target.code).presentationCornerRadius(Radius.sheet).appModels() }
         .onChange(of: session.graphToEdit) { _, graph in
             guard let graph else { return }
             session.graphToEdit = nil
@@ -1240,6 +1252,10 @@ fileprivate struct EditorContent: View {
                 .disabled(link.target.map { document.index(of: $0) == nil } ?? false)
                 .accessibilityIdentifier("editor.arrange.open")
                 arrangeButton("Rename Link", "pencil") { linkLabel = link.label; renamingLink = true }
+            }
+            if let code = item?.text?.wolframCode {
+                arrangeButton("Wolfram Code", "function") { wolframCode = WolframCodeTarget(code: code) }
+                    .accessibilityIdentifier("editor.arrange.wolfram")
             }
             if let graph = item?.graph {
                 arrangeButton("Edit Graph", "chart.xyaxis.line") { graphing = GraphTarget(graph: graph, editing: true) }
