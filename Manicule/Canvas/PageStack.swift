@@ -144,7 +144,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private lazy var textTap = UITapGestureRecognizer(target: self, action: #selector(textTapped))
     /// A finger drag that starts on one of the assistant's marks moves it, before it is kept or dismissed.
     private lazy var markPan = UIPanGestureRecognizer(target: self, action: #selector(markPanned))
-    private var markDrag: (pageID: UUID, id: String, last: CGPoint)?
+    private var markDrag: (pageID: UUID, id: String, last: CGPoint, before: [UUID: [AgentMark]])?
     /// While a shape is picked from the strip over the tray: the overlay that takes the drags, and where on which page one began.
     private var shapeOverlay: ShapeOverlay?
     /// Draw and Hold under way: the shape a stroke was straightened into while the pen is still down, shown over the
@@ -4032,13 +4032,16 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             let moved = gesture.translation(in: contentView)
             let start = CGPoint(x: point.x - moved.x / bakedScale, y: point.y - moved.y / bakedScale)
             guard let hit = agentMark(at: start) else { return }
-            markDrag = (hit.pageID, hit.mark.id, start)
+            markDrag = (hit.pageID, hit.mark.id, start, session.agentLayer.marks)
             fallthrough
         case .changed:
             guard let drag = markDrag else { return }
-            session.agentLayer.move(drag.id, by: CGSize(width: point.x - drag.last.x, height: point.y - drag.last.y), on: drag.pageID)
+            let page = pages.first { $0.id == drag.pageID }?.size
+            session.agentLayer.move(drag.id, by: CGSize(width: point.x - drag.last.x, height: point.y - drag.last.y), on: drag.pageID, within: page)
             markDrag?.last = point
         default:
+            // One drag is one step to undo.
+            if let drag = markDrag { session.agentLayer.recordUndo(String(localized: "Move Tutor's Mark"), before: drag.before) }
             markDrag = nil
         }
     }

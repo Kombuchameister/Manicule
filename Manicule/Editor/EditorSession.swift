@@ -229,6 +229,7 @@ final class EditorSession {
             self.canvas?.showFind(self.finder.matches, current: self.finder.current)
         }
         notePage(currentPage)
+        agentLayer.undoManager = document.undoManager
     }
 
     func pageDidChange(_ index: Int) {

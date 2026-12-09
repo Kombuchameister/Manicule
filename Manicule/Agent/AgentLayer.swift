@@ -268,8 +268,10 @@ final class AgentLayer {
     @discardableResult
     func remove(_ id: String) -> Bool {
         for (pageID, list) in marks where list.contains(where: { $0.id == id }) {
+            let before = marks
             marks[pageID] = list.filter { $0.id != id }
             changed()
+            recordUndo(String(localized: "Erase Tutor's Mark"), before: before)
             return true
         }
         return false
@@ -283,18 +285,57 @@ final class AgentLayer {
         }
     }
 
-    /// Moves a mark by an offset in page points, kept on the page.
-    func move(_ id: String, by offset: CGSize, on pageID: UUID) {
+    /// Moves a mark by an offset in page points. Given the page's size, the mark stays on it: a swipe that starts on a mark
+    /// once carried it off the page, out of sight, with no way to get it back.
+    func move(_ id: String, by offset: CGSize, on pageID: UUID, within page: CGSize? = nil) {
         guard var list = marks[pageID], let index = list.firstIndex(where: { $0.id == id }), offset != .zero else { return }
+        var offset = offset
+        if let page, let bounds = list[index].bounds {
+            offset.width = Self.clamped(offset.width, bounds.minX, bounds.width, page.width)
+            offset.height = Self.clamped(offset.height, bounds.minY, bounds.height, page.height)
+        }
+        guard offset != .zero else { return }
         list[index].shape = list[index].shape.offset(by: offset)
         marks[pageID] = list
         changed()
     }
 
-    func clear() {
+    /// An offset along one side that keeps a span starting at `start` on a page `side` long: wholly on it when it fits,
+    /// else its start at the page's edge.
+    nonisolated static func clamped(_ offset: CGFloat, _ start: CGFloat, _ length: CGFloat, _ side: CGFloat) -> CGFloat {
+        let lowest = -start, highest = max(side - length - start, lowest)
+        return min(max(offset, min(lowest, 0)), max(highest, 0))
+    }
+
+    /// Takes every mark away. With an action name it can be undone from the notebook's Undo, as Dismiss can.
+    func clear(undoName: String? = nil) {
         guard !marks.isEmpty || pointer != nil else { return }
+        let before = marks
         marks = [:]
         pointer = nil
+        changed()
+        if let undoName { recordUndo(undoName, before: before) }
+    }
+
+    // MARK: Undo
+
+    /// The notebook's undo manager. The marks aren't part of the notebook, but moving, erasing or dismissing them is
+    /// undone with everything else, so a stray swipe or tap never loses them.
+    @ObservationIgnored weak var undoManager: UndoManager?
+
+    /// Registers bringing the marks back to `before`, and redoing to how they are now.
+    func recordUndo(_ name: String, before: [UUID: [AgentMark]]) {
+        guard let undoManager, before != marks else { return }
+        let after = marks
+        undoManager.registerUndo(withTarget: self) { layer in
+            layer.restore(before)
+            layer.recordUndo(name, before: after)
+        }
+        undoManager.setActionName(name)
+    }
+
+    private func restore(_ saved: [UUID: [AgentMark]]) {
+        marks = saved
         changed()
     }
 

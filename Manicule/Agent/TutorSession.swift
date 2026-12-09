@@ -936,7 +936,7 @@ final class TutorSession: AudioSessionUser {
             guard let id = args["id"]?.stringValue else { return Self.badArguments }
             return .string(layer.remove(id) ? "Erased \(id)." : "No mark \(id).")
         case .clear:
-            layer.clear()
+            layer.clear(undoName: String(localized: "Clear Tutor's Marks"))
             return .string("Cleared all your marks.")
         }
         guard let shape else { return Self.badArguments }
@@ -1492,13 +1492,15 @@ final class TutorSession: AudioSessionUser {
             if !inkChanges.isEmpty, document.updateInk(inkChanges, actionName: name) {
                 for (pageID, records) in shapes { document.updatePage(pageID, actionName: name) { $0.shapes += records } }
             }
+            // Undoing Keep takes the ink away and puts the red marks back, to be moved, kept or dismissed again.
+            layer.recordUndo(name, before: kept)
             undo.endUndoGrouping()
             undo.setActionName(name)
         }
     }
 
     func dismissMarks() {
-        layer.clear()
+        layer.clear(undoName: String(localized: "Dismiss Tutor's Marks"))
     }
 
     // MARK: Transcript
@@ -1615,7 +1617,7 @@ final class TutorSession: AudioSessionUser {
             declare(.look, "Get a fresh picture of the part of the page the student is looking at. Call it before talking about the page if it may have changed."),
             declare(.show, "Show maths in your panel for the user to read; this does not touch the page. Put the formulas in latex, bare TeX with no dollar signs: the app sets each line as a displayed equation. Put any words in text.",
                     ["latex": .object(["type": .string("STRING"), "description": .string("The formulas in TeX, without dollar signs, \\[ or \\(: one step per line, the final result last, or one \\begin{aligned} … \\end{aligned} block for aligned steps.")]),
-                     "text": .object(["type": .string("STRING"), "description": .string("Optional. A sentence or two of words shown above the formulas; a symbol in it may go between single dollar signs, like $m$.")])]),
+                     "text": .object(["type": .string("STRING"), "description": .string("Optional. A sentence or two of words shown above the formulas; a symbol in it may go between single dollar signs, like $m$. The user reads it: don't also say it aloud.")])]),
             declare(.writeMath, "Write a formula on the page in red, only when the user asks for it on the page. Placed on free space below, to the right of, or continuing the user's writing, never over it. Returns the mark's id and where it went.",
                     ["latex": .object(["type": .string("STRING"), "description": .string("The formula in TeX, without dollar signs.")]),
                      "place": place,
@@ -1776,7 +1778,9 @@ final class TutorSession: AudioSessionUser {
     don't explain a wrong drawing away.
 
     Tools: call show_math, write_math or write_text before you talk about the result, and don't repeat what you said before a \
-    tool call after it.
+    tool call after it. The user reads what you show or write, so never say it aloud as well: after show_math, don't speak its \
+    text or describe its steps again, not even reworded. Say only what it doesn't already say, in one short sentence (where \
+    it is, a caveat, what to check), or nothing.
 
     Don't comment on every new picture. Speak up unasked only for a clear mistake, and otherwise wait to be asked.
     """
