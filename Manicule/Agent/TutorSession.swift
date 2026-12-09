@@ -305,6 +305,9 @@ final class TutorSession: AudioSessionUser {
         watchWolfram()
     }
 
+    /// When the run under way began. The host does one run at a time, so another waits behind it and times out.
+    @ObservationIgnored private var wolframRunSince: Date?
+
     /// How often a running session asks whether the host is up, so the chip follows it.
     static let wolframCheckInterval: Duration = .seconds(15)
     @ObservationIgnored private var wolframWatch: Task<Void, Never>?
@@ -326,7 +329,7 @@ final class TutorSession: AudioSessionUser {
     /// Asks whether the host is up, without starting it, and gives or takes run_wolfram to match.
     func refreshWolfram() async {
         guard WolframHost.isSetUp else { wolfram = .notSetUp; return reconnectForWolfram() }
-        guard wolfram != .starting else { return }
+        guard wolfram != .starting, wolframRunSince == nil else { return }
         let up = await WolframHost.problem() == nil
         guard wolfram != .starting else { return }
         let now: WolframStatus = up ? .available : (wolfram == .unavailable ? .unavailable : .off)
@@ -973,6 +976,13 @@ final class TutorSession: AudioSessionUser {
                             finishesLine asked: Bool = false) async -> JSONValue {
         TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 400)); lhs \(lhs.map { TutorLog.quote($0, limit: 200) } ?? "none"), "
                        + "\(onPage ? "to the page\(asked ? ", finishing the user's line" : ""), \(place ?? "below")\(x.map { " at \(Int($0)), \(Int(y ?? 0))" } ?? "")" : "to the panel")")
+        if let since = wolframRunSince {
+            TutorLog.write("Refused a second Wolfram run while one is under way.")
+            return .object(["error": .string("Nothing was run: the previous run has been going for \(Int(Date.now.timeIntervalSince(since))) s "
+                + "and the host does one at a time (it stops a run at 30 s). Tell the user it is still working, and try again once it has finished.")])
+        }
+        wolframRunSince = .now
+        defer { wolframRunSince = nil }
         let result: WolframHost.Result
         let wasRunning = wolfram == .available
         if !wasRunning {

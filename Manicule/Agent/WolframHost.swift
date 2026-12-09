@@ -44,6 +44,9 @@ enum WolframHost {
             let answer = try? JSONValue.parse(data)
             if status == 200, answer?["ok"]?.boolValue == true { return nil }
             return answer?["error"]?.stringValue ?? String(localized: "The host answered with status \(status).")
+        } catch let error as URLError where error.code == .timedOut {
+            // It took the connection but is busy with a long run, which holds up everything else: it is running.
+            return nil
         } catch {
             return error.localizedDescription
         }
