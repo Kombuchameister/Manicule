@@ -60,15 +60,27 @@ parseError[code_String] := With[{n = SyntaxLength[code], length = StringLength[c
     "The code doesn't parse as Wolfram Language: it stops making sense at character " <> ToString[n + 1] <> " of " <>
       ToString[length] <> ", after \"" <> StringTake[code, {Max[1, n - 20], Max[1, n]}] <> "\"."]];
 
-(* A variable named after a Greek letter, such as Lambda or alpha, is set as that letter: TeXForm would spell it out. *)
+(* TeXForm spells out a variable named after a Greek letter, and sets kE as one word: names are set as they are meant. *)
 $greek = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu",
   "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega"};
 greekName[name_String] := Which[
   MemberQ[$greek, name], Capitalize[name],
   MemberQ[$greek, Decapitalize[name]] && UpperCaseQ[StringTake[name, 1]], "Capital" <> name,
   True, None];
-greeked[expr_] := expr /. s_Symbol /; Context[s] =!= "System`" && greekName[SymbolName[Unevaluated[s]]] =!= None :>
-  RuleCondition[ToExpression["\\[" <> greekName[SymbolName[Unevaluated[s]]] <> "]"]];
+(* How a variable's name is set: a Greek letter's name as the letter, and a letter or Greek name followed by capitals
+   or digits, such as kE, LambdaE or x1, as that letter with them as its subscript. None for any other name. *)
+setName[name_String] := Module[{parts, base, label},
+  If[greekName[name] =!= None, Return[ToExpression["\\[" <> greekName[name] <> "]"]]];
+  parts = StringCases[name, RegularExpression["^([A-Za-z][a-z]*)([A-Z0-9]+)$"] -> {"$1", "$2"}];
+  If[parts === {}, Return[None]];
+  {base, label} = First[parts];
+  label = If[StringMatchQ[label, DigitCharacter ..], ToExpression[label], label];
+  Which[
+    StringLength[base] == 1, Subscript[ToExpression[base], label],
+    greekName[base] =!= None, Subscript[ToExpression["\\[" <> greekName[base] <> "]"], label],
+    True, None]];
+greeked[expr_] := expr /. s_Symbol /; Context[s] =!= "System`" && setName[SymbolName[Unevaluated[s]]] =!= None :>
+  RuleCondition[setName[SymbolName[Unevaluated[s]]]];
 
 (* TeX for a result. A result that holds only under conditions is shown with them, not in TeXForm's box. *)
 texOf[ConditionalExpression[value_, condition_]] :=
