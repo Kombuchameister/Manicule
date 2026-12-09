@@ -3394,8 +3394,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     /// Whether a fingertip landing here would pick up a shape with its tap, which then keeps PencilKit's own tap menu shut.
+    /// Whether a fingertip landed on something a tap picks up: a shape, a thing on the page such as a text box, or the
+    /// selection's outline and handles. PencilKit's own tap would open Select All and Insert Space over it.
     private func tapPicksShape(_ touch: UITouch) -> Bool {
         guard !lassoDraws, !fingersDraw, !isLocked, bakedScale > 0 else { return false }
+        if let selectionView, !selectionView.isHidden, selectionView.point(inside: touch.location(in: selectionView), with: nil) { return true }
+        if item(at: touch.location(in: scrollView)) != nil { return true }
         let point = touch.location(in: contentView)
         return shape(at: CGPoint(x: point.x / bakedScale, y: point.y / bakedScale)) != nil
     }

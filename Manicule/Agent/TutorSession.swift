@@ -1972,7 +1972,7 @@ final class TutorSession: AudioSessionUser {
     computed exactly what the left side says. Don't write the left side separately, and don't show or write a Wolfram \
     result again with show_math or write_math: it would lose its code. Write code that stands alone and ends in the \
     answer; give assumptions with Assumptions -> or Simplify[…, …]. If the run fails, read the error, fix the code and \
-    try again, at most twice; then say what went wrong. When you answer from a Wolfram result, say so in a few words.
+    try again, at most twice; then tell the user the error the host gave, as it gave it, and don't guess at another cause. When you answer from a Wolfram result, say so in a few words.
     """
 
     /// Added while Think Harder is on.

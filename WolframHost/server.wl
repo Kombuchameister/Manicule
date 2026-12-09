@@ -53,14 +53,28 @@ respond[socket_, status_Integer, answer_Association] := Module[{body, head},
 
 symbolNames[held_] := DeleteDuplicates @ Cases[held, s_Symbol :> SymbolName[Unevaluated[s]], {0, Infinity}, Heads -> True];
 
+(* Where code that doesn't parse goes wrong, for the assistant to fix it. *)
+parseError[code_String] := With[{n = SyntaxLength[code], length = StringLength[code]},
+  If[n > length,
+    "The code doesn't parse as Wolfram Language: it ends before it is complete (a bracket, brace or quote left open?).",
+    "The code doesn't parse as Wolfram Language: it stops making sense at character " <> ToString[n + 1] <> " of " <>
+      ToString[length] <> ", after \"" <> StringTake[code, {Max[1, n - 20], Max[1, n]}] <> "\"."]];
+
+(* TeX for a result. A result that holds only under conditions is shown with them, not in TeXForm's box. *)
+texOf[ConditionalExpression[value_, condition_]] :=
+  ToString[TeXForm[value]] <> "\\quad \\text{for } " <> ToString[TeXForm[condition]];
+texOf[result_] := ToString[TeXForm[result]];
+
 clip[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n] <> " …", s];
 
 run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
   answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm},
-    held = Quiet @ Check[ToExpression[code, InputForm, Hold], $Failed];
+    (* Syntax is checked on its own: a name the host itself uses, such as m or p, makes ToExpression warn that it is in
+       two contexts, which is harmless here and is no reason to refuse the code. *)
+    held = If[SyntaxQ[code], Quiet[ToExpression[code, InputForm, Hold]], $Failed];
     Which[
       held === $Failed,
-        <|"ok" -> False, "error" -> "The code doesn't parse as Wolfram Language.", "messages" -> {}|>,
+        <|"ok" -> False, "error" -> parseError[code], "messages" -> {}|>,
       (bad = Intersection[symbolNames[held], $blocked]) =!= {},
         <|"ok" -> False, "error" -> "Not allowed on this host: " <> StringRiffle[bad, ", "] <>
           ". Only computation runs here: no files, processes or network.", "messages" -> {}|>,
@@ -79,7 +93,7 @@ run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <
               "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
           True,
             <|"ok" -> True,
-              "tex" -> If[result === Null, "", clip[ToString[TeXForm[result]], 20000]],
+              "tex" -> If[result === Null, "", clip[texOf[result], 20000]],
               "text" -> If[result === Null, "", clip[ToString[result, InputForm], 4000]],
               "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
               "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>]

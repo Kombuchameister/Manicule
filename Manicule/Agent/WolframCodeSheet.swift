@@ -136,8 +136,8 @@ struct WolframFlag: View {
 enum WolframFlagArt {
     static let color = UIColor(red: 0.80, green: 0.27, blue: 0.16, alpha: 1)
     /// Its side in page points; it sits just outside the box's top right corner.
-    static let side: CGFloat = 18
-    static let gap: CGFloat = 3
+    static let side: CGFloat = 11
+    static let gap: CGFloat = 2
 
     /// The flag's rect in the item's own unturned frame, with the item's top left at the origin.
     static func rect(itemSize: CGSize) -> CGRect {
