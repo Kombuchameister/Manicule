@@ -38,13 +38,22 @@ struct DeepThinker: Sendable {
     computed, as their voice assistant relays it, and a picture of the page they are looking at, with a grey strip across \
     its top. Read the handwriting exactly as written: limits, indices, signs, factors and constants.
 
-    Answer with one JSON object and nothing else: {"code": "…", "lhs": "…", "finishes_line": false, "x": 0, "y": 0}
-    - code: Wolfram Language that stands alone and ends in the expression whose value is the answer; formulas and values \
-    only, no plots. Name symbols as the user writes them, so the result reads like their notes: a Greek letter as the \
+    Answer with one JSON object and nothing else: {"code": "…", "lhs": "…", "finishes_line": false, "x": 0, "y": 0}, or for \
+    a graph {"code": "…", "labels": ["…"]}
+    - code: Wolfram Language that stands alone and ends in the expression whose value is the answer: a formula or value, or, \
+    when a graph or plot is asked for, the plot. Name symbols as the user writes them, so the result reads like their notes: a Greek letter as the \
     letter itself, such as \\[CapitalLambda] or \\[Lambda], and a subscripted symbol as Subscript[k, "E"], its label in \
     quotes. Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions: put in \
     Assumptions what a physicist would take for granted here, such as a mass or a cut-off being real and positive, and no \
     more, since Wolfram adds whatever conditions the result still needs.
+    - A plot is redrawn by the app in its own style from the plot's lines and points alone, so end the code in one 2D plot \
+    of curves or points: Plot, ParametricPlot, PolarPlot, ContourPlot of equations (written with ==), ListPlot or \
+    ListLinePlot; for a differential equation, plot its NDSolveValue solution. Curves are told apart by their colour: plot \
+    several in one call, as a list, so each gets its own, and if Show must combine plots, give each its own PlotStyle \
+    colour. Choose ranges that show what matters. Leave out labels, legends, Filling and shading, which aren't drawn. 3D, density, vector and \
+    stream plots can't be drawn yet: answer with a problem saying so.
+    - labels: with a plot, each curve's name for the graph's key, in the order the code plots them, as plain text with \
+    Unicode symbols, such as "x² + y³ = 1", "r = 1 + cos θ" or "θ(t)".
     - lhs: what the code computes, in TeX without dollar signs or an equals sign, as the user wrote it.
     - finishes_line: true when the result completes a line on the page that ends in an equals sign and the request doesn't \
     ask for it elsewhere; the result then goes right after that sign, and only the result is shown.
@@ -60,6 +69,8 @@ struct DeepThinker: Sendable {
         var finishesLine = false
         var x: Double?
         var y: Double?
+        /// For a plot, its curves' names, in the order plotted.
+        var labels: [String] = []
     }
 
     enum WolframAnswer: Equatable {
@@ -75,8 +86,9 @@ struct DeepThinker: Sendable {
         if let problem = object["problem"]?.stringValue, !problem.isEmpty { return .problem(problem) }
         guard let code = object["code"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else { return nil }
         let lhs = object["lhs"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let labels = object["labels"]?.arrayValue?.compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) } ?? []
         return .plan(WolframPlan(code: code, lhs: lhs?.isEmpty == false ? lhs : nil, finishesLine: object["finishes_line"]?.boolValue == true,
-                                 x: object["x"]?.doubleValue, y: object["y"]?.doubleValue))
+                                 x: object["x"]?.doubleValue, y: object["y"]?.doubleValue, labels: labels))
     }
 
     // MARK: Choosing the model

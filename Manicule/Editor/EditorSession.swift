@@ -486,13 +486,14 @@ final class EditorSession {
 
     /// Places a graph: beside `ink` on its page when given (to its right if there is room, else below it), else in the
     /// middle of what shows of the current page.
-    func addGraph(_ graph: FunctionGraph, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
-        var size = FunctionGraph.defaultSize
+    func addGraph(_ graph: FunctionGraph, size wanted: CGSize = FunctionGraph.defaultSize, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
+        var size = wanted
         guard let ink, let index = document.index(of: ink.pageID) else {
             return addItem(.graph(graph), size: size, actionName: String(localized: "Add Graph"))
         }
         let page = document.pages[index].size
-        size = CGSize(width: min(size.width, page.width - 24), height: min(size.width, page.width - 24) * 0.75)
+        let width = min(size.width, page.width - 24)
+        size = CGSize(width: width, height: min(width * size.height / max(size.width, 1), page.height - 24))
         let right = ink.bounds.maxX + 16 + size.width <= page.width - 12
         let centre = right ? CGPoint(x: ink.bounds.maxX + 16 + size.width / 2, y: min(max(ink.bounds.midY, size.height / 2 + 12), page.height - size.height / 2 - 12))
                            : CGPoint(x: min(max(ink.bounds.minX + size.width / 2, size.width / 2 + 12), page.width - size.width / 2 - 12),

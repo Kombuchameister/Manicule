@@ -319,6 +319,9 @@ struct PageItem: Sendable, Hashable, Identifiable {
         return nil
     }
 
+    /// The Wolfram Language behind a result or a graph the Wolfram Engine computed; it shows the Wolfram flag.
+    var wolframCode: String? { text?.wolframCode ?? graph?.wolframCode }
+
     /// Study tape lies over the ink; everything else lies under it.
     var isOverInk: Bool { tape != nil }
 

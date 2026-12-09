@@ -86,7 +86,7 @@ final class PageItemView: UIView {
     }
 
     private func reload() {
-        if item.text?.wolframCode != nil {
+        if item.wolframCode != nil {
             if wolframFlag == nil {
                 let flag = UIImageView(image: WolframFlagArt.image(side: 36))
                 flag.contentMode = .scaleAspectFit

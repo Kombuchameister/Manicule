@@ -24,7 +24,10 @@ names but not to a bare `100.x` address) (Settings › Assistant › Wolfram), a
 - The kernel runs in a macOS sandbox (`sandbox.sb`): no outgoing network, no writes outside `~/Library` (Wolfram's
   licence needs it), and no reads of keys, mail, messages, documents or this repository. Functions that reach files,
   processes or the network are refused before the code runs, as a second fence.
-- Results that are pictures are refused for now: formulas and values only.
+- A 2D plot of curves and points (`Plot`, `ParametricPlot`, `PolarPlot`, `ContourPlot` of equations, `ListPlot`, plots
+  of `NDSolve` solutions) comes back as data, `"plot": {"curves", "x", "y", "aspect"}`, which the app draws in its own
+  style as a graph that keeps its code. Other pictures (3D, shaded or filled plots, arrows, grids of plots) are refused
+  for now, with the reason, so the code can be rewritten.
 
 The free Wolfram Engine licence allows only a couple of kernels at once. A test run that is killed can leave its kernel
 running and hold a slot ("not activated" errors): `pgrep -fl WolframKernel` shows them.

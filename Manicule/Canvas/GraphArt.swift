@@ -84,16 +84,29 @@ enum GraphArt {
             ctx.setStrokeColor(curve.tint.color(onDark: onDark).cgColor)
             ctx.strokePath()
         }
+        for (curve, samples) in graph.sampled {
+            let color = curve.tint.color(onDark: onDark).cgColor
+            ctx.addPath(path(of: samples, xs: xs, ys: ys, plot: plot))
+            ctx.setStrokeColor(color)
+            ctx.strokePath()
+            let radius = 2.5 * unit
+            ctx.setFillColor(color)
+            for index in stride(from: 0, to: samples.dots.count - 1, by: 2) {
+                let point = place(samples.dots[index], samples.dots[index + 1], xs: xs, ys: ys, plot: plot)
+                ctx.fillEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            }
+        }
         ctx.restoreGState()
 
-        // The key, top left, only when there is more than one curve or the curve is named.
-        let named = curves.filter { !$0.curve.expression.isEmpty }
+        // The key, top left, only when there is more than one curve or the curve is named. A function typed as a right
+        // side alone reads y = …; a Wolfram curve's name is shown as given.
+        let named = curves.map(\.curve).filter { !$0.expression.isEmpty } + graph.sampled.map(\.curve).filter { !$0.expression.isEmpty }
         if !named.isEmpty {
             UIGraphicsPushContext(ctx)
             let keyFont = UIFont.systemFont(ofSize: 10.5 * unit, weight: .medium)
             var y = plot.minY + 4 * unit
-            for (curve, _) in named.prefix(6) {
-                let label = curve.expression.contains("=") ? curve.expression : "y = \(curve.expression)"
+            for curve in named.prefix(6) {
+                let label = curve.samples != nil || curve.expression.contains("=") ? curve.expression : "y = \(curve.expression)"
                 let text = NSAttributedString(string: label, attributes: [.font: keyFont, .foregroundColor: curve.tint.color(onDark: onDark)])
                 let size = text.boundingRect(with: CGSize(width: plot.width - 12 * unit, height: 40 * unit), options: [.usesLineFragmentOrigin], context: nil).size
                 let back = CGRect(x: plot.minX + 4 * unit, y: y - 1 * unit, width: min(size.width, plot.width - 12 * unit) + 6 * unit, height: size.height + 2 * unit)
@@ -106,6 +119,28 @@ enum GraphArt {
             UIGraphicsPopContext()
         }
         ctx.restoreGState()
+    }
+
+    /// A point of the graph in the plot's rectangle. A point far beyond the view is drawn as just beyond it, so a line to
+    /// it still runs off the edge without asking Core Graphics to draw out to a huge coordinate.
+    static func place(_ x: Double, _ y: Double, xs: ClosedRange<Double>, ys: ClosedRange<Double>, plot: CGRect) -> CGPoint {
+        let width = xs.upperBound - xs.lowerBound, height = ys.upperBound - ys.lowerBound
+        let shownX = min(max(x, xs.lowerBound - width * 2), xs.upperBound + width * 2)
+        let shownY = min(max(y, ys.lowerBound - height * 2), ys.upperBound + height * 2)
+        return CGPoint(x: plot.minX + CGFloat((shownX - xs.lowerBound) / width) * plot.width,
+                       y: plot.maxY - CGFloat((shownY - ys.lowerBound) / height) * plot.height)
+    }
+
+    /// Wolfram's lines as a path in the plot, broken where it broke them.
+    static func path(of samples: FunctionGraph.Samples, xs: ClosedRange<Double>, ys: ClosedRange<Double>, plot: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        for segment in samples.segments where segment.count >= 4 {
+            path.move(to: place(segment[0], segment[1], xs: xs, ys: ys, plot: plot))
+            for index in stride(from: 2, to: segment.count - 1, by: 2) {
+                path.addLine(to: place(segment[index], segment[index + 1], xs: xs, ys: ys, plot: plot))
+            }
+        }
+        return path
     }
 
     /// The curve as a path in the plot, broken where the function is undefined or leaps (as tan x does at its poles).

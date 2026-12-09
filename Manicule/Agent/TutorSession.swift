@@ -1023,6 +1023,9 @@ final class TutorSession: AudioSessionUser {
             question += "\n\nThis changes an earlier result, computed with this code:\n\(previous.code)"
                 + (previous.lhs.map { "\nIt showed \($0) = the result." } ?? "")
         }
+        if let labels = target.flatMap(wolframLabels), !labels.isEmpty {
+            question += "\nIt is a graph whose curves are named \(labels.map { "\"\($0)\"" }.joined(separator: ", "))."
+        }
         handedWolfram = nil
         let seen = shot == nil ? "" : "The picture is the part of the page on screen now."
         var asked = question
@@ -1061,7 +1064,7 @@ final class TutorSession: AudioSessionUser {
                 isComputingWolfram = true
                 defer { isComputingWolfram = false }
                 let ran = try await WolframHost.run(written.code)
-                if ran.tex.isEmpty {
+                if ran.tex.isEmpty, ran.plot == nil {
                     lastProblem = "The code gave no value."
                     asked = question + "\n\nYour code was:\n\(written.code)\nIt gave no value. End it in the expression whose value is the answer, and answer with the JSON object again."
                     continue
@@ -1084,6 +1087,21 @@ final class TutorSession: AudioSessionUser {
 
         var answer: [String: JSONValue] = ["result": .string(result.text), "code": .string(plan.code)]
         if !result.messages.isEmpty { answer["messages"] = .array(result.messages.map { .string($0) }) }
+        if let plot = result.plot {
+            let count = plot.curves.count
+            answer["result"] = .string("A graph of \(count == 1 ? "one curve" : "\(count) curves")\(plan.labels.isEmpty ? "" : ": " + plan.labels.joined(separator: "; "))")
+            if let target, replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: plan.labels) {
+                append("(\(Tool.wolfram.spoken))", by: .note)
+                answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't draw it again.")
+            } else if await placeWolframPlot(plot, labels: plan.labels, code: plan.code, x: x, y: y) {
+                append("(\(Tool.wolfram.spoken))", by: .note)
+                answer["delivered"] = .string("On the page as a graph the user can move, resize and edit, with its code attached"
+                    + (onPage ? "" : "; a graph can't go in the panel, so say it is on the page") + ". Don't draw it again.")
+            } else {
+                answer["delivered"] = .string("It couldn't go on the page (the notebook can't be changed, or no page is showing); say so.")
+            }
+            return .object(answer)
+        }
         // A result that finishes the user's own line shows only itself: what it computes is written there already.
         var equals: CGPoint?
         if onPage, target == nil, plan.finishesLine {
@@ -1091,7 +1109,7 @@ final class TutorSession: AudioSessionUser {
             else if let x, let y, let frame { equals = frame.point(x, y) }
         }
         let lhs = plan.lhs
-        if let target, replaceWolfram(target, result: result.tex, code: plan.code, lhs: lhs) {
+        if let target, replaceWolfram(target, with: result, code: plan.code, lhs: lhs, labels: nil) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't write or show it again.")
             return .object(answer)
@@ -1111,11 +1129,35 @@ final class TutorSession: AudioSessionUser {
         return .object(answer)
     }
 
-    /// The code and left side of a Wolfram box on the page.
+    /// The code and left side of a Wolfram box or graph on the page.
     private func wolframBox(_ selection: ItemSelection) -> (code: String, lhs: String?)? {
-        guard let box = document.pages.first(where: { $0.id == selection.pageID })?.items.first(where: { $0.id == selection.itemID })?.text,
-              let code = box.wolframCode else { return nil }
-        return (code, box.wolframLHS)
+        guard let item = pageItem(selection), let code = item.wolframCode else { return nil }
+        return (code, item.text?.wolframLHS)
+    }
+
+    /// The names of a Wolfram graph's curves, in order.
+    private func wolframLabels(_ selection: ItemSelection) -> [String]? {
+        pageItem(selection)?.graph.map { $0.curves.map(\.expression) }
+    }
+
+    private func pageItem(_ selection: ItemSelection) -> PageItem? {
+        document.pages.first { $0.id == selection.pageID }?.items.first { $0.id == selection.itemID }
+    }
+
+    /// Puts a graph Wolfram plotted on the page showing, beside the writing at x, y when they are given, else in the
+    /// middle of what the user sees. False when it can't go on the page.
+    private func placeWolframPlot(_ plot: WolframHost.Plot, labels: [String], code: String, x: Double?, y: Double?) async -> Bool {
+        guard !document.isReadOnly else { return false }
+        if frame == nil { await sendPicture(force: true) }
+        let graph = FunctionGraph(wolfram: plot, labels: labels, code: code)
+        let size = FunctionGraph.size(aspect: plot.aspect)
+        if let frame, let x, let y {
+            let point = frame.point(x, y)
+            editor.addGraph(graph, size: size, beside: (frame.pageID, CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)))
+        } else {
+            editor.addGraph(graph, size: size)
+        }
+        return true
     }
 
     /// The result as shown, after what was computed and an equals sign when the assistant gave it in TeX. Stray dollar
@@ -1189,31 +1231,48 @@ final class TutorSession: AudioSessionUser {
 
     /// The page box with this id that shows a Wolfram result.
     private func wolframItem(_ id: UUID) -> ItemSelection? {
-        document.pages.first { $0.items.contains { $0.id == id && $0.text?.wolframCode != nil } }.map { ItemSelection(pageID: $0.id, itemID: id) }
+        document.pages.first { $0.items.contains { $0.id == id && $0.wolframCode != nil } }.map { ItemSelection(pageID: $0.id, itemID: id) }
     }
 
     /// Puts a new result in a Wolfram box where it stands, as one undo step, shown as the box showed the old one: after
-    /// lhs and an equals sign, or alone when it finishes the user's line. False when the box is gone.
-    private func replaceWolfram(_ target: ItemSelection, result: String, code: String, lhs: String?) -> Bool {
+    /// lhs and an equals sign, or alone when it finishes the user's line. A plot replaces a graph where it stands, its
+    /// curves keeping their colours and, unless `labels` names them anew, their names. Code that now gives a plot where
+    /// it gave a formula, or the other way round, turns the one into the other in place. False when the result is gone.
+    private func replaceWolfram(_ target: ItemSelection, with result: WolframHost.Result, code: String, lhs: String?, labels: [String]?) -> Bool {
         guard !document.isReadOnly, let page = document.pages.first(where: { $0.id == target.pageID }),
-              page.items.contains(where: { $0.id == target.itemID && $0.text != nil }) else { return false }
+              page.items.contains(where: { $0.id == target.itemID && $0.wolframCode != nil }) else { return false }
         document.updateItems(onPage: target.pageID, actionName: String(localized: "Rerun Wolfram")) { items in
-            guard let index = items.firstIndex(where: { $0.id == target.itemID }), var box = items[index].text else { return }
-            box.string = "$$\(Self.wolframEquation(lhs: box.wolframFinishesLine ? nil : lhs, result: result))$$"
-            box.wolframCode = code
-            box.wolframLHS = lhs
-            items[index].content = .text(box)
-            items[index] = items[index].fittedToText().fittedToFormulas(limit: page.size.width * 1.5)
+            guard let index = items.firstIndex(where: { $0.id == target.itemID }) else { return }
+            let old = items[index]
+            if let plot = result.plot {
+                let names = labels.flatMap { $0.isEmpty ? nil : $0 } ?? old.graph?.curves.map(\.expression) ?? []
+                var graph = FunctionGraph(wolfram: plot, labels: names, code: code)
+                if let before = old.graph {
+                    graph.showsGrid = before.showsGrid
+                    for curve in graph.curves.indices where curve < before.curves.count { graph.curves[curve].tint = before.curves[curve].tint }
+                } else {
+                    items[index].size = FunctionGraph.size(aspect: plot.aspect)
+                }
+                items[index].content = .graph(graph)
+            } else {
+                var box = old.text ?? AgentMark.box("", size: 24, tint: TutorSettings.keptColor)
+                box.string = "$$\(Self.wolframEquation(lhs: box.wolframFinishesLine ? nil : lhs, result: result.tex))$$"
+                box.wolframCode = code
+                box.wolframLHS = lhs
+                items[index].content = .text(box)
+                items[index] = items[index].fittedToText().fittedToFormulas(limit: page.size.width * 1.5)
+            }
         }
         return true
     }
 
     enum WolframRerunError: LocalizedError {
-        case noValue, gone
+        case noValue, gone, plotInPanel
         var errorDescription: String? {
             switch self {
             case .noValue: String(localized: "The code gave no value. End it in the expression to show.")
             case .gone: String(localized: "The result is no longer there to update.")
+            case .plotInPanel: String(localized: "The code gives a plot, which can't be shown in the panel. Ask the assistant to put it on the page.")
             }
         }
     }
@@ -1229,10 +1288,12 @@ final class TutorSession: AudioSessionUser {
             defer { isComputingWolfram = false }
             result = try await WolframHost.run(code)
         }
-        guard !result.tex.isEmpty else { throw WolframRerunError.noValue }
+        guard !result.tex.isEmpty || result.plot != nil else { throw WolframRerunError.noValue }
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
         if let item {
-            guard replaceWolfram(item, result: result.tex, code: code, lhs: lhs) else { throw WolframRerunError.gone }
+            guard replaceWolfram(item, with: result, code: code, lhs: lhs, labels: nil) else { throw WolframRerunError.gone }
+        } else if result.plot != nil {
+            throw WolframRerunError.plotInPanel
         } else if let line, let index = lines.firstIndex(where: { $0.id == line }) {
             lines[index].text = "$$\(tex)$$"
             lines[index].code = code
@@ -2149,14 +2210,15 @@ final class TutorSession: AudioSessionUser {
                     ["x": number("0 to 1000 across."), "y": number("0 to 1000 down.")], required: ["x", "y"]),
             declare(.erase, "Erase one of your marks by its id.", ["id": .object(["type": .string("STRING")])], required: ["id"]),
             declare(.clear, "Erase all of your marks."),
-            declare(.plot, "Put a graph of one or more functions of x on the page, when the user asks for a graph, plot or sketch of a function. It is a real graph the user keeps, moves and edits, not a red mark.",
+            declare(.plot, "Put a graph of one or more functions of x on the page, when the user asks for a graph, plot or sketch of a function. It is a real graph the user keeps, moves and edits, not a red mark."
+                    + (computes ? " For a curve that isn't y as a function of x (implicit, parametric, polar), a solution of a differential equation, or anything these functions can't write, use run_wolfram instead." : ""),
                     ["functions": .object(["type": .string("ARRAY"), "items": .object(["type": .string("STRING")]),
                                            "description": .string("Each a function of x in calculator form: x^2 - 4, 2sin(3x), sqrt(x), |x|, e^(-x), ln(x); a name is allowed, as in g(x) = x - 2.")]),
                      "x_min": number("Optional. Left end of x; -5 by default."), "x_max": number("Optional. Right end of x; 5 by default."),
                      "y_min": number("Optional. Bottom of y; fitted to the curves by default."), "y_max": number("Optional. Top of y.")],
                     required: ["functions"]),
         ] + (computes ? [
-            declare(.wolfram, "Have the Wolfram Engine on the user's Mac compute something, when the user asks for Wolfram. You don't write the code: a stronger model reads the page and your request, writes the code and runs it, and the app puts the result, with its code attached, where deliver says. Takes some seconds. Returns the result, or why there is none.",
+            declare(.wolfram, "Have the Wolfram Engine on the user's Mac compute or plot something, when the user asks for Wolfram or for a graph plot_graph can't draw. You don't write the code: a stronger model reads the page and your request, writes the code and runs it, and the app puts the result, with its code attached, where deliver says; a plot always goes on the page, as a graph the user keeps. Takes some seconds. Returns the result, or why there is none.",
                     ["request": .object(["type": .string("STRING"), "description": .string("What to compute, in words: what the user asked for, as they put it, and which of their writing it is about, such as \"the integral on their last line, finishing it after their equals sign\", with any choice they made, such as an assumption or the form of the result. Not Wolfram Language.")]),
                      "replaces": .object(["type": .string("STRING"), "description": .string("Optional. The id of a Wolfram result on the page the user handed you, to change it where it is instead of adding a new one.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
@@ -2197,7 +2259,9 @@ final class TutorSession: AudioSessionUser {
     /// Added while the Wolfram host answers.
     static let wolframInstructions = """
     Wolfram: run_wolfram has the Wolfram Engine on the user's Mac compute something. Use it only when the user asks for \
-    Wolfram; otherwise work things out yourself as usual. You don't write the code: say in request what to compute and \
+    Wolfram, or for a graph that plot_graph can't draw (an implicit, parametric or polar curve, or the solution of a \
+    differential equation), which Wolfram plots and the app puts on the page as a graph; otherwise work things out \
+    yourself as usual. Graphs in 3D, and density, vector and stream plots, can't be drawn yet. You don't write the code: say in request what to compute and \
     which of their writing it is about, and a stronger model reads the page, writes the code and runs it, which takes \
     some seconds, so say in a few words that you're on it. A Wolfram result exists only when run_wolfram returned one: \
     never say you used Wolfram or placed a Wolfram result otherwise. It carries its code, so it goes in the note or the \

@@ -1248,10 +1248,10 @@ fileprivate struct EditorContent: View {
                 .accessibilityIdentifier("editor.arrange.open")
                 arrangeButton("Rename Link", "pencil") { linkLabel = link.label; renamingLink = true }
             }
-            if let code = item?.text?.wolframCode {
+            if let code = item?.wolframCode {
                 arrangeButton("Wolfram Code", "function") {
                     wolframCode = WolframSource(code: code, lhs: item?.text?.wolframLHS, finishesLine: item?.text?.wolframFinishesLine == true,
-                                                item: session.selection)
+                                                isPlot: item?.graph != nil, item: session.selection)
                 }
                     .accessibilityIdentifier("editor.arrange.wolfram")
             }

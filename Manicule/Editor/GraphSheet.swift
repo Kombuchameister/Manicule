@@ -44,7 +44,7 @@ struct GraphSheet: View {
     /// The graph as the fields now set it.
     private var shown: FunctionGraph {
         var shown = graph
-        shown.curves = graph.curves.filter { !$0.expression.trimmingCharacters(in: .whitespaces).isEmpty }
+        shown.curves = graph.curves.filter { $0.samples != nil || !$0.expression.trimmingCharacters(in: .whitespaces).isEmpty }
         shown.xMin = Self.number(xMin) ?? graph.xMin
         shown.xMax = Self.number(xMax) ?? graph.xMax
         shown.yMin = fitsY ? nil : Self.number(yMin)
@@ -111,7 +111,7 @@ struct GraphSheet: View {
                         dismiss()
                     }
                     .buttonStyle(.manicule(.primary, inBar: true))
-                    .disabled(shown.plottable.isEmpty)
+                    .disabled(!shown.isDrawable)
                     .accessibilityIdentifier("graph.done")
                 }
                 .boardBackground()
@@ -123,7 +123,9 @@ struct GraphSheet: View {
 
     private func curveRow(_ curve: Binding<FunctionGraph.Curve>) -> some View {
         let text = curve.wrappedValue.expression.trimmingCharacters(in: .whitespaces)
-        let problem: String? = text.isEmpty ? nil : {
+        // A curve Wolfram computed is drawn from its points: its text is only its name in the key.
+        let fromWolfram = curve.wrappedValue.samples != nil
+        let problem: String? = text.isEmpty || fromWolfram ? nil : {
             do { _ = try MathExpression(text); return nil } catch let error as MathExpression.ParseError { return error.message } catch { return error.localizedDescription }
         }()
         return VStack(alignment: .leading, spacing: Space.x1) {
@@ -139,8 +141,10 @@ struct GraphSheet: View {
                 }
                 .accessibilityLabel(Text("Colour"))
                 .accessibilityValue(Text(curve.wrappedValue.tint.displayName))
-                Text("y =").foregroundStyle(Color.textSecondary)
-                TextField("x^2 - 4", text: curve.expression)
+                if !fromWolfram {
+                    Text("y =").foregroundStyle(Color.textSecondary)
+                }
+                TextField(fromWolfram ? "Name in the key" : "x^2 - 4", text: curve.expression)
                     .font(.body.monospaced())
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -159,6 +163,9 @@ struct GraphSheet: View {
             }
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.textSecondary).padding(.leading, 52)
+            } else if fromWolfram {
+                Text("Computed by Wolfram. Change it with its code: the Wolfram Code button beside the graph.")
+                    .font(.footnote).foregroundStyle(Color.textSecondary).padding(.leading, 52)
             }
         }
     }

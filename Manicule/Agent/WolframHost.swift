@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Security
 
@@ -26,11 +27,52 @@ enum WolframHost {
     }
 
     /// What one run gave: the result as TeX and as Wolfram Language, and any messages the kernel printed on the way.
+    /// A 2D plot of curves and points comes as `plot` instead, with no TeX.
     struct Result: Equatable, Sendable {
         var tex: String
         var text: String
         var messages: [String]
         var seconds: Double
+        var plot: Plot?
+    }
+
+    /// A plot Wolfram computed and the app draws: each curve's lines and dots in plot coordinates, in the order Wolfram
+    /// coloured them, with its ranges and its height over its width.
+    struct Plot: Equatable, Sendable {
+        struct Curve: Equatable, Sendable {
+            var segments: [[CGPoint]]
+            var dots: [CGPoint]
+        }
+
+        var curves: [Curve]
+        var x: ClosedRange<Double>
+        var y: ClosedRange<Double>
+        var aspect: Double
+
+        /// Read from the host's answer; nil when it holds nothing to draw.
+        init?(_ value: JSONValue?) {
+            guard let value, let list = value["curves"]?.arrayValue else { return nil }
+            func points(_ numbers: JSONValue?) -> [CGPoint] {
+                let flat = numbers?.arrayValue?.compactMap(\.doubleValue) ?? []
+                return stride(from: 0, to: flat.count - 1, by: 2).compactMap { index in
+                    let x = flat[index], y = flat[index + 1]
+                    return x.isFinite && y.isFinite ? CGPoint(x: x, y: y) : nil
+                }
+            }
+            func range(_ pair: JSONValue?) -> ClosedRange<Double>? {
+                guard let ends = pair?.arrayValue?.compactMap(\.doubleValue), ends.count == 2,
+                      ends.allSatisfy(\.isFinite), ends[0] < ends[1] else { return nil }
+                return ends[0]...ends[1]
+            }
+            curves = list.map { curve in
+                Curve(segments: (curve["segments"]?.arrayValue ?? []).map(points).filter { $0.count >= 2 }, dots: points(curve["dots"]))
+            }.filter { !$0.segments.isEmpty || !$0.dots.isEmpty }
+            guard !curves.isEmpty, let x = range(value["x"]), let y = range(value["y"]) else { return nil }
+            self.x = x
+            self.y = y
+            let aspect = value["aspect"]?.doubleValue ?? 0
+            self.aspect = aspect.isFinite && aspect > 0 ? aspect : 0.75
+        }
     }
 
     /// Whether the host answers with this token, within a few seconds.
@@ -143,8 +185,12 @@ enum WolframHost {
             let error = answer["error"]?.stringValue ?? String(localized: "The Wolfram host refused (status \(status)).")
             throw Failure(message: ([error] + messages).joined(separator: " "), fromCode: status == 200)
         }
+        let plot = Plot(answer["plot"])
+        if answer["plot"] != nil, plot == nil {
+            throw Failure(message: String(localized: "The Wolfram host sent a plot that couldn't be read."))
+        }
         return Result(tex: answer["tex"]?.stringValue ?? "", text: answer["text"]?.stringValue ?? "", messages: messages,
-                      seconds: answer["seconds"]?.doubleValue ?? 0)
+                      seconds: answer["seconds"]?.doubleValue ?? 0, plot: plot)
     }
 
     private static func request(_ path: String, timeout: TimeInterval) -> URLRequest? {

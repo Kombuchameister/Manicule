@@ -1,0 +1,105 @@
+import XCTest
+@testable import Manicule
+
+/// Plots the Wolfram Engine computes and the app draws as its own graphs.
+@MainActor
+final class WolframPlotTests: XCTestCase {
+    /// As the host answers for ContourPlot[{x^2 + y^2 == 1, y == x}, …]: two curves, the first in two pieces.
+    private let answer = Data(#"""
+    {"ok":true,"tex":"","text":"Graphics","messages":[],"seconds":0.4,
+     "plot":{"curves":[{"segments":[[0,1,1,0,0,-1],[-1,0,0,1]],"dots":[]},{"segments":[[-2,-2,2,2]],"dots":[0.5,0.5]}],
+             "x":[-2,2],"y":[-2.5,2.5],"aspect":1.0}}
+    """#.utf8)
+
+    func testAPlotIsReadAsCurvesOfPointsWithItsRanges() throws {
+        let result = try WolframHost.parse(answer, status: 200)
+        XCTAssertEqual(result.tex, "")
+        let plot = try XCTUnwrap(result.plot)
+        XCTAssertEqual(plot.curves.count, 2)
+        XCTAssertEqual(plot.curves[0].segments.map(\.count), [3, 2], "broken where Wolfram broke it")
+        XCTAssertEqual(plot.curves[0].segments[0][1], CGPoint(x: 1, y: 0))
+        XCTAssertEqual(plot.curves[1].dots, [CGPoint(x: 0.5, y: 0.5)])
+        XCTAssertEqual(plot.x, -2...2)
+        XCTAssertEqual(plot.y, -2.5...2.5)
+        XCTAssertEqual(plot.aspect, 1)
+    }
+
+    func testAPlotThatCantBeReadIsAnErrorNotAnEmptyResult() {
+        let empty = Data(#"{"ok":true,"tex":"","text":"Graphics","plot":{"curves":[],"x":[0,1],"y":[0,1],"aspect":1}}"#.utf8)
+        XCTAssertThrowsError(try WolframHost.parse(empty, status: 200))
+        let backwards = Data(#"{"ok":true,"tex":"","text":"Graphics","plot":{"curves":[{"segments":[[0,0,1,1]]}],"x":[1,0],"y":[0,1],"aspect":1}}"#.utf8)
+        XCTAssertThrowsError(try WolframHost.parse(backwards, status: 200))
+        // A formula has no plot.
+        XCTAssertNil(try WolframHost.parse(Data(#"{"ok":true,"tex":"x","text":"x"}"#.utf8), status: 200).plot)
+    }
+
+    func testAWolframGraphKeepsItsPointsNamesAndCodeThroughSaving() throws {
+        let plot = try XCTUnwrap(WolframHost.parse(answer, status: 200).plot)
+        let code = "ContourPlot[{x^2 + y^2 == 1, y == x}, {x, -2, 2}, {y, -2, 2}]"
+        let graph = FunctionGraph(wolfram: plot, labels: ["x² + y² = 1"], code: code)
+        XCTAssertEqual(graph.curves.map(\.expression), ["x² + y² = 1", ""], "a curve the model didn't name has no name")
+        XCTAssertEqual(graph.curves.map(\.tint), [.cobalt, .tomato])
+        XCTAssertEqual(graph.fixedYRange, -2.5...2.5, "Wolfram's ranges are kept")
+        XCTAssertTrue(graph.plottable.isEmpty, "the names aren't parsed as functions of x")
+        XCTAssertEqual(graph.sampled.count, 2)
+        XCTAssertTrue(graph.isDrawable)
+
+        let item = PageItem(content: .graph(graph), center: CGPoint(x: 200, y: 200), size: FunctionGraph.size(aspect: plot.aspect))
+        XCTAssertEqual(item.wolframCode, code, "the graph shows the Wolfram flag")
+        let read = try XCTUnwrap(PageItem(json: item.json))
+        XCTAssertEqual(read.graph, graph)
+        XCTAssertEqual(read.graph?.curves[1].samples?.dots, [0.5, 0.5])
+        XCTAssertEqual(read.wolframCode, code)
+
+        let typed = PageItem(content: .graph(FunctionGraph(expressions: ["x^2"])), center: .zero, size: FunctionGraph.defaultSize)
+        XCTAssertNil(typed.json["wolfram"], "a graph of typed functions is saved as before")
+        XCTAssertNil(typed.wolframCode)
+    }
+
+    func testAFittedYRangeTakesInWolframsPoints() throws {
+        var graph = FunctionGraph(wolfram: try XCTUnwrap(WolframHost.parse(answer, status: 200).plot), labels: [], code: "c")
+        graph.yMin = nil
+        graph.yMax = nil
+        XCTAssertLessThanOrEqual(graph.yRange.lowerBound, -2)
+        XCTAssertGreaterThanOrEqual(graph.yRange.upperBound, 2)
+    }
+
+    func testAWolframCurveIsDrawnInItsPiecesAndItsDots() throws {
+        let graph = FunctionGraph(wolfram: try XCTUnwrap(WolframHost.parse(answer, status: 200).plot), labels: [], code: "c")
+        let samples = try XCTUnwrap(graph.curves[0].samples)
+        let path = GraphArt.path(of: samples, xs: -2...2, ys: -2...2, plot: CGRect(x: 0, y: 0, width: 100, height: 100))
+        var moves = 0, lines = 0
+        path.applyWithBlock { element in
+            if element.pointee.type == .moveToPoint { moves += 1 }
+            if element.pointee.type == .addLineToPoint { lines += 1 }
+        }
+        XCTAssertEqual(moves, 2)
+        XCTAssertEqual(lines, 3)
+        // A point far off the plot is drawn just beyond its edge.
+        XCTAssertEqual(GraphArt.place(0, 1e300, xs: -1...1, ys: -1...1, plot: CGRect(x: 0, y: 0, width: 100, height: 100)).y, -200)
+
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 320)).image { context in
+            GraphArt.draw(graph, in: context.cgContext, rect: CGRect(x: 0, y: 0, width: 320, height: 320), onDark: false)
+        }
+        XCTAssertEqual(image.size.width, 320)
+    }
+
+    func testAPlotIsPlacedAboutAsWolframShapedIt() {
+        XCTAssertEqual(FunctionGraph.size(aspect: 1), CGSize(width: 320, height: 320))
+        XCTAssertEqual(FunctionGraph.size(aspect: 0.618).height, 198)
+        XCTAssertEqual(FunctionGraph.size(aspect: 0.05).height, 160, "not a sliver")
+        XCTAssertEqual(FunctionGraph.size(aspect: 20).height, 448, "not a tower")
+    }
+
+    func testThePlotsCurveNamesAreReadFromTheThinkersAnswer() {
+        let answer = #"{"code": "PolarPlot[1 + Cos[t], {t, 0, 2 Pi}]", "labels": [" r = 1 + cos θ "]}"#
+        XCTAssertEqual(DeepThinker.wolframAnswer(in: answer),
+                       .plan(DeepThinker.WolframPlan(code: "PolarPlot[1 + Cos[t], {t, 0, 2 Pi}]", labels: ["r = 1 + cos θ"])))
+        XCTAssertTrue(DeepThinker.wolframBrief.contains("labels"))
+        XCTAssertFalse(DeepThinker.wolframBrief.contains("no plots"))
+    }
+
+    func testTheAssistantIsToldWhichGraphsGoToWolfram() {
+        XCTAssertTrue(TutorSession.wolframInstructions.contains("plot_graph can't draw"))
+    }
+}

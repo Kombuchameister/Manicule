@@ -2,6 +2,9 @@
 
    POST /run   {"code": "..."}   with  Authorization: Bearer <token>
      → {"ok": true,  "tex": "...", "text": "...", "messages": [...], "seconds": 0.12}
+     → {"ok": true,  "plot": {"curves": [{"segments": [[x, y, x, y, ...], ...], "dots": [x, y, ...]}, ...],
+                              "x": [x0, x1], "y": [y0, y1], "aspect": 0.62}, "tex": "", "text": "...", ...}
+       for a 2D plot of curves and points, which the app draws itself
      → {"ok": false, "error": "...", "messages": [...]}
    GET  /health                  with the same header → {"ok": true, "version": "15.0 ..."}
 
@@ -71,6 +74,53 @@ $unevaluated = (Integrate | Sum | Product | Limit | Solve | DSolve | NSolve | RS
 
 clip[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n] <> " …", s];
 
+(* A 2D plot as data the app draws in its own style: each curve's lines and dots, grouped by the colour Wolfram gave
+   them, in the order it gave them, with the plot's ranges and its height over its width. Wolfram does the hard part
+   (adaptive sampling, gaps at poles, implicit curves, solving differential equations); the app only draws. A string
+   says why a picture can't be drawn this way. *)
+$colour = _RGBColor | _Hue | _GrayLevel | _CMYKColor | _LABColor | _XYZColor | _LCHColor | _LUVColor;
+$maxPoints = 40000;
+
+(* Coordinates kept to about six significant digits of the plot's span, so the answer stays small. *)
+rounded[points_, {{x0_, x1_}, {y0_, y1_}}] := With[{
+    dx = 10^(Floor[Log10[Max[x1 - x0, 10^-12]]] - 5), dy = 10^(Floor[Log10[Max[y1 - y0, 10^-12]]] - 5)},
+  N @ Flatten[{Round[#[[1]], dx], Round[#[[2]], dy]} & /@ points]];
+
+plotData[result_] := Module[{g = result /. Legended[shown_, ___] :> shown, primitives, range, groups, curves, aspect},
+  Which[
+    !FreeQ[g, _Graphics3D], Return["It is a 3D plot; the app draws only 2D plots of curves and points for now."],
+    Head[g] =!= Graphics, Return["It isn't a single plot (a grid, row or list of them?); make it one plot, with Show if need be."]];
+  (* Only what is drawn: an Annotation's second part holds the plot's settings, functions among them, not drawing. *)
+  primitives = Normal[First[g]] /. Annotation[shown_, ___] :> shown;
+  Which[
+    !FreeQ[primitives, _Polygon | _Rectangle | _Disk | _FilledCurve],
+      Return["It shades areas (Filling, or a density or shaded contour plot); the app draws only curves and points for " <>
+        "now. Plot it without shading: no Filling, and a ContourPlot of equations or with ContourShading -> None."],
+    !FreeQ[primitives, _Inset],
+      Return["It sets plots or pictures inside one another or side by side (a grid or row?); make it one plot, with Show if need be."],
+    !FreeQ[primitives, _Arrow | _Raster | _Text],
+      Return["It has arrows, text or a raster image; the app draws only curves and points for now."]];
+  range = Quiet[PlotRange /. AbsoluteOptions[g, PlotRange]];
+  If[!MatchQ[range, {{_?NumericQ, _?NumericQ}, {_?NumericQ, _?NumericQ}}], Return["Its plot range couldn't be read."]];
+  range = N[range];
+  groups = Cases[primitives, part_List /; MemberQ[part, _Line | _Point] :> {
+      Last[Cases[part, $colour, Infinity], None],
+      Cases[part, Line[p_] :> If[ArrayDepth[p] === 3, Sequence @@ p, p]],
+      Join @@ Cases[part, Point[p_] :> If[ArrayDepth[p] === 2, p, {p}]]},
+    Infinity];
+  If[Total[Length /@ Flatten[groups[[All, 2 ;;]], 1]] > $maxPoints,
+    Return["It has more than " <> ToString[$maxPoints] <> " points; plot fewer."]];
+  curves = Values @ GroupBy[groups, First -> Rest, {Join @@ #[[All, 1]], Join @@ #[[All, 2]]} &];
+  curves = Select[
+    <|"segments" -> (rounded[N[#], range] & /@ Select[#[[1]], MatrixQ[#, NumericQ] && Length[#] >= 2 &]),
+      "dots" -> If[MatrixQ[#[[2]], NumericQ], rounded[N[#[[2]]], range], {}]|> & /@ curves,
+    #segments =!= {} || #dots =!= {} &];
+  If[curves === {}, Return["It has no curves or points to draw."]];
+  aspect = Quiet[AspectRatio /. AbsoluteOptions[g, AspectRatio]];
+  aspect = If[NumericQ[aspect], N[aspect], (range[[2, 2]] - range[[2, 1]]) / (range[[1, 2]] - range[[1, 1]])];
+  <|"curves" -> curves, "x" -> range[[1]], "y" -> range[[2]], "aspect" -> aspect|>
+];
+
 run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
   answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm},
     (* Syntax is checked on its own: a name the host itself uses, such as m or p, makes ToExpression warn that it is in
@@ -103,8 +153,13 @@ run[code_String] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <
               "don't present this as a result.",
               "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
           !FreeQ[result, _Graphics | _Graphics3D | _Graph | _Image | _Legended],
-            <|"ok" -> False, "error" -> "The result is a picture; this host returns only formulas and values for now.",
-              "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
+            With[{plot = plotData[result]},
+              If[AssociationQ[plot],
+                <|"ok" -> True, "plot" -> plot, "tex" -> "", "text" -> clip[ToString[Head[result]], 100],
+                  "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
+                  "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>,
+                <|"ok" -> False, "error" -> "The result is a picture the app can't draw: " <> plot,
+                  "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>]],
           True,
             <|"ok" -> True,
               "tex" -> If[result === Null, "", clip[texOf[result], 20000]],

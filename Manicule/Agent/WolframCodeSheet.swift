@@ -8,7 +8,9 @@ struct WolframSource: Identifiable, Equatable {
     var lhs: String? = nil
     /// It finishes the user's own line, so the page shows only the result and `lhs` is what the code computes.
     var finishesLine = false
-    /// The box on the page that shows it.
+    /// It is a graph Wolfram plotted, which has no left side.
+    var isPlot = false
+    /// The box or graph on the page that shows it.
     var item: ItemSelection? = nil
     /// Or the line of the assistant's panel.
     var line: UUID? = nil
@@ -38,8 +40,10 @@ struct WolframCodeSheet: View {
                     Text("Worked out by the Wolfram Engine on your Mac with this code. The code is complete in itself: change it and run it again, or paste it into Mathematica to check the result.")
                         .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
-                    field(source.finishesLine ? String(localized: "What the code computes (TeX)") : String(localized: "Shown before the result (TeX)"),
-                          text: $lhs, minHeight: 44, identifier: "wolfram.lhs")
+                    if !source.isPlot {
+                        field(source.finishesLine ? String(localized: "What the code computes (TeX)") : String(localized: "Shown before the result (TeX)"),
+                              text: $lhs, minHeight: 44, identifier: "wolfram.lhs")
+                    }
                     if source.finishesLine {
                         Text("The result finishes your own line, which shows this, so the page shows only the result.")
                             .font(.footnote)
