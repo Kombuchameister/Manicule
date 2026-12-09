@@ -969,9 +969,10 @@ final class TutorSession: AudioSessionUser {
     }
 
     /// Runs code on the Wolfram host and puts its result in the panel or on the page as a text box that keeps the code.
-    private func runWolfram(_ code: String, lhs: String?, replaces: String?, onPage: Bool, place: String?, x: Double?, y: Double?) async -> JSONValue {
+    private func runWolfram(_ code: String, lhs: String?, replaces: String?, onPage: Bool, place: String?, x: Double?, y: Double?,
+                            finishesLine asked: Bool = false) async -> JSONValue {
         TutorLog.write("Running Wolfram Language: \(TutorLog.quote(code, limit: 400)); lhs \(lhs.map { TutorLog.quote($0, limit: 200) } ?? "none"), "
-                       + "\(onPage ? "to the page, \(place ?? "below")\(x.map { " at \(Int($0)), \(Int(y ?? 0))" } ?? "")" : "to the panel")")
+                       + "\(onPage ? "to the page\(asked ? ", finishing the user's line" : ""), \(place ?? "below")\(x.map { " at \(Int($0)), \(Int(y ?? 0))" } ?? "")" : "to the panel")")
         let result: WolframHost.Result
         let wasRunning = wolfram == .available
         if !wasRunning {
@@ -1003,8 +1004,8 @@ final class TutorSession: AudioSessionUser {
                 + "for real positive masses and cut-offs, unless the user asked for the general case.")
             return .object(answer)
         }
-        // A result placed right of the user's own writing finishes their line: what it computes is written there already.
-        let finishesLine = onPage && replaces == nil && place?.lowercased() == "right" && x != nil && y != nil
+        // A result that finishes the user's own line shows only itself: what it computes is written there already.
+        let finishesLine = asked && onPage && replaces == nil && x != nil && y != nil
         let lhs = finishesLine ? nil : lhs
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
         if let target = replaces.flatMap(UUID.init(uuidString:)).flatMap(wolframItem), replaceWolfram(target, tex: tex, code: code, lhs: lhs) {
@@ -1199,8 +1200,10 @@ final class TutorSession: AudioSessionUser {
         if tool == .wolfram {
             guard let code = args["code"]?.stringValue, !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return Self.badArguments }
             let lhs = args["lhs"]?.stringValue.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
-            return await runWolfram(code, lhs: lhs, replaces: args["replaces"]?.stringValue, onPage: args["deliver"]?.stringValue == "page", place: args["place"]?.stringValue,
-                                    x: args["x"]?.doubleValue, y: args["y"]?.doubleValue)
+            let finishes = args["finishes_line"]?.boolValue == true
+            return await runWolfram(code, lhs: lhs, replaces: args["replaces"]?.stringValue, onPage: args["deliver"]?.stringValue == "page",
+                                    place: finishes ? "right" : args["place"]?.stringValue, x: args["x"]?.doubleValue, y: args["y"]?.doubleValue,
+                                    finishesLine: finishes)
         }
         if tool == .show {
             let latex = args["latex"]?.stringValue ?? "", text = args["text"]?.stringValue ?? ""
@@ -2026,7 +2029,8 @@ final class TutorSession: AudioSessionUser {
         ] + (computes ? [
             declare(.wolfram, "Compute an exact result with the Wolfram Engine on the user's Mac and put it in the panel or on the page, with the code attached for the user to see. Only when the user asks for Wolfram, or a value has to be worked out. Returns the result, or the kernel's error to fix.",
                     ["code": .object(["type": .string("STRING"), "description": .string("Wolfram Language that stands alone (each run starts fresh, nothing carries over from earlier runs) and ends in the expression whose value is the answer, such as Integrate[Exp[-a x^2], {x, -Infinity, Infinity}, Assumptions -> a > 0]. Formulas and values only, no plots.")]),
-                     "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it; leave it out when the user has written it on the page already, ending in an equals sign, and the result finishes their line.")]),
+                     "lhs": .object(["type": .string("STRING"), "description": .string("Optional. What the code computes, in TeX without dollar signs and without the equals sign, such as \\int_{-\\infty}^{\\infty} e^{-a x^2}\\,dx. The app shows it, an equals sign, then the result, as one equation. Give it whenever the result answers an expression the user should see beside it; leave it out with finishes_line.")]),
+                     "finishes_line": .object(["type": .string("BOOLEAN"), "description": .string("Optional. True when the result completes a line the user wrote on the page that ends in an equals sign. Give x and y on that equals sign: the result goes right after it, in line, and only the result is shown, since the left side is the user's own writing.")]),
                      "replaces": .object(["type": .string("STRING"), "description": .string("Optional. The id of a Wolfram result on the page the user handed you, to update it where it is instead of adding a new one.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
                                          "description": .string("Where the result goes: page when the user wants it in the note, panel otherwise.")]),
@@ -2079,13 +2083,10 @@ final class TutorSession: AudioSessionUser {
     result, a derivation, steps), write it yourself with write_math or show_math as you would without Wolfram. \
     When you do run it, give lhs: the expression that was computed, in TeX, such as the integral itself. The app sets lhs, \
     an equals sign and the result as one equation, with a small flag that shows the code, so the user can check the code \
-    computed exactly what the left side says. When the user has already written the left side on the page and it ends \
-    in an equals sign, they want only the result to finish their line: leave lhs out and give place "right" with x and \
-    y on their equals sign, so it sits in line after it; never "below" then. Don't write the left side separately, and don't show or write a Wolfram \
+    computed exactly what the left side says. When the result finishes a line the user wrote that ends in an equals \
+    sign, set finishes_line instead. Don't write the left side separately, and don't show or write a Wolfram \
     result again with show_math or write_math: it would lose its code. Write code that stands alone and ends in the \
-    answer; give assumptions with Assumptions -> or Simplify[…, …]. Name variables with letters and digits only, \
-    such as kE for k_E. Read the user's handwriting carefully before you code it: a handwritten capital Lambda (Λ) is \
-    easily taken for a 1 or an n, and an infinity sign for an 8; when a limit or symbol is unclear, ask. An underscore makes a pattern in Wolfram Language, so a name like k_E computes nothing. If the run fails, read the error, fix the code and \
+    answer; give assumptions with Assumptions -> or Simplify[…, …]. If the run fails, read the error, fix the code and \
     try again, at most twice; then tell the user the error the host gave, as it gave it, and don't guess at another cause. When you answer from a Wolfram result, say so in a few words.
     """
 
