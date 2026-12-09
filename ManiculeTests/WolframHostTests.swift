@@ -124,4 +124,11 @@ final class WolframHostTests: XCTestCase {
         XCTAssertTrue(TutorSession.wolframLanguageRefusal(computes: true).contains("run_wolfram"))
         XCTAssertFalse(TutorSession.wolframLanguageRefusal(computes: false).contains("run_wolfram"))
     }
+
+    func testAConditionalResultIsSentBackOnlyWhenTheCodeAssumedNothing() {
+        let conditional = "ConditionalExpression[(1 + m^2*Log[m^2])/2, Re[m] != 0]"
+        XCTAssertTrue(TutorSession.lacksAssumptions(result: conditional, code: "Integrate[kE^3/(kE^2 + m^2), {kE, 0, 1}]"))
+        XCTAssertFalse(TutorSession.lacksAssumptions(result: conditional, code: "Integrate[kE^3/(kE^2 + m^2), {kE, 0, 1}, Assumptions -> m > 0]"))
+        XCTAssertFalse(TutorSession.lacksAssumptions(result: "Sqrt[Pi]/2", code: "Integrate[Exp[-x^2], {x, 0, Infinity}]"))
+    }
 }

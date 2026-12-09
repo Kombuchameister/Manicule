@@ -996,6 +996,16 @@ final class TutorSession: AudioSessionUser {
             answer["delivered"] = .string("Nothing to show: the code gave no value. End it in the expression to show.")
             return .object(answer)
         }
+        if Self.lacksAssumptions(result: result.text, code: code) {
+            TutorLog.write("Wolfram's result holds only under conditions and the code gave no assumptions; sent back.")
+            answer["delivered"] = .string("Nothing was placed or shown: the result holds only under conditions, because the code says "
+                + "nothing about the variables. Run it again with Assumptions for them, such as Assumptions -> {m > 0, Lambda > 0} "
+                + "for real positive masses and cut-offs, unless the user asked for the general case.")
+            return .object(answer)
+        }
+        // A result placed right of the user's own writing finishes their line: what it computes is written there already.
+        let finishesLine = onPage && replaces == nil && place?.lowercased() == "right" && x != nil && y != nil
+        let lhs = finishesLine ? nil : lhs
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
         if let target = replaces.flatMap(UUID.init(uuidString:)).flatMap(wolframItem), replaceWolfram(target, tex: tex, code: code, lhs: lhs) {
             append("(\(Tool.wolfram.spoken))", by: .note)
@@ -1004,7 +1014,7 @@ final class TutorSession: AudioSessionUser {
         }
         if onPage, let landed = await placeWolfram(tex, code: code, lhs: lhs, place: place, x: x, y: y) {
             append("(\(Tool.wolfram.spoken))", by: .note)
-            answer["delivered"] = .string("On the page, \(landed), with its code attached. Don't write or show it again.")
+            answer["delivered"] = .string("On the page, \(landed), with its code attached\(finishesLine ? "; it finishes the user's line, so only the result is shown" : ""). Don't write or show it again.")
         } else {
             append("$$\(tex)$$", by: .shown)
             if let last = lines.indices.last {
@@ -1015,6 +1025,11 @@ final class TutorSession: AudioSessionUser {
                                                  : "In the panel, with its code attached. Don't show it again.")
         }
         return .object(answer)
+    }
+
+    /// Whether Wolfram gave a result that holds only under conditions for code that assumed nothing about its variables.
+    static func lacksAssumptions(result: String, code: String) -> Bool {
+        result.hasPrefix("ConditionalExpression[") && !["Assumptions", "Assuming", "Refine", "Element["].contains(where: code.contains)
     }
 
     /// The result as shown, after what was computed and an equals sign when the assistant gave it in TeX. Stray dollar
@@ -2069,7 +2084,8 @@ final class TutorSession: AudioSessionUser {
     y on their equals sign, so it sits in line after it; never "below" then. Don't write the left side separately, and don't show or write a Wolfram \
     result again with show_math or write_math: it would lose its code. Write code that stands alone and ends in the \
     answer; give assumptions with Assumptions -> or Simplify[…, …]. Name variables with letters and digits only, \
-    such as kE for k_E: an underscore makes a pattern in Wolfram Language, so a name like k_E computes nothing. If the run fails, read the error, fix the code and \
+    such as kE for k_E. Read the user's handwriting carefully before you code it: a handwritten capital Lambda (Λ) is \
+    easily taken for a 1 or an n, and an infinity sign for an 8; when a limit or symbol is unclear, ask. An underscore makes a pattern in Wolfram Language, so a name like k_E computes nothing. If the run fails, read the error, fix the code and \
     try again, at most twice; then tell the user the error the host gave, as it gave it, and don't guess at another cause. When you answer from a Wolfram result, say so in a few words.
     """
 
