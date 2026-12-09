@@ -240,7 +240,7 @@ struct AgentMark: Identifiable, Hashable, Sendable {
 /// What the tutor has drawn in the open notebook, page by page. Nothing here is saved until it is kept.
 @MainActor
 @Observable
-final class AgentLayer {
+final class AgentLayer: SharesDocumentUndo {
     static let didChange = Notification.Name("AgentLayerDidChange")
 
     private(set) var marks: [UUID: [AgentMark]] = [:]
