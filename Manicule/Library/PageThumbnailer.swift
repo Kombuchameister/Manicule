@@ -26,8 +26,12 @@ enum PageThumbnailer {
 
     /// Thumbnail of the saved page (its manifest ink hash). For unsaved ink, use `render(page:ink:assets:)`.
     /// Given the notebook's `pages`, it shows what reaches onto the page from the pages beside it, ink included.
+    /// Without them it reads the notebook's saved pages itself, so a page shown on its own anywhere, on a card, a cover or
+    /// in a sheet, still shows what runs onto it.
     static func thumbnail(package: NotebookPackage, page: NotebookPage, in pages: [NotebookPage]? = nil, night: Bool = false,
                           even: Bool = EvenHighlights.isOn) async -> UIImage? {
+        var pages = pages
+        if pages == nil { pages = await savedPages(of: package) }
         let page = pages.map { PageReach.shown(page, in: $0) } ?? page
         let name = key(for: page, night: night, even: even)
         let file = package.thumbURL(page.id, key: name)
@@ -54,6 +58,19 @@ enum PageThumbnailer {
         return image
     }
 
+    private struct SavedPages: Sendable { let pages: [NotebookPage] }
+    private static let manifests = LRUCache<SavedPages>(capacity: 16)
+
+    /// The notebook's pages as last saved, read again only once its manifest has changed on disk.
+    private static func savedPages(of package: NotebookPackage) async -> [NotebookPage]? {
+        let file = package.manifestURL
+        guard let date = (try? FileManager.default.attributesOfItem(atPath: file.path(percentEncoded: false)))?[.modificationDate] as? Date else { return nil }
+        let key = file.path(percentEncoded: false) + "|\(date.timeIntervalSinceReferenceDate)"
+        if let known = manifests.value(key, create: { nil }) { return known.pages }
+        guard let pages = try? await package.readManifest().manifest.pages else { return nil }
+        return manifests.value(key) { SavedPages(pages: pages) }?.pages
+    }
+
     private static func savedInk(_ pageID: UUID, in package: NotebookPackage) async -> PKDrawing {
         switch await package.readInk(pageID) {
         case .ink(let drawing, _): drawing
@@ -70,8 +87,8 @@ enum PageThumbnailer {
     /// Makes sure the first page's thumbnail exists on disk, for first-page covers.
     static func ensureFirstPage(root: StorageRoot, notebookID: UUID, even: Bool = EvenHighlights.isOn) async {
         let package = NotebookPackage(root: root, id: notebookID)
-        guard let page = try? await package.readManifest().manifest.pages.first else { return }
-        let file = package.thumbURL(page.id, key: key(for: page, night: false, even: even))
+        guard let pages = try? await package.readManifest().manifest.pages, let page = pages.first else { return }
+        let file = package.thumbURL(page.id, key: key(for: PageReach.shown(page, in: pages), night: false, even: even))
         if FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) { return }
         _ = await thumbnail(package: package, page: page, even: even)
     }

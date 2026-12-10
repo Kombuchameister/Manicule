@@ -59,6 +59,44 @@ extension PageReach {
         return found
     }
 
+    /// Strokes of a page beside another, laid on that other's canvas in its points: `shift` takes a stroke from its
+    /// own page's points into the host's.
+    struct NearInk {
+        let page: UUID
+        let shift: CGVector
+        let strokes: [PKStroke]
+    }
+
+    /// The strokes of the pages beside the page at `index` that lie on it or near its edge, in its points. Its canvas
+    /// holds them under its own ink, so what runs onto the page shows there, and an eraser or a lasso that passes over
+    /// the line between two pages takes the ink on both sides of it. `ink` gives a page's ink, or nil when it isn't
+    /// at hand.
+    static func nearInk(onto index: Int, in pages: [NotebookPage], frames: [CGRect]? = nil,
+                        ink: (NotebookPage) -> PKDrawing?) -> [NearInk] {
+        let frames = frames ?? Self.frames(pages)
+        guard frames.indices.contains(index) else { return [] }
+        let host = frames[index]
+        // Far enough past the edge for a rub or a lasso begun on this page and carried over onto the next.
+        let near = host.insetBy(dx: -host.width / 4, dy: -host.height / 2)
+        var found: [NearInk] = []
+        for other in inkNeighbours(of: index, in: pages, frames: frames) {
+            guard let drawing = ink(pages[other]), !drawing.strokes.isEmpty else { continue }
+            let frame = frames[other]
+            let shift = CGVector(dx: frame.minX - host.minX, dy: frame.minY - host.minY)
+            let move = CGAffineTransform(translationX: shift.dx, y: shift.dy)
+            var strokes: [PKStroke] = []
+            for stroke in drawing.strokes {
+                let box = stroke.renderBounds
+                guard !box.isNull, box.offsetBy(dx: frame.minX, dy: frame.minY).intersects(near) else { continue }
+                var placed = stroke
+                placed.transform = stroke.transform.concatenating(move)
+                strokes.append(placed)
+            }
+            if !strokes.isEmpty { found.append(NearInk(page: pages[other].id, shift: shift, strokes: strokes)) }
+        }
+        return found
+    }
+
     /// A page's ink as it is drawn alone, in a thumbnail or an export: its own strokes over those of other pages that
     /// reach onto it. For drawing only; never saved.
     static func shownInk(_ own: PKDrawing, of page: NotebookPage, in pages: [NotebookPage], frames: [CGRect]? = nil,
