@@ -192,14 +192,13 @@ struct OpenBookSpread: View {
         let package = NotebookPackage(root: store.root, id: record.id)
         guard let manifest = try? await package.readManifest().manifest, !manifest.pages.isEmpty else { return }
         let index = min(record.currentPage, manifest.pages.count - 1)
-        // Drawn as the editor shows them, with what reaches onto them from the pages beside them.
-        let all = manifest.pages, frames = PageReach.frames(all)
-        let loaded = Pages(current: PageReach.shown(all[index], in: all, frames: frames),
-                           previous: index > 0 ? PageReach.shown(all[index - 1], in: all, frames: frames) : nil)
+        let all = manifest.pages
+        let loaded = Pages(current: all[index], previous: index > 0 ? all[index - 1] : nil)
         if loaded != pages { pages = loaded }
         let even = evenHighlights
-        async let current = PageThumbnailer.thumbnail(package: package, page: loaded.current, night: night, even: even)
-        async let previous = Self.thumbnail(package: package, page: loaded.previous, night: night, even: even)
+        // Drawn as the editor shows them, with what reaches onto them from the pages beside them.
+        async let current = PageThumbnailer.thumbnail(package: package, page: loaded.current, in: all, night: night, even: even)
+        async let previous = Self.thumbnail(package: package, page: loaded.previous, in: all, night: night, even: even)
         let images = await (current, previous)
         guard !Task.isCancelled else { return }
         withAnimation(Motion.adaptive(Motion.quick, reduceMotion: reduceMotion)) {
@@ -208,9 +207,9 @@ struct OpenBookSpread: View {
         }
     }
 
-    private static func thumbnail(package: NotebookPackage, page: NotebookPage?, night: Bool, even: Bool) async -> UIImage? {
+    private static func thumbnail(package: NotebookPackage, page: NotebookPage?, in pages: [NotebookPage], night: Bool, even: Bool) async -> UIImage? {
         guard let page else { return nil }
-        return await PageThumbnailer.thumbnail(package: package, page: page, night: night, even: even)
+        return await PageThumbnailer.thumbnail(package: package, page: page, in: pages, night: night, even: even)
     }
 }
 

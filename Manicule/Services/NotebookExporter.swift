@@ -99,6 +99,7 @@ enum NotebookExporter {
         let links = LinkTitles(pages: input.allPages)
         let linked = linkedPages(in: input.pages)
         let frames = PageReach.frames(input.allPages)
+        var near: [UUID: PKDrawing] = [:]
         try PageRenderer.$pictureLimit.withValue(options.pictureLimit) {
             try renderer.writePDF(to: url) { context in
                 if let outline { CGPDFContextSetOutline(context.cgContext, outline as CFDictionary) }
@@ -111,6 +112,7 @@ enum NotebookExporter {
                         // items of the pages beside it that reach onto it, as the editor shows them; its words are its own.
                         let alone = Whiteboard.whole(page, ink: ink)
                         let page = PageReach.shown(alone, in: input.allPages, frames: frames)
+                        let drawn = input.shownInk(ink, of: page, frames: frames, near: &near)
                         let bounds = CGRect(origin: .zero, size: page.size)
                         context.beginPage(withBounds: bounds, pageInfo: [:])
                         PageRenderer.drawBackground(page, assets: assets, in: context.cgContext, size: page.size, links: links, paper: options.paper)
@@ -131,8 +133,8 @@ enum NotebookExporter {
                         if options.searchable {
                             PageWords.draw(PageWords.read(alone, ink: ink, package: input.package, unsaved: unsaved != nil), in: context.cgContext)
                         }
-                        if !ink.strokes.isEmpty {
-                            InkVectors.draw(ink, from: page.inkRect, in: context.cgContext, size: page.size, style: inkStyle(for: page, options: options))
+                        if !drawn.strokes.isEmpty {
+                            InkVectors.draw(drawn, from: page.inkRect, in: context.cgContext, size: page.size, style: inkStyle(for: page, options: options))
                         }
                         PageRenderer.drawOverInk(page, assets: assets, in: context.cgContext, size: page.size)
                     }
@@ -186,14 +188,15 @@ enum NotebookExporter {
         return try await ExportFolder.make(.export) { directory in
             let assets = input.package.assetsDirectory, links = LinkTitles(pages: input.allPages), frames = PageReach.frames(input.allPages)
             let count = Double(max(input.pages.count, 1))
-            var urls: [URL] = []
+            var urls: [URL] = [], near: [UUID: PKDrawing] = [:]
             for (index, page) in input.pages.enumerated() {
                 try Task.checkCancellation()
                 let url = directory.appending(path: fileName(input.title, number: pageNumber(index, of: input.pages.count), extension: "png"))
                 let ink = input.ink(for: page)
                 let data = autoreleasepool {
                     let page = PageReach.shown(Whiteboard.whole(page, ink: ink), in: input.allPages, frames: frames)
-                    return PageRenderer.image(of: page, ink: ink, assets: assets, width: page.size.width, scale: Whiteboard.scale(for: page.size, wanted: 2), links: links,
+                    let drawn = input.shownInk(ink, of: page, frames: frames, near: &near)
+                    return PageRenderer.image(of: page, ink: drawn, assets: assets, width: page.size.width, scale: Whiteboard.scale(for: page.size, wanted: 2), links: links,
                                               paper: options.paper, evenHighlights: options.evenHighlights).pngData()
                 }
                 guard let data else { throw ImportError.unreadable }
@@ -213,13 +216,14 @@ enum NotebookExporter {
             let assets = input.package.assetsDirectory, links = LinkTitles(pages: input.allPages), numbers = input.numbers
             let frames = PageReach.frames(input.allPages)
             let count = Double(max(input.pages.count, 1))
-            var urls: [URL] = []
+            var urls: [URL] = [], near: [UUID: PKDrawing] = [:]
             for (index, page) in input.pages.enumerated() {
                 try Task.checkCancellation()
                 let url = directory.appending(path: fileName(input.title, number: pageNumber(index, of: input.pages.count), extension: "svg"))
                 let title = input.allPages.count == 1 ? input.title : input.title + ", " + page.bookmarkTitle(number: numbers[page.id] ?? index + 1)
                 let shown = PageReach.shown(page, in: input.allPages, frames: frames)
-                let data = autoreleasepool { PageSVG.data(for: shown, ink: input.ink(for: page), assets: assets, title: title, options: options, links: links) }
+                let drawn = input.shownInk(input.ink(for: page), of: page, frames: frames, near: &near)
+                let data = autoreleasepool { PageSVG.data(for: shown, ink: drawn, assets: assets, title: title, options: options, links: links) }
                 try data.write(to: url, options: .atomic)
                 urls.append(url)
                 await progress(Double(index + 1) / count)
@@ -281,12 +285,28 @@ extension NotebookExporter.Input {
         inMemoryInk[page.id] ?? NotebookExporter.savedInk(page, in: package)
     }
 
+    /// `own`, a page's ink, with the strokes of the pages beside it that run onto it under it, as the editor shows it.
+    /// `near` keeps the pages' ink read for the page before, so each is read once going down the notebook.
+    func shownInk(_ own: PKDrawing, of page: NotebookPage, frames: [CGRect], near: inout [UUID: PKDrawing]) -> PKDrawing {
+        guard !page.isBoard else { return own }
+        var kept = near
+        let drawn = PageReach.shownInk(own, of: page, in: allPages, frames: frames) { other in
+            if let known = kept[other.id] { return known }
+            let read = self.ink(for: other)
+            kept[other.id] = read
+            return read
+        }
+        near = kept.count > 8 ? [:] : kept
+        return drawn
+    }
+
     /// `pages` narrows the export to some of the notebook's pages; nil takes them all.
     @MainActor
     init(document: NotebookDocument, pages: [NotebookPage]? = nil) {
         let chosen = pages ?? document.pages
         var inMemory: [UUID: PKDrawing] = [:]
-        for page in chosen { if let ink = document.loadedInk(page.id) { inMemory[page.id] = ink } }
+        // The pages beside those chosen too, whose ink may run onto them.
+        for page in document.pages { if let ink = document.loadedInk(page.id) { inMemory[page.id] = ink } }
         self.init(title: document.title, pages: chosen, inMemoryInk: inMemory, package: document.package, recordings: document.manifest.recordings,
                   notebook: pages == nil ? nil : document.pages)
     }

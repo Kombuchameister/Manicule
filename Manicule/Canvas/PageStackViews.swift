@@ -799,6 +799,32 @@ final class PageSlotView: UIView {
     var hiddenVisitor: UUID? {
         didSet { for (id, view) in visitorViews { view.isHidden = id == hiddenVisitor } }
     }
+    /// The strokes of other pages that run onto this one, as a picture just under the page's own ink, over its items.
+    private(set) var visitingInk: UIImageView?
+    /// What `visitingInk` was drawn from, so it isn't drawn again for nothing.
+    var visitingInkKey: String?
+
+    /// Shows `image` over `rect` of the slot as the ink of other pages that runs onto this one, or takes it away.
+    func showVisitingInk(_ image: UIImage?, in rect: CGRect) {
+        guard let image else {
+            visitingInk?.removeFromSuperview()
+            visitingInk = nil
+            return
+        }
+        let view = visitingInk ?? UIImageView()
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.image = image
+        view.frame = rect
+        visitingInk = view
+        lowerVisitingInk()
+    }
+
+    /// The ink that runs onto the page lies over its items and under its own ink.
+    func lowerVisitingInk() {
+        guard let visitingInk else { return }
+        if let canvas, canvas.superview === self { insertSubview(visitingInk, belowSubview: canvas.lowest) } else { addSubview(visitingInk) }
+    }
 
     /// Pictures, stickers, text and links sit above the paper and below the canvas, back to front. Study tape sits
     /// above the canvas, so it covers the ink.
@@ -824,6 +850,7 @@ final class PageSlotView: UIView {
             }
         }
         raiseTape()
+        lowerVisitingInk()
     }
 
     /// Puts the tape back over the canvas, after either was added. Each goes in just above the canvas, so the last

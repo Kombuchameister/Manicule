@@ -1,3 +1,4 @@
+import PencilKit
 import SwiftUI
 import PDFKit
 
@@ -24,6 +25,19 @@ extension NotebookDocument {
         change(&items)
         guard items != pages[index].items else { return }
         updatePage(pageID, actionName: actionName, run: run) { $0.items = items }
+    }
+
+    /// A page's ink as it is drawn alone: with the strokes of the pages beside it that run onto it, under its own.
+    /// Their ink is read when it is known to reach this page and isn't in memory yet.
+    func shownInk(of page: NotebookPage) async -> PKDrawing {
+        let own = await ink(page.id)
+        let pages = pages
+        guard let index = pages.firstIndex(where: { $0.id == page.id }) else { return own }
+        let frames = PageReach.frames(pages)
+        for other in PageReach.inkNeighbours(of: index, in: pages, frames: frames, marked: true) where loadedInk(pages[other].id) == nil {
+            _ = await ink(pages[other].id)
+        }
+        return PageReach.shownInk(own, of: page, in: pages, frames: frames) { [self] in loadedInk($0.id) }
     }
 
     /// Takes an item off one page and puts it, as `moved`, on top of another's: one undo step.

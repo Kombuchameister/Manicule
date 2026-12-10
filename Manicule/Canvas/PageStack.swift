@@ -246,6 +246,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         openInterval = signposter.beginInterval("Open to first ink")
         document.inkObserver = self
         document.onStructureChange = { [weak self] in self?.pagesDidChange() }
+        document.onInkChange = { [weak self] id in self?.inkChanged(onPage: id) }
         pages = document.pages
         linkTitles = LinkTitles(pages: pages, notebooks: session.notebookTitles)
         pageFlow = session.pageFlow
@@ -702,6 +703,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             slot.paper?.fit(unit: fitScale, zoom: zoom)
             if let canvas = slot.canvas { place(canvas, in: slot) }
             slot.layoutItems(scale: bakedScale)
+            syncVisitingInk(in: slot, at: index)
             showFind(in: slot)
             showAgentMarks(in: slot)
         }
@@ -1040,6 +1042,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         } else {
             if page.hasItems { syncItems(in: slot) }
             syncVisitors(in: slot, at: index)
+            syncVisitingInk(in: slot, at: index)
         }
         showFind(in: slot)
         showAgentMarks(in: slot)
@@ -1589,8 +1592,49 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
                 syncItems(in: slot)
             }
             syncVisitors(in: slot, at: index, frames: frames, force: all)
+            syncVisitingInk(in: slot, at: index, frames: frames)
         }
         showSelection()
+    }
+
+    /// Pages whose ink changed since the pages beside them last showed what of it runs onto them.
+    private var inkChangedPages: Set<UUID> = []
+
+    /// A page's ink changed, by a stroke, an undo or a load: the pages near it show again what of it runs onto them,
+    /// once this turn of the run loop is over.
+    private func inkChanged(onPage id: UUID) {
+        guard inkChangedPages.insert(id).inserted, inkChangedPages.count == 1 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let changed = inkChangedPages
+            inkChangedPages = []
+            let frames = PageReach.frames(pages)
+            let near = Set(changed.compactMap { index(of: $0) }.flatMap { PageReach.inkNeighbours(of: $0, in: pages, frames: frames) })
+            for index in near {
+                guard pages.indices.contains(index), let slot = slots[pages[index].id] else { continue }
+                syncVisitingInk(in: slot, at: index, frames: frames)
+            }
+        }
+    }
+
+    /// Draws the strokes of the pages beside a page that run onto it (see `PageReachInk`), from their ink in memory.
+    private func syncVisitingInk(in slot: PageSlotView, at index: Int, frames: [CGRect]? = nil) {
+        guard slot.card == nil, bakedScale > 0, pages.indices.contains(index) else { return }
+        let strokes = PageReach.visitingInk(onto: index, in: pages, frames: frames) { document.loadedInk($0.id) }
+        let page = pages[index], appearance = page.inkAppearance(night: night)
+        let drawing = PKDrawing(strokes: strokes)
+        let rect = strokes.isEmpty ? .null : drawing.bounds.intersection(CGRect(origin: .zero, size: page.size)).integral
+        let key = rect.isNull || rect.isEmpty ? nil
+            : "\(strokes.count)|\(rect)|\(strokes.map { "\($0.renderBounds)\($0.path.count)" }.joined())|\(bakedScale)|\(appearance.rawValue)"
+        guard key != slot.visitingInkKey else { return }
+        slot.visitingInkKey = key
+        guard key != nil else { return slot.showVisitingInk(nil, in: .zero) }
+        // Sharp at the zoom the pages are at, within about a screenful of pixels.
+        let scale = PageItemView.drawingScale(for: CGSize(width: rect.width * bakedScale, height: rect.height * bakedScale),
+                                              screen: max(traitCollection.displayScale, 1)) * bakedScale
+        var image: UIImage?
+        UITraitCollection(userInterfaceStyle: appearance).performAsCurrent { image = drawing.image(from: rect, scale: scale) }
+        slot.showVisitingInk(image, in: rect.scaled(by: bakedScale))
     }
 
     /// The items of the pages beside a page that reach onto it are drawn on it too, under its own, so the pages read as
@@ -5039,7 +5083,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let width = PresentationStage.renderWidth(pageSize: page.size, pixels: pixels)
         Task { [weak self] in
             guard let self else { return }
-            let ink = await self.document.ink(page.id)
+            let ink = await self.document.shownInk(of: page)
             let image = await Task.detached(priority: .userInitiated) {
                 PageRenderer.image(of: page, ink: ink, assets: assets, width: width, links: titles, lifted: lifted, evenHighlights: even)
             }.value
