@@ -2686,6 +2686,106 @@ final class SyncTests: XCTestCase {
         let report = try await sync(a)
         XCTAssertFalse(report.foldersChanged, "and the two lists agree")
     }
+
+    func testPermanentDeleteDuringInFlightPullIsNotResurrected() async throws {
+        let notes = try await makeNotebook("Deleted", on: a, strokes: 1)
+        try await sync(a)
+        try await sync(b)
+        try await file(notes.id, on: a, at: .now) { $0.deletedAt = .now }
+        try await sync(a)
+        try await sync(b)
+
+        // B writes a newer revision so A begins pulling it.
+        try await edit(notes.id, on: b, strokes: 4, after: 60)
+        try await sync(b)
+
+        let root = a!, cloud = cloud!
+        let suite = "manicule-tests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let (onA, container) = try await MainActor.run {
+            let container = try ModelContainer(for: LibraryIndex.schema,
+                                               configurations: ModelConfiguration(schema: LibraryIndex.schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none))
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            return (LibraryStore(root: root, context: container.mainContext, defaults: defaults), container)
+        }
+        await onA.reloadFromDisk()
+        addTeardownBlock { @MainActor in
+            DocumentRegistry.shared.release(notes.id)
+            DocumentRegistry.shared.endDeleting(notes.id)
+            _ = container
+        }
+
+        let report = try await LibrarySync.run(
+            root: root,
+            cloud: cloud,
+            take: { id in await MainActor.run { DocumentRegistry.shared.take(id) } },
+            release: { id in await MainActor.run { DocumentRegistry.shared.release(id) } },
+            canCommit: { id in
+                await MainActor.run {
+                    if id == notes.id, let rec = onA.record(id) {
+                        onA.deletePermanently([rec])
+                    }
+                    return DocumentRegistry.shared.shouldCommitSync(id)
+                }
+            }
+        )
+        await onA.finishWritingNotebooks()
+
+        XCTAssertEqual(report.pulled, [], "an in-flight pull aborted by permanent deletion must not commit")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: a.package(notes.id).path(percentEncoded: false)))
+        let hasRecord = await MainActor.run { onA.record(notes.id) != nil }
+        let error = await MainActor.run { onA.lastError }
+        XCTAssertFalse(hasRecord)
+        XCTAssertNil(error)
+    }
+
+    @MainActor
+    func testDuplicateWaitsForInFlightSyncRelease() async throws {
+        let notes = try await makeNotebook("Original", on: a, strokes: 2)
+        let onA = try device(a)
+        await onA.reloadFromDisk()
+        let record = try XCTUnwrap(onA.record(notes.id))
+        addTeardownBlock { @MainActor in DocumentRegistry.shared.release(notes.id) }
+
+        XCTAssertTrue(DocumentRegistry.shared.take(notes.id))
+        let dupTask = Task { try await onA.duplicate(record) }
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(a.packageIDs().count, 1, "duplication must wait while sync holds the notebook")
+
+        DocumentRegistry.shared.release(notes.id)
+        let copyID = try await dupTask.value
+        XCTAssertNotEqual(copyID, notes.id)
+        XCTAssertTrue(a.packageIDs().contains(copyID))
+    }
+
+    func testMixedConcurrentRevisionSelfHealsWithoutAnotherEdit() async throws {
+        let notes = try await makeNotebook("Shared", on: a, strokes: 1)
+        try await sync(a)
+        try await sync(b)
+
+        try await edit(notes.id, on: a, strokes: 2, after: 30)
+        try await edit(notes.id, on: b, strokes: 5, after: 60)
+
+        let pushedB = try await sync(b)
+        XCTAssertEqual(pushedB.pushed, [notes.id])
+        let inkRelative = notes.pages[0].inkFile
+        let aInkData = try Data(contentsOf: a.package(notes.id).appending(path: inkRelative))
+        try aInkData.write(to: cloud.package(notes.id).appending(path: inkRelative), options: .atomic)
+
+        let reportA = try await sync(a)
+        XCTAssertTrue(reportA.arriving.contains(notes.id))
+        let aCountAfterFirst = await strokes(notes, on: a)
+        XCTAssertEqual(aCountAfterFirst, 2)
+
+        let reportB = try await sync(b)
+        XCTAssertEqual(reportB.pushed, [notes.id], "winning device repairs the mixed remote package without another edit")
+
+        let reportA2 = try await sync(a)
+        XCTAssertEqual(reportA2.pulled, [notes.id])
+        let aCountAfterHeal = await strokes(notes, on: a)
+        XCTAssertEqual(aCountAfterHeal, 5)
+        XCTAssertEqual(a.packageIDs().count, 2)
+    }
 }
 
 /// Stands for another process holding a synced notebook, which won't let it be written.

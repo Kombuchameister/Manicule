@@ -190,6 +190,7 @@ enum LibrarySync {
                     holdingFolders: @Sendable (@escaping @Sendable () throws -> FolderPass?) async throws -> FolderPass? = { try $0() },
                     signedIn: (@Sendable () -> String?)? = nil, pens: SyncedPens? = nil,
                     holdingShelves: @Sendable (@escaping @Sendable () throws -> FolderPass?) async throws -> FolderPass? = { try $0() },
+                    canCommit: @Sendable (UUID) async -> Bool = { _ in true },
                     progress: @Sendable (SyncProgress) -> Void = { _ in }) async throws -> SyncReport {
         let fileManager = FileManager.default, access = access ?? .live(cloud)
         func checkStillWanted() throws {
@@ -342,8 +343,8 @@ enum LibrarySync {
                         let unchangedThere = inStep || (agreed != nil && same(remote.modifiedAt, agreed))
                         let wanted = LibraryState.settled(here: local.library, there: remote.library, written: (!unchangedHere, !unchangedThere), now: now)
                         var hereHolds = local.library, thereHolds = remote.library
-                        func takeRemote() throws {
-                            try pull(id, from: cloud, into: root, filedAs: wanted)
+                        func takeRemote() async throws {
+                            try await pull(id, from: cloud, into: root, filedAs: wanted, canCommit: { await canCommit(id) })
                             hereHolds = wanted ?? remote.library
                             state.notebooks[id] = remote.modifiedAt
                             report.pulled.append(id)
@@ -359,9 +360,14 @@ enum LibrarySync {
                             try? fileManager.removeItem(at: cloud.tombstone(id))
                         }
                         if inStep {
-                            state.notebooks[id] = local.modifiedAt
+                            if !access.isBehind(manifestURL(of: cloud.package(id))),
+                               isMixedOnDevice(cloud.package(id), matching: root.package(id)) {
+                                try sendLocal()
+                            } else {
+                                state.notebooks[id] = local.modifiedAt
+                            }
                         } else if unchangedHere {
-                            try takeRemote()
+                            try await takeRemote()
                         } else if unchangedThere {
                             try sendLocal()
                         } else {
@@ -374,7 +380,7 @@ enum LibrarySync {
                             state.notebooks[id] = remoteIsNewer ? local.modifiedAt : remote.modifiedAt
                             // Saved at once, so a pass cut short from here on doesn't find the conflict again and copy it twice.
                             try state.write(root)
-                            if remoteIsNewer { try takeRemote() } else { try sendLocal() }
+                            if remoteIsNewer { try await takeRemote() } else { try sendLocal() }
                         }
                         if let wanted {
                             // A stamp raised with nothing filed differently isn't a change worth reporting.
@@ -430,7 +436,7 @@ enum LibrarySync {
                         } else {
                             // New there, or written in or restored there since this device last saw it: that wins over a delete.
                             try? fileManager.removeItem(at: cloud.tombstone(id))
-                            try pull(id, from: cloud, into: root)
+                            try await pull(id, from: cloud, into: root, canCommit: { await canCommit(id) })
                             state.agree(on: id, remote)
                             report.pulled.append(id)
                             alike.append(id)
@@ -438,6 +444,8 @@ enum LibrarySync {
                     case (nil, nil):
                         state.forget(id)
                     }
+                } catch is CommitAborted {
+                    break notebook
                 } catch SyncError.stillArriving {
                     report.arriving.append(id)
                 } catch {
@@ -697,30 +705,75 @@ enum LibrarySync {
         }
     }
 
+    private struct CommitAborted: Error {}
+
+    /// Whether a synced copy whose manifest matches `localPackage` still has mismatched or missing on-device files
+    /// from an interleaved concurrent upload, while `localPackage` is whole and can repair it.
+    private static func isMixedOnDevice(_ remotePackage: URL, matching localPackage: URL) -> Bool {
+        let manifestFile = manifestURL(of: remotePackage)
+        guard isOnDevice(manifestFile),
+              let remoteManifest = readManifest(ofPackage: remotePackage),
+              let localManifest = readManifest(ofPackage: localPackage),
+              remoteManifest.pages.count == localManifest.pages.count,
+              zip(remoteManifest.pages, localManifest.pages).allSatisfy({ $0.id == $1.id && $0.inkHash == $1.inkHash }),
+              isWhole(localPackage) else { return false }
+        for page in remoteManifest.pages {
+            let file = remotePackage.appending(path: page.inkFile)
+            let existsOnDevice = FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+            if let hash = page.inkHash {
+                if !isListed(file) || (existsOnDevice && isOnDevice(file) && digest(file) != hash) { return true }
+            } else if existsOnDevice {
+                return true
+            }
+        }
+        let assets = remoteManifest.pages.compactMap(\.background.assetFile)
+            + remoteManifest.unfinishedRecordings.map(\.file)
+            + remoteManifest.recordings.flatMap { [$0.file] + [$0.transcriptFile].compactMap { $0 } }
+        return assets.contains { !isListed(remotePackage.appending(path: "assets/\($0)")) }
+    }
+
     /// The notebook is assembled beside the library and swapped in whole, so a pull that stops halfway changes nothing.
     /// `library` is how it should be filed once here, when that isn't how the synced copy files it.
-    private static func pull(_ id: UUID, from cloud: CloudFolder, into root: StorageRoot, filedAs library: LibraryState? = nil) throws {
+    private static func stagePull(_ id: UUID, from cloud: CloudFolder, into root: StorageRoot, filedAs library: LibraryState? = nil) throws -> URL {
         let fileManager = FileManager.default
         let staging = root.staging(id)
         try fileManager.createDirectory(at: staging.deletingLastPathComponent(), withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: staging) }
-        let target = root.package(id)
-        if fileManager.fileExists(atPath: target.path(percentEncoded: false)) {
-            // Starting from what is here means only the pages that changed are copied.
-            try fileManager.copyItem(at: target, to: staging)
+        do {
+            let target = root.package(id)
+            if fileManager.fileExists(atPath: target.path(percentEncoded: false)) {
+                // Starting from what is here means only the pages that changed are copied.
+                try fileManager.copyItem(at: target, to: staging)
+            }
+            // A clipping made here for a card not yet written stays; the cards file clears away ones no card names.
+            try coordinated(reading: cloud.package(id)) { try mirror($0, to: staging, hashes: inkHashes(ofPackage: $0), keeping: { $0.hasPrefix("cards/") }) }
+            guard stamp(ofPackage: staging) != nil else { throw PackageError.unreadable }
+            guard isWhole(staging) else { throw SyncError.stillArriving }
+            if let library { _ = try refile(id, as: library, inPackage: staging) }
+            try? fileManager.removeItem(at: staging.appending(path: "thumbs"))
+            try fileManager.setAttributes([.modificationDate: Date.now], ofItemAtPath: manifestURL(of: staging).path(percentEncoded: false))
+            return staging
+        } catch {
+            try? fileManager.removeItem(at: staging)
+            throw error
         }
-        // A clipping made here for a card not yet written stays; the cards file clears away ones no card names.
-        try coordinated(reading: cloud.package(id)) { try mirror($0, to: staging, hashes: inkHashes(ofPackage: $0), keeping: { $0.hasPrefix("cards/") }) }
-        guard stamp(ofPackage: staging) != nil else { throw PackageError.unreadable }
-        guard isWhole(staging) else { throw SyncError.stillArriving }
-        if let library { _ = try refile(id, as: library, inPackage: staging) }
-        try? fileManager.removeItem(at: staging.appending(path: "thumbs"))
-        try fileManager.setAttributes([.modificationDate: Date.now], ofItemAtPath: manifestURL(of: staging).path(percentEncoded: false))
+    }
+
+    private static func commitPull(_ id: UUID, staging: URL, into root: StorageRoot) throws {
+        let fileManager = FileManager.default
+        let target = root.package(id)
         if fileManager.fileExists(atPath: target.path(percentEncoded: false)) {
             _ = try fileManager.replaceItemAt(target, withItemAt: staging)
         } else {
             try fileManager.moveItem(at: staging, to: target)
         }
+    }
+
+    private static func pull(_ id: UUID, from cloud: CloudFolder, into root: StorageRoot, filedAs library: LibraryState? = nil,
+                             canCommit: @Sendable () async -> Bool = { true }) async throws {
+        let staging = try stagePull(id, from: cloud, into: root, filedAs: library)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        guard await canCommit() else { throw CommitAborted() }
+        try commitPull(id, staging: staging, into: root)
     }
 
     /// What a pull of one notebook found: nothing newer in the synced copy (or nothing it can settle alone, which a pass
@@ -731,7 +784,8 @@ enum LibrarySync {
     /// last agreed. iCloud has up to `timeout` to bring down its manifest and then what differs; `take` is asked just
     /// before it is swapped in.
     static func pullNewer(_ id: UUID, root: StorageRoot, cloud: CloudFolder, timeout: Duration, now: Date = .now, access: CloudAccess? = nil,
-                          take: @Sendable (UUID) async -> Bool = { _ in true }, release: @Sendable (UUID) async -> Void = { _ in }) async throws -> Newer {
+                          take: @Sendable (UUID) async -> Bool = { _ in true }, release: @Sendable (UUID) async -> Void = { _ in },
+                          canCommit: @Sendable (UUID) async -> Bool = { _ in true }) async throws -> Newer {
         try Task.checkCancellation()
         let package = cloud.package(id), access = access ?? .live(cloud), deadline = ContinuousClock.now + timeout
         _ = await access.fetch([cloud.copyFile, cloud.tombstone(id), manifestURL(of: package), CardFiles.file(in: package)], timeout)
@@ -752,10 +806,13 @@ enum LibrarySync {
             }
             _ = try settleCards(id, root: root, cloud: cloud)
             let wanted = LibraryState.settled(here: taken.library, there: remote.library, written: (false, true), now: now)
-            try pull(id, from: cloud, into: root, filedAs: wanted)
+            try await pull(id, from: cloud, into: root, filedAs: wanted, canCommit: { await canCommit(id) })
             state.notebooks[id] = remote.modifiedAt
             state.trashStamps[id] = (wanted ?? remote.library).changedAt(.deleted)
             try state.write(root)
+        } catch is CommitAborted {
+            await release(id)
+            return .none
         } catch SyncError.stillArriving {
             await release(id)
             return .none
@@ -821,7 +878,8 @@ enum LibrarySync {
     /// hasn't all come down within `timeout`.
     static func keepBoth(_ id: UUID, root: StorageRoot, cloud: CloudFolder, timeout: Duration, now: Date = .now, access: CloudAccess? = nil,
                          take: @Sendable (UUID, _ replacing: Bool) async -> NotebookPackage?,
-                         release: @Sendable (UUID) async -> Void = { _ in }) async throws -> (copy: UUID, pulled: Bool)? {
+                         release: @Sendable (UUID) async -> Void = { _ in },
+                         canCommit: @Sendable (UUID) async -> Bool = { _ in true }) async throws -> (copy: UUID, pulled: Bool)? {
         try Task.checkCancellation()
         let package = cloud.package(id), access = access ?? .live(cloud), deadline = ContinuousClock.now + timeout
         _ = await access.fetch([cloud.copyFile, cloud.tombstone(id), manifestURL(of: package), CardFiles.file(in: package)], timeout)
@@ -834,6 +892,10 @@ enum LibrarySync {
         let remoteIsNewer = remote.modifiedAt > local.modifiedAt
         guard let held = await take(id, remoteIsNewer) else { return nil }
         do {
+            guard await canCommit(id) else {
+                await release(id)
+                return nil
+            }
             _ = try settleCards(id, root: root, cloud: cloud)
             let copy = try await held.hold { () throws -> UUID? in
                 guard let here = glance(ofPackage: root.package(id)), let there = glance(ofPackage: package),
@@ -845,7 +907,9 @@ enum LibrarySync {
                 let filing = LibraryState.settled(here: here.library, there: there.library, written: (true, true), now: now)
                 var thereHolds = there.library
                 if remoteIsNewer {
-                    try pull(id, from: cloud, into: root, filedAs: filing)
+                    let staging = try stagePull(id, from: cloud, into: root, filedAs: filing)
+                    defer { try? FileManager.default.removeItem(at: staging) }
+                    try commitPull(id, staging: staging, into: root)
                     state.notebooks[id] = there.modifiedAt
                 } else {
                     // The open notebook writes its own filing back, so what this device lacks comes in once it closes.

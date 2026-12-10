@@ -63,6 +63,8 @@ final class NotebookDocument {
     @ObservationIgnored private var pinned: Set<UUID> = []
     @ObservationIgnored private var editedSinceOpen: Set<UUID> = []
     @ObservationIgnored private var inkModifiedAt: Date?
+    @ObservationIgnored private var inkRevisionCounter = 0
+    @ObservationIgnored private var inkRevisions: [UUID: Int] = [:]
     @ObservationIgnored private var manifestVersion = 0
     @ObservationIgnored private var savedManifestVersion = 0
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
@@ -181,6 +183,11 @@ final class NotebookDocument {
         inks[pageID]?.drawing
     }
 
+    /// Monotonic counter bumped whenever `pageID`'s ink changes in memory; survives clean-ink eviction and autosave.
+    func inkRevision(of pageID: UUID) -> Int {
+        inkRevisions[pageID] ?? 0
+    }
+
     /// Loads a page's ink off the main thread. Damaged files are quarantined and the page starts empty.
     func ink(_ pageID: UUID) async -> PKDrawing {
         while true {
@@ -295,6 +302,8 @@ final class NotebookDocument {
         ink.drawing = drawing
         ink.version &+= 1
         inks[pageID] = ink
+        inkRevisionCounter &+= 1
+        inkRevisions[pageID] = inkRevisionCounter
         touch(pageID)
     }
 

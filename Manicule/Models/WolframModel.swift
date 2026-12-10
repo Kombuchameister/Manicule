@@ -62,7 +62,7 @@ struct WolframModel: Sendable, Hashable {
     static let defaultSize = CGSize(width: 340, height: 300)
 }
 
-/// A 3D plot as the Wolfram host sends it (`modelOf` in WolframHost/server.wl), read: everything in the plot's own
+/// A 3D plot as the Wolfram host sends it (`modelOf` in WolframHost/worker.wl), read: everything in the plot's own
 /// coordinates, z up, with the box's ranges and proportions. Colours are each given for light paper and dark.
 struct WolframMesh: Sendable {
     struct Colour: Sendable, Equatable {

@@ -45,6 +45,7 @@ final class LibraryStore {
     private(set) var smartShelves: [SmartShelf] = []
     @ObservationIgnored private let log = Logger(category: "library")
     @ObservationIgnored private var manifestWrites: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var pendingDeletes: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var lastUpdate: [UUID: UUID] = [:]
     @ObservationIgnored private var lastRefile: [UUID: UUID] = [:]
     @ObservationIgnored private var folderWrite: Task<Void, Never>?
@@ -286,7 +287,17 @@ final class LibraryStore {
     @discardableResult
     func duplicate(_ record: NotebookRecord) async throws -> UUID {
         let sourceID = record.id, searchText = searchText(for: record.id)
-        if let open = DocumentRegistry.shared.document(for: sourceID) { await open.flush() }
+        let registry = DocumentRegistry.shared
+        guard !registry.isDeleting(sourceID) else { throw PackageError.missing }
+        registry.willChange(sourceID)
+        defer { registry.didChange(sourceID) }
+        await manifestWrites[sourceID]?.value
+        await registry.whenReleased(sourceID)
+        guard !registry.isDeleting(sourceID),
+              FileManager.default.fileExists(atPath: root.package(sourceID).path(percentEncoded: false)) else {
+            throw PackageError.missing
+        }
+        if let open = registry.document(for: sourceID) { await open.flush() }
         let newID = UUID()
         let source = root.package(sourceID)
         let copy = try await assemble(newID) { package in
@@ -384,23 +395,53 @@ final class LibraryStore {
         let registry = DocumentRegistry.shared
         var moved: [URL] = []
         var deleted: [UUID] = []
+        var deferred: [UUID] = []
         for record in records where record.isTrashed && registry.document(for: record.id) == nil && !registry.isOpening(record.id) {
-            do {
-                let tombstone = try root.moveToDeleting(record.id)
-                moved.append(tombstone)
-                deleted.append(record.id)
-                if let row = LibraryIndex.searchRow(for: record.id, in: context) { context.delete(row) }
+            let id = record.id
+            if registry.beginDeleting(id) {
+                defer { registry.endDeleting(id) }
+                do {
+                    let tombstone = try root.moveToDeleting(id)
+                    moved.append(tombstone)
+                    deleted.append(id)
+                    if let row = LibraryIndex.searchRow(for: id, in: context) { context.delete(row) }
+                    context.delete(record)
+                } catch {
+                    lastError = String(localized: "“\(record.title)” couldn't be deleted: \(error.localizedDescription)")
+                }
+            } else if registry.reserveDeferredDelete(id) {
+                if let row = LibraryIndex.searchRow(for: id, in: context) { context.delete(row) }
                 context.delete(record)
-            } catch {
-                lastError = String(localized: "“\(record.title)” couldn't be deleted: \(error.localizedDescription)")
+                deferred.append(id)
             }
         }
         saveIndex()
-        guard !moved.isEmpty else { return }
-        Task.detached(priority: .utility) {
-            for url in moved { try? FileManager.default.removeItem(at: url) }
+        if !moved.isEmpty {
+            Task.detached(priority: .utility) {
+                for url in moved { try? FileManager.default.removeItem(at: url) }
+            }
         }
-        onPermanentlyDeleted?(deleted)
+        if !deleted.isEmpty { onPermanentlyDeleted?(deleted) }
+        for id in deferred {
+            let root = root
+            pendingDeletes[id] = Task { [weak self] in
+                await registry.whenReleased(id)
+                defer {
+                    registry.endDeleting(id)
+                    self?.pendingDeletes[id] = nil
+                }
+                if FileManager.default.fileExists(atPath: root.package(id).path(percentEncoded: false)) {
+                    do {
+                        let tombstone = try root.moveToDeleting(id)
+                        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: tombstone) }
+                    } catch {
+                        self?.lastError = String(localized: "A notebook couldn't be deleted: \(error.localizedDescription)")
+                        return
+                    }
+                }
+                self?.onPermanentlyDeleted?([id])
+            }
+        }
     }
 
     /// A delete for good made here goes to every device. One that is only this device's Recently Deleted running out is
@@ -964,9 +1005,10 @@ extension LibraryStore {
         await smartShelfWrite?.value
     }
 
-    /// Waits for changes to closed notebooks still being written to their manifests.
+    /// Waits for changes to closed notebooks still being written to their manifests and any deferred permanent deletes.
     func finishWritingNotebooks() async {
         for write in Array(manifestWrites.values) { await write.value }
+        for deletion in Array(pendingDeletes.values) { await deletion.value }
     }
 
     /// Saves what is open, then writes the whole library into one file. Refused while an open notebook can't be saved.

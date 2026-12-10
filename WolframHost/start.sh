@@ -18,4 +18,4 @@ export MANICULE_WOLFRAM_ADDRESS="$ip:$port"
 # not to the bare 100.x address.
 name=$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)
 echo "Address for the app: http://${name:-$ip}:$port"
-exec sandbox-exec -f $here/sandbox.sb -D HOME=$HOME -D HOST=$here wolframscript -file $here/server.wl
+exec python3 "$here/server.py"

@@ -22,8 +22,9 @@ ip=$(tailscale ip -4 2>/dev/null | head -1)
 [[ -n $ip ]] || { echo "No Tailscale address: is Tailscale running?" >&2; exit 1; }
 [[ -s ~/.config/manicule-wolfram/token ]] || { echo "No token yet: run start.sh once, put the token in the app, and stop it." >&2; exit 1; }
 mkdir -p $dest $agents
-cp $here/server.wl $here/sandbox.sb $here/start.sh $here/wake.sh $dest/
-chmod 755 $dest/start.sh $dest/wake.sh
+cp "$here/server.py" "$here/worker.wl" "$here/sandbox.sb" "$here/start.sh" "$here/wake.sh" "$dest/"
+rm -f "$dest/server.wl"
+chmod 755 "$dest/server.py" "$dest/start.sh" "$dest/wake.sh"
 agent_path=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 cat > $agents/com.manicule.wolfram-host.plist <<PLIST

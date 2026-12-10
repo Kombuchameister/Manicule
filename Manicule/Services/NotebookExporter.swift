@@ -294,12 +294,26 @@ extension NotebookExporter.Input {
         inMemoryInk[page.id] ?? NotebookExporter.savedInk(page, in: package)
     }
 
+    /// The IDs of `chosen` plus any non-board immediate neighbour pages whose overhanging ink may render onto them.
+    static func inkPageIDs(for chosen: [NotebookPage], in all: [NotebookPage]) -> Set<UUID> {
+        let indexByID = Dictionary(all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var ids = Set(chosen.map(\.id))
+        for page in chosen where !page.isBoard {
+            guard let index = indexByID[page.id] else { continue }
+            if index > 0, !all[index - 1].isBoard { ids.insert(all[index - 1].id) }
+            if index + 1 < all.count, !all[index + 1].isBoard { ids.insert(all[index + 1].id) }
+        }
+        return ids
+    }
+
     /// `pages` narrows the export to some of the notebook's pages; nil takes them all.
     @MainActor
     init(document: NotebookDocument, pages: [NotebookPage]? = nil) {
         let chosen = pages ?? document.pages
         var inMemory: [UUID: PKDrawing] = [:]
-        for page in chosen { if let ink = document.loadedInk(page.id) { inMemory[page.id] = ink } }
+        for id in Self.inkPageIDs(for: chosen, in: document.pages) {
+            if let ink = document.loadedInk(id) { inMemory[id] = ink }
+        }
         self.init(title: document.title, pages: chosen, inMemoryInk: inMemory, package: document.package, recordings: document.manifest.recordings,
                   notebook: pages == nil ? nil : document.pages)
     }
@@ -312,7 +326,8 @@ extension NotebookExporter.Input {
         var copy = self
         copy.pages = Array(all[range])
         copy.notebook = all
-        copy.inMemoryInk = inMemoryInk.filter { id, _ in copy.pages.contains { $0.id == id } }
+        let kept = Self.inkPageIDs(for: copy.pages, in: all)
+        copy.inMemoryInk = inMemoryInk.filter { kept.contains($0.key) }
         return copy
     }
 }

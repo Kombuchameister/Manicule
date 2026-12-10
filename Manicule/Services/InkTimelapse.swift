@@ -92,13 +92,20 @@ enum InkTimelapse {
     static func export(_ input: NotebookExporter.Input, evenHighlights: Bool = EvenHighlights.isOn,
                        progress: @escaping @Sendable (Double) async -> Void) async throws -> URL {
         guard let page = input.pages.first else { throw Failure.noInk }
-        let ink = input.ink(for: page)
-        let plan = Plan(drawing: ink)
+        let all = input.allPages
+        let frames = PageReach.frames(all)
+        let ownInk = input.ink(for: page)
+        let allIndex = all.firstIndex { $0.id == page.id }
+        let shownInk = allIndex.map {
+            PageReach.ink(for: $0, in: all, frames: frames, own: ownInk) { input.ink(for: all[$0]) }
+        } ?? ownInk
+        let shownPage = PageReach.shown(Whiteboard.whole(page, ink: ownInk), in: all, frames: frames)
+        let plan = Plan(drawing: shownInk)
         guard !plan.spans.isEmpty else { throw Failure.noInk }
 
         return try await ExportFolder.make(.export) { directory in
             let url = directory.appending(path: NotebookExporter.fileName(input.title, extension: "mp4"))
-            try await film(page, ink: ink, plan: plan, assets: input.package.assetsDirectory, links: LinkTitles(pages: input.allPages), even: evenHighlights,
+            try await film(shownPage, ink: shownInk, plan: plan, assets: input.package.assetsDirectory, links: LinkTitles(pages: all), even: evenHighlights,
                            to: url, progress: progress)
             return url
         }
@@ -106,7 +113,6 @@ enum InkTimelapse {
 
     private static func film(_ page: NotebookPage, ink: PKDrawing, plan: Plan, assets: URL, links: LinkTitles, even: Bool, to url: URL,
                              progress: @escaping @Sendable (Double) async -> Void) async throws {
-        let page = Whiteboard.whole(page, ink: ink)
         let (width, height) = frameSize(for: page.size)
         let size = CGSize(width: width, height: height), scale = size.width / page.size.width
         let pageRect = page.inkRect, whole = CGRect(origin: .zero, size: size)

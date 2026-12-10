@@ -108,6 +108,7 @@ final class SyncCenter {
     /// editor can't be taken, and is left for next time.
     @ObservationIgnored var take: @MainActor (UUID) -> Bool = { _ in true }
     @ObservationIgnored var release: @MainActor (UUID) -> Void = { _ in }
+    @ObservationIgnored var canCommit: @MainActor (UUID) -> Bool = { _ in true }
     /// A pass settles the folders inside this, which the library uses to keep its own folder writes out of the way.
     @ObservationIgnored var holdFolders: @MainActor (@escaping @Sendable () throws -> FolderPass?) async throws -> FolderPass? = { try $0() }
     /// And the smart shelves inside this.
@@ -343,7 +344,7 @@ final class SyncCenter {
         while pulls > 0 { try? await Task.sleep(for: .milliseconds(20)) }
         guard canSync, let cloud else { return nil }
         let root = root, account = account, keeping = keeping, lettingGo = lettingGo, replacing = replacingFolders, picked = pickedFolder != nil
-        let take = take, release = release, holdFolders = holdFolders, holdShelves = holdShelves, pens = pens()
+        let take = take, release = release, canCommit = canCommit, holdFolders = holdFolders, holdShelves = holdShelves, pens = pens()
         let signedIn: @Sendable () -> String? = { SyncCenter.marker(for: FileManager.default.ubiquityIdentityToken) }
         let advance: @Sendable (SyncProgress) -> Void = { [weak self] step in Task { @MainActor in self?.advance(step) } }
         progress = nil
@@ -351,7 +352,8 @@ final class SyncCenter {
             try await LibrarySync.run(root: root, cloud: cloud, account: account, keeping: keeping, lettingGo: lettingGo, replacingFolders: replacing,
                                       take: { await take($0) }, release: { await release($0) },
                                       holdingFolders: { try await holdFolders($0) }, signedIn: cloud.isUbiquitous && !picked ? signedIn : nil,
-                                      pens: pens, holdingShelves: { try await holdShelves($0) }, progress: advance)
+                                      pens: pens, holdingShelves: { try await holdShelves($0) },
+                                      canCommit: { await canCommit($0) }, progress: advance)
         }
         running = task
         defer { running = nil }
@@ -417,13 +419,15 @@ final class SyncCenter {
         guard isEnabled, !ids.isEmpty else { return [:] }
         let deadline = ContinuousClock.now + limit
         return await inTurn(by: deadline) { cloud in
-            let root = root, take = take ?? self.take, release = release
+            let root = root, take = take ?? self.take, release = release, canCommit = canCommit
             var outcome: [UUID: LibrarySync.Newer] = [:]
             for id in ids {
                 let left = deadline - ContinuousClock.now
                 guard left > .zero, canSync else { break }
                 let newer = try? await Task.detached(priority: .userInitiated) {
-                    try await LibrarySync.pullNewer(id, root: root, cloud: cloud, timeout: left, take: { await take($0) }, release: { await release($0) })
+                    try await LibrarySync.pullNewer(id, root: root, cloud: cloud, timeout: left,
+                                                    take: { await take($0) }, release: { await release($0) },
+                                                    canCommit: { await canCommit($0) })
                 }.value
                 outcome[id] = newer ?? LibrarySync.Newer.none
             }
@@ -528,12 +532,14 @@ final class SyncCenter {
         guard let editors, let document = editors.document(for: id), canSync else { return false }
         await document.flush()
         return await inTurn(by: .now + .seconds(30)) { cloud in
-            let root = root, release = release
+            let root = root, release = release, canCommit = canCommit
             let take: @MainActor (UUID, Bool) -> NotebookPackage? = { id, replacing in
                 replacing ? (editors.takeOpen(id) ? NotebookPackage(root: root, id: id) : nil) : editors.takeToSend(id)
             }
             let outcome = try? await Task.detached(priority: .userInitiated) {
-                try await LibrarySync.keepBoth(id, root: root, cloud: cloud, timeout: .seconds(20), take: { await take($0, $1) }, release: { await release($0) })
+                try await LibrarySync.keepBoth(id, root: root, cloud: cloud, timeout: .seconds(20),
+                                               take: { await take($0, $1) }, release: { await release($0) },
+                                               canCommit: { await canCommit($0) })
             }.value
             guard let kept = outcome ?? nil else { return false }
             newCopies.append(kept.copy)

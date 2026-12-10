@@ -16,6 +16,12 @@ final class DocumentRegistry {
     private var closing: [UUID: NotebookDocument] = [:]
     /// Notebooks a sync is copying over right now. Opening one waits until it is let go.
     private var inHand: Set<UUID> = []
+    /// Notebooks currently being permanently deleted. Sync and open wait or abort while present.
+    private var deleting: Set<UUID> = []
+    /// Bumped whenever a permanent delete starts for a notebook, so an in-flight pull knows not to resurrect it.
+    private var deleteGeneration: [UUID: Int] = [:]
+    /// The `deleteGeneration` observed when `inHand` acquired the notebook.
+    private var takenDeleteGeneration: [UUID: Int] = [:]
     /// How many changes the library has yet to write into each closed notebook's manifest.
     private var changing: [UUID: Int] = [:]
     /// How many of those are being written right now. Opening the notebook waits for them.
@@ -34,24 +40,56 @@ final class DocumentRegistry {
 
     func isOpening(_ id: UUID) -> Bool { opening[id] != nil }
 
-    /// A sync asks before it touches a notebook's files. False while the notebook is open, opening or still saving,
-    /// or while the library has a change to its manifest waiting to be written.
-    func take(_ id: UUID) -> Bool {
-        guard document(for: id) == nil, opening[id] == nil, changing[id] == nil else { return false }
-        inHand.insert(id)
+    func isInHand(_ id: UUID) -> Bool { inHand.contains(id) }
+
+    func isDeleting(_ id: UUID) -> Bool { deleting.contains(id) }
+
+    /// False if a permanent delete is in progress or started after the current sync acquired `id`.
+    func shouldCommitSync(_ id: UUID) -> Bool {
+        !deleting.contains(id) && (deleteGeneration[id] ?? 0) == (takenDeleteGeneration[id] ?? 0)
+    }
+
+    /// Reserves `id` for immediate permanent deletion when no open document or sync holds it.
+    func beginDeleting(_ id: UUID) -> Bool {
+        guard document(for: id) == nil, opening[id] == nil, !deleting.contains(id), !inHand.contains(id) else { return false }
+        deleting.insert(id)
+        deleteGeneration[id, default: 0] &+= 1
         return true
     }
 
-    func release(_ id: UUID) { inHand.remove(id) }
+    /// Marks `id` as pending permanent deletion while a sync holds it in hand, so the sync aborts commit.
+    func reserveDeferredDelete(_ id: UUID) -> Bool {
+        guard document(for: id) == nil, opening[id] == nil, !deleting.contains(id), inHand.contains(id) else { return false }
+        deleting.insert(id)
+        deleteGeneration[id, default: 0] &+= 1
+        return true
+    }
+
+    func endDeleting(_ id: UUID) { deleting.remove(id) }
+
+    /// A sync asks before it touches a notebook's files. False while the notebook is open, opening or still saving,
+    /// or while the library has a change to its manifest waiting to be written.
+    func take(_ id: UUID) -> Bool {
+        guard document(for: id) == nil, opening[id] == nil, changing[id] == nil, !deleting.contains(id) else { return false }
+        inHand.insert(id)
+        takenDeleteGeneration[id] = deleteGeneration[id] ?? 0
+        return true
+    }
+
+    func release(_ id: UUID) {
+        inHand.remove(id)
+        takenDeleteGeneration[id] = nil
+    }
 
     /// Takes an open notebook with nothing unsaved in hand, so a sync can swap in a newer version: its document is set
     /// aside and its editor opens the notebook again once it is let go. False while there is anything to save.
     func takeOpen(_ id: UUID) -> Bool {
         guard let document = entries[id]?.document else { return take(id) }
-        guard document.canBeSetAside, opening[id] == nil, changing[id] == nil, closing[id] == nil else { return false }
+        guard document.canBeSetAside, opening[id] == nil, changing[id] == nil, closing[id] == nil, !deleting.contains(id) else { return false }
         document.setAside()
         entries[id] = nil
         inHand.insert(id)
+        takenDeleteGeneration[id] = deleteGeneration[id] ?? 0
         NotificationCenter.default.post(name: .maniculeReopenNotebook, object: id)
         return true
     }
@@ -61,8 +99,9 @@ final class DocumentRegistry {
     /// from the library waiting.
     func takeToSend(_ id: UUID) -> NotebookPackage? {
         guard let document = entries[id]?.document, !document.isReadOnly, !document.isSetAside, document.recorder?.isRecording != true,
-              opening[id] == nil, changing[id] == nil, closing[id] == nil, !inHand.contains(id) else { return nil }
+              opening[id] == nil, changing[id] == nil, closing[id] == nil, !inHand.contains(id), !deleting.contains(id) else { return nil }
         inHand.insert(id)
+        takenDeleteGeneration[id] = deleteGeneration[id] ?? 0
         return document.package
     }
 
@@ -120,7 +159,7 @@ final class DocumentRegistry {
             defer { self.opening[id] = nil }
             // A sync that has the notebook in hand finishes first, so the editor never reads files being swapped, and so
             // does a library change being written. One made from here on goes to the document.
-            while self.inHand.contains(id) || self.writing[id] != nil { try await Task.sleep(for: .milliseconds(20)) }
+            while self.inHand.contains(id) || self.writing[id] != nil || self.deleting.contains(id) { try await Task.sleep(for: .milliseconds(20)) }
             let document = try await NotebookDocument.open(id, root: root)
             configure(document)
             self.entries[id] = Entry(document: document, sceneIdentifier: scene)

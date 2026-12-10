@@ -1,39 +1,22 @@
-(* Manicule's Wolfram host: runs Wolfram Language code sent by the app on the iPad and answers with the result as TeX.
+(* Disposable per-request Wolfram Language worker for Manicule's Wolfram host.
+   Started by server.py in a macOS sandbox (sandbox.sb) with a scrubbed environment (no token, no network address),
+   reads one request JSON from MANICULE_WOLFRAM_REQ, runs the code in an isolated context with forbidden contexts
+   and host symbols blocked, writes the result JSON to MANICULE_WOLFRAM_RES, and exits. *)
 
-   POST /run   {"code": "..."}   with  Authorization: Bearer <token>
-     → {"ok": true,  "tex": "...", "text": "...", "messages": [...], "seconds": 0.12}
-     → {"ok": true,  "plot": {"curves": [{"segments": [[x, y, x, y, ...], ...], "dots": [x, y, ...]}, ...],
-                              "x": [x0, x1], "y": [y0, y1], "aspect": 0.62}, "tex": "", "text": "...", ...}
-       for a 2D plot of curves and points, which the app draws itself
-     → {"ok": true,  "picture": {"light": "<base64 PDF>", "dark": "<base64 PDF>"}, "tex": "", ...}
-       for any other 2D plot (shading, fills, arrows, colour maps), drawn by Wolfram for light paper and for dark
-     → {"ok": true,  "model": {"x": [x0, x1], "y": [...], "z": [...], "ratios": [1, 1, 0.4], "box": true, "axes": true,
-                               "labels": ["x", "y", ""], "surfaces": [...], "lines": [...], "dots": [...], "solids": [...]}, ...}
-       for a 3D plot, which the app draws as a model the user can turn (see modelOf)
-     → {"ok": false, "error": "...", "messages": [...]}
-   The request may carry the app's colours, {"code": "...", "style": {"ink": ["#1B2230", "#F7F1E3"],
-   "palette": [["#2F4DA0", "#A6BBFF"], ...]}}, each light then dark: a picture's frame and labels take the ink, and
-   in the dark picture each palette colour the code used is swapped for its dark one.
-   GET  /health                  with the same header → {"ok": true, "version": "15.0 ..."}
+Begin["ManiculeHost`"];
 
-   Each request runs on its own, in a fresh context, so the code it was sent with reproduces its result alone. Started by
-   start.sh, which binds it to this Mac's Tailscale address and runs the kernel in a macOS sandbox (sandbox.sb): no outgoing
-   network, no writes outside ~/Library, no reads of keys, mail or documents. The list of blocked functions below is a second fence, not the first. *)
+$reqPath = Environment["MANICULE_WOLFRAM_REQ"];
+$resPath = Environment["MANICULE_WOLFRAM_RES"];
+$timeLimit = Replace[Quiet@ToExpression[Environment["MANICULE_WOLFRAM_TIME_LIMIT"]], Except[_Integer?Positive] -> 30];
+$memoryLimit = Replace[Quiet@ToExpression[Environment["MANICULE_WOLFRAM_MEMORY_LIMIT"]], Except[_Integer?Positive] -> 2*^9];
 
-$token = Environment["MANICULE_WOLFRAM_TOKEN"];
-$address = Environment["MANICULE_WOLFRAM_ADDRESS"];
-If[!StringQ[$token] || StringLength[$token] < 16 || !StringQ[$address],
-  Print["MANICULE_WOLFRAM_TOKEN and MANICULE_WOLFRAM_ADDRESS must be set; start the host with start.sh."]; Exit[1]];
+Quiet[SetEnvironment[{"MANICULE_WOLFRAM_REQ" -> None, "MANICULE_WOLFRAM_RES" -> None,
+  "MANICULE_WOLFRAM_TIME_LIMIT" -> None, "MANICULE_WOLFRAM_MEMORY_LIMIT" -> None}]];
 
-$timeLimit = 30;
-(* Minutes without a request after which the host stops, freeing the kernel and its licence slot. The wake listener
-   (wake.sh, installed by install.sh) starts it again when the app asks. *)
-$idleMinutes = Replace[Quiet@ToExpression[Environment["MANICULE_WOLFRAM_IDLE_MINUTES"]], Except[_Integer?Positive] -> 20];
-$lastActive = AbsoluteTime[];
-$memoryLimit = 2*^9;
-$maxBody = 200000;
+If[!StringQ[$reqPath] || $reqPath === "" || !StringQ[$resPath] || $resPath === "",
+  Print["MANICULE_WOLFRAM_REQ and MANICULE_WOLFRAM_RES must be set."]; Exit[1]];
 
-(* Functions that reach outside the kernel: files, processes, the network, or building code from strings past this check. *)
+(* Functions that reach outside the kernel, inspect/mutate contexts or symbol tables, or build code from strings past this check. *)
 $blocked = {"Run", "RunProcess", "StartProcess", "KillProcess", "Import", "ImportString", "ImportByteArray", "Get", "Needs",
   "Read", "ReadList", "ReadLine", "ReadString", "ReadByteArray", "OpenRead", "OpenWrite", "OpenAppend", "Put", "PutAppend",
   "Export", "Save", "DumpSave", "DeleteFile", "DeleteDirectory", "CreateDirectory", "CreateFile", "CopyFile",
@@ -43,35 +26,19 @@ $blocked = {"Run", "RunProcess", "StartProcess", "KillProcess", "Import", "Impor
   "Uncompress", "BinaryDeserialize", "BinaryWrite", "WriteString", "Write", "CloudDeploy", "CloudEvaluate", "CloudPut",
   "CloudGet", "Environment", "SetEnvironment", "Names", "Definition", "LibraryFunctionLoad", "Interpreter", "Databin",
   "ServiceConnect", "ServiceExecute", "ResourceFunction", "ResourceObject", "LocalSubmit", "ParallelEvaluate",
-  "LaunchKernels", "RemoteEvaluate", "SystemCredential", "Encrypt", "Decrypt"};
-
-log[parts__] := Print[DateString[{"Hour", ":", "Minute", ":", "Second"}], "  ", parts];
-
-(* Pieces of a request that arrive apart, by socket, until the body is all there. *)
-$pending = <||>;
-
-reason[200] = "OK"; reason[400] = "Bad Request"; reason[401] = "Unauthorized"; reason[404] = "Not Found";
-reason[413] = "Payload Too Large";
-
-respond[socket_, status_Integer, answer_Association] := Module[{body, head},
-  body = ExportByteArray[answer, "RawJSON", "Compact" -> True];
-  head = "HTTP/1.1 " <> ToString[status] <> " " <> reason[status] <> "\r\nContent-Type: application/json; charset=utf-8\r\n" <>
-    "Content-Length: " <> ToString[Length[body]] <> "\r\nConnection: close\r\n\r\n";
-  Quiet[BinaryWrite[socket, Join[StringToByteArray[head, "ISO8859-1"], body]]];
-  (* Closed later, not now: closing at once threw away whatever of a large answer (a picture of a megabyte or more)
-     hadn't gone out yet, about one time in two, and the app waited for the rest until it gave up. The app closes the
-     connection itself once it has read Content-Length bytes; this only clears up after one that never does. *)
-  $closing[socket] = AbsoluteTime[];
-  $pending = KeyDrop[$pending, Key[socket]];
-];
-
-$closing = <||>;
-$closeAfter = 120;
-closeFinished[] := With[{due = Keys @ Select[$closing, AbsoluteTime[] - # > $closeAfter &]},
-  Scan[Quiet[Close[#]] &, due];
-  $closing = KeyDrop[$closing, due]];
+  "LaunchKernels", "RemoteEvaluate", "SystemCredential", "Encrypt", "Decrypt",
+  "$ScriptCommandLine", "$CommandLine", "$Context", "$ContextPath", "Context", "Contexts",
+  "Begin", "BeginPackage", "End", "EndPackage", "Unprotect", "Protect", "SetAttributes", "Attributes",
+  "OwnValues", "DownValues", "UpValues", "SubValues", "FormatValues", "DefaultValues", "NValues",
+  "ClearAll", "Remove"};
 
 symbolNames[held_] := DeleteDuplicates @ Cases[held, s_Symbol :> SymbolName[Unevaluated[s]], {0, Infinity}, Heads -> True];
+
+forbiddenContexts[held_, allowed_String] := DeleteDuplicates @ Cases[
+  held,
+  s_Symbol /; !MemberQ[{"System`", allowed}, Context[Unevaluated[s]]] :>
+    Context[Unevaluated[s]] <> SymbolName[Unevaluated[s]],
+  {0, Infinity}, Heads -> True];
 
 (* Where code that doesn't parse goes wrong, for the assistant to fix it. *)
 parseError[code_String] := With[{n = SyntaxLength[code], length = StringLength[code]},
@@ -91,14 +58,9 @@ $unevaluated = (Integrate | Sum | Product | Limit | Solve | DSolve | NSolve | RS
 
 clip[s_String, n_Integer] := If[StringLength[s] > n, StringTake[s, n] <> " …", s];
 
-(* A 2D plot as data the app draws in its own style: each curve's lines and dots, grouped by the colour Wolfram gave
-   them, in the order it gave them, with the plot's ranges and its height over its width. Wolfram does the hard part
-   (adaptive sampling, gaps at poles, implicit curves, solving differential equations); the app only draws. A string
-   says why a picture can't be drawn this way. *)
 $colour = _RGBColor | _Hue | _GrayLevel | _CMYKColor | _LABColor | _XYZColor | _LCHColor | _LUVColor;
 $maxPoints = 40000;
 
-(* Coordinates kept to about six significant digits of the plot's span, so the answer stays small. *)
 rounded[points_, {{x0_, x1_}, {y0_, y1_}}] := With[{
     dx = 10^(Floor[Log10[Max[x1 - x0, 10^-12]]] - 5), dy = 10^(Floor[Log10[Max[y1 - y0, 10^-12]]] - 5)},
   N @ Flatten[{Round[#[[1]], dx], Round[#[[2]], dy]} & /@ points]];
@@ -108,9 +70,7 @@ plotData[result_] := Module[{g = result /. Legended[shown_, ___] :> shown, primi
     Head[g] === Graphics3D, Return[$model],
     !FreeQ[g, _Graphics3D], Return["It holds 3D plots inside something else (a row, grid or list); the app shows one 3D plot at a time, so return just one."],
     Head[g] =!= Graphics, Return[$picture]];
-  (* Only what is drawn: an Annotation's second part holds the plot's settings, functions among them, not drawing. *)
   primitives = Normal[First[g]] /. Annotation[shown_, ___] :> shown;
-  (* Areas, arrows, text, rasters and plots set inside one another are left to Wolfram to draw, as a picture. *)
   If[!FreeQ[primitives, _Polygon | _Rectangle | _Disk | _FilledCurve | _Inset | _Arrow | _Raster | _Text], Return[$picture]];
   range = Quiet[PlotRange /. AbsoluteOptions[g, PlotRange]];
   If[!MatchQ[range, {{_?NumericQ, _?NumericQ}, {_?NumericQ, _?NumericQ}}], Return[$picture]];
@@ -132,23 +92,16 @@ plotData[result_] := Module[{g = result /. Legended[shown_, ___] :> shown, primi
   <|"curves" -> curves, "x" -> range[[1]], "y" -> range[[2]], "aspect" -> aspect|>
 ];
 
-(* A plot drawn by Wolfram, as PDF for light paper and for dark: transparent, its frame, ticks and labels in the app's
-   ink, and in the dark one each of the app's curve colours that the code used swapped for its dark twin. A mesh of
-   many polygons (shaded contours, densities, colour maps) is set as one raster filling the plot range, or a PDF viewer
-   shows hairline seams between the polygons; lines, frame and labels stay vector, and so do a few large areas, such
-   as Filling, which have no seams. The page is clear only when the export itself is told Background -> None. *)
 $picture = "picture";
 $rasterSide = 1000;
 $meshFaces = 200;
 
-(* How many polygon faces a plot draws, a GraphicsComplex's included. *)
 faces[g_] := Total @ Cases[Normal[First[g]], Polygon[p_, ___] :> If[ArrayDepth[p] === 3 || (ListQ[p] && ListQ[First[p, None]] && ListQ[First[First[p, None], None]]), Length[p], 1], Infinity];
 $maxPicture = 6*^6;
 
 hexColour[h_String] := With[{digits = StringDelete[h, "#"]},
   If[StringMatchQ[digits, Repeated[HexadecimalCharacter, {6}]], RGBColor @@ (IntegerDigits[FromDigits[digits, 16], 256, 3] / 255.), None]];
 
-(* The colours sent with a request, read; Wolfram's own ink when none were sent. *)
 styleOf[body_] := Module[{style = If[AssociationQ[body], Lookup[body, "style", <||>], <||>], ink, palette},
   style = If[AssociationQ[style], style, <||>];
   ink = hexColour /@ Select[Replace[Lookup[style, "ink", {}], Except[_List] -> {}], StringQ];
@@ -157,7 +110,6 @@ styleOf[body_] := Module[{style = If[AssociationQ[body], Lookup[body, "style", <
     FreeQ[#, None] &];
   <|"ink" -> ink, "palette" -> palette|>];
 
-(* Each light palette colour in the plot, as the code wrote it or rounded, made its dark twin, keeping any opacity. *)
 twin[c_RGBColor, palette_] := With[{near = SelectFirst[palette, Norm[List @@ c[[1 ;; 3]] - List @@ #[[1]]] < 0.02 &, None]},
   Which[near === None, c, Length[c] == 4, Append[near[[2]], c[[4]]], True, near[[2]]]];
 darkened[g_, palette_] := If[palette === {}, g, g /. c : RGBColor[_?NumericQ, _?NumericQ, _?NumericQ, ___] :> twin[c, palette]];
@@ -182,11 +134,6 @@ pictureOf[result_, style_] := Module[{g = result /. Legended[shown_, ___] :> sho
       " MB); plot it with fewer points or a coarser mesh.",
     True, <|"light" -> BaseEncode[light], "dark" -> BaseEncode[dark]|>]];
 
-(* A 3D plot as a model the app draws and turns itself: Wolfram's surfaces as triangles with their normals, its lines
-   and points, and its solids (spheres, cylinders, cones, cuboids, tubes, arrows) as what they are, each with the colour
-   Wolfram gave it and, for the app's own palette colours, its dark twin. Coordinates stay the plot's; the app sets them
-   in a box of the plot's proportions, draws the box, ticks and labels in its ink, and lights it. Numbers go as
-   little-endian binary in base64: 32-bit floats, 32-bit indices, and bytes for colours. A string says why it can't. *)
 $model = "model";
 $maxTriangles = 300000;
 $maxModel = 8*^6;
@@ -201,7 +148,6 @@ bytes[list_] := If[list === {}, "", BaseEncode[ByteArray[Round[255 Clip[N @ Flat
 rgb[c_] := Replace[Quiet @ ColorConvert[c, "RGB"], {RGBColor[r_, g_, b_, ___] :> N[{r, g, b}], _ -> None}];
 alpha[c_] := Replace[Quiet @ ColorConvert[c, "RGB"], {RGBColor[_, _, _, a_] :> N[a], _ -> None}];
 
-(* What a style directive changes of what follows it. *)
 restyled[state_, c : $colour] := With[{a = alpha[c]},
   If[rgb[c] === None, state, Join[state, <|"colour" -> rgb[c]|>, If[a === None, <||>, <|"opacity" -> a|>]]]];
 restyled[state_, Opacity[a_?NumericQ, c___]] := Append[If[{c} === {}, state, restyled[state, c]], "opacity" -> N[a]];
@@ -215,7 +161,6 @@ restyled[state_, Arrowheads[s_?NumericQ, ___]] := Append[state, "head" -> N[s]];
 restyled[state_, Arrowheads[{{s_?NumericQ, ___}, ___}, ___]] := Append[state, "head" -> N[s]];
 restyled[state_, _] := state;
 
-(* Every drawn primitive, with the style it is drawn in, sown under its kind. *)
 walked[list_List, state_] := (Fold[If[MatchQ[#2, $styleHeads], restyled[#1, #2], walked[#2, #1]; #1] &, state, list];);
 walked[Style[p_, d___], state_] := walked[p, Fold[restyled, state, {d}]];
 walked[GraphicsComplex[points_, primitives_, options___], state_] := walked[primitives, Join[state, <|
@@ -234,17 +179,14 @@ walked[Text[___] | Inset[___], _] := Null;
 walked[other_ /; MatchQ[Head[other], Symbol] && MemberQ[{"Graphics3D", "Graphics"}, SymbolName[Head[other]]], _] := Sow["nested", "refused"];
 walked[_, _] := Null;
 
-(* Coordinates of primitives inside a GraphicsComplex are indices into its points. *)
 located[state_, p_] := If[ListQ[state["points"]] && ArrayQ[p, _, IntegerQ], state["points"][[p]], N[p]];
 
-(* A primitive's runs of corners, one or many: inside a GraphicsComplex as indices into its points, else as coordinates. *)
 runsOf[state_, p_] := If[ListQ[state["points"]],
   If[ArrayQ[p, 1, IntegerQ], {p}, Select[p, ArrayQ[#, 1, IntegerQ] &]],
   If[MatrixQ[p, NumericQ], {N[p]}, N /@ Select[p, MatrixQ[#, NumericQ] &]]];
 pathsOf[state_, p_] := With[{runs = runsOf[state, p]},
   Select[If[ListQ[state["points"]], state["points"][[#]] & /@ runs, runs], MatrixQ[#, NumericQ] && Length[First[#]] == 3 &]];
 
-(* Corners joined from the first: Wolfram's plot polygons are convex. *)
 fan[polygons_] := Join @@ (With[{n = Length[First[#]]}, If[n < 3, {}, Join @@ Table[#[[All, {1, i, i + 1}]], {i, 2, n - 1}]]] & /@ GatherBy[polygons, Length]);
 
 darkTwin[colour_, palette_] := If[colour === None, None, rgb[twin[RGBColor @@ colour, palette]]];
@@ -263,7 +205,6 @@ surfacesOf[sown_, palette_] := Module[{groups},
       normals = If[MatrixQ[state["normals"]] && Length[state["normals"]] == Length[state["points"]], state["normals"][[used]], {}];
       colours = If[MatrixQ[state["vertexColours"]] && Length[state["vertexColours"]] == Length[state["points"]], state["vertexColours"][[used]], {}];
       triangles = If[triangles === {}, {}, Partition[at[[Flatten[triangles]]], 3]],
-      (* Corners given as coordinates: each polygon its own points. *)
       With[{polygons = Select[Join @@ (runsOf[#[[1]], #[[2]]] & /@ group), Length[First[#, {}]] == 3 &]},
         points = Join @@ polygons;
         triangles = fan[MapThread[Range[#1, #1 + #2 - 1] &, {Most[Prepend[Accumulate[Length /@ polygons], 0]], Length /@ polygons}]];
@@ -273,7 +214,6 @@ surfacesOf[sown_, palette_] := Module[{groups},
         "opacity" -> state["opacity"], "count" -> Length[triangles], "points" -> floats[points], "normals" -> floats[normals],
         "colours" -> bytes[colours], "triangles" -> indices[triangles]|>]]] /@ groups];
 
-(* Lines as runs of points, grouped by style. A line among a surface's polygons is its mesh. *)
 linesOf[sown_, palette_] := Function[group, Module[{state = group[[1, 1]], paths},
     paths = Select[Join @@ (pathsOf[#[[1]], #[[2]]] & /@ group), Length[#] >= 2 &];
     If[paths === {}, Nothing,
@@ -290,7 +230,6 @@ dotsOf[sown_, palette_] := Function[group, Module[{state = group[[1, 1]], points
         "ink" -> (state["colour"] === None || neutral[state["colour"]]), "size" -> state["size"], "points" -> floats[points]|>]]] /@
   GatherBy[sown, {#[[1]]["colour"], #[[1]]["size"]} &];
 
-(* A solid as its kind, its points and its radius; -1 for a radius Wolfram leaves to its default. *)
 shapeOf[state_, solid_] := Module[{at = located[state, #] &, kind, points, radius = -1},
   Replace[solid, {
     (Sphere | Ball)[] :> (kind = "sphere"; points = {{0, 0, 0}}; radius = 1),
@@ -309,7 +248,6 @@ shapeOf[state_, solid_] := Module[{at = located[state, #] &, kind, points, radiu
   points = N[points];
   Which[
     kind === None || !NumericQ[radius], Nothing,
-    (* Several tubes or arrows in one, or several spheres sharing a radius. *)
     MemberQ[{"tube", "arrow"}, kind] && ArrayQ[points, 3, NumericQ],
       Splice[<|"kind" -> kind, "points" -> Flatten[#], "radius" -> N[radius]|> & /@ Select[points, Length[#] >= 2 && Length[First[#]] == 3 &]],
     kind === "sphere" && MatrixQ[points, NumericQ] && Length[First[points]] == 3,
@@ -361,10 +299,8 @@ modelOf[result_, style_] := Module[{g = result /. Legended[shown_, ___] :> shown
       "The 3D plot is too large to send (" <> ToString[Round[size / 10^6, 0.1]] <> " MB); plot it with fewer points.",
     True, model]];
 
-run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
-  answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm},
-    (* Syntax is checked on its own: a name the host itself uses, such as m or p, makes ToExpression warn that it is in
-       two contexts, which is harmless here and is no reason to refuse the code. *)
+run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, badCtx, data, result, answer, start},
+  answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm, $ScriptCommandLine = {}, $CommandLine = {}},
     held = If[SyntaxQ[code], Quiet[ToExpression[code, InputForm, Hold]], $Failed];
     Which[
       held === $Failed,
@@ -372,6 +308,9 @@ run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module
       (bad = Intersection[symbolNames[held], $blocked]) =!= {},
         <|"ok" -> False, "error" -> "Not allowed on this host: " <> StringRiffle[bad, ", "] <>
           ". Only computation runs here: no files, processes or network.", "messages" -> {}|>,
+      (badCtx = forbiddenContexts[held, context]) =!= {},
+        <|"ok" -> False, "error" -> "Not allowed on this host: " <> StringRiffle[badCtx, ", "] <>
+          ". Only computation runs here: host and external contexts are forbidden.", "messages" -> {}|>,
       True,
         start = AbsoluteTime[];
         data = EvaluationData[TimeConstrained[MemoryConstrained[ReleaseHold[held], $memoryLimit, $memoryOut], $timeLimit, $timeOut]];
@@ -382,7 +321,6 @@ run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module
               "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>,
           result === $memoryOut,
             <|"ok" -> False, "error" -> "It needed more than 2 GB of memory and was stopped.", "messages" -> {}|>,
-          (* k_E is a pattern in Wolfram Language, not a variable: whatever it is in comes back as it went in. *)
           !FreeQ[result, _Pattern | _Blank],
             <|"ok" -> False, "error" -> "The code uses an underscore in a name, such as k_E: in Wolfram Language that " <>
               "makes a pattern, not a variable, so nothing was worked out. Write it as Subscript[k, \"E\"] and run it again.",
@@ -428,64 +366,22 @@ run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module
   answer
 ];
 
-handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, headers, auth, body, code, answer},
-  text = ByteArrayToString[request, "ISO8859-1"];
-  split = First[StringPosition[text, "\r\n\r\n", 1], {}];
-  lines = StringSplit[StringTake[text, split[[1]] - 1], "\r\n"];
-  {method, path} = Replace[StringSplit[First[lines, ""]], {{m_, p_, ___} :> {m, p}, _ -> {"", ""}}];
-  headers = Association @ Cases[StringSplit[Rest[lines], ":", 2], {k_, v_} :> ToLowerCase[StringTrim[k]] -> StringTrim[v]];
-  auth = Lookup[headers, "authorization", ""];
-  If[auth =!= "Bearer " <> $token,
-    log["refused ", method, " ", path, ": wrong or missing token"];
-    Return[respond[socket, 401, <|"ok" -> False, "error" -> "Wrong or missing token."|>]]];
-  Which[
-    (* The app asks often while a session runs, to show whether the host is up; that alone doesn't keep it running. *)
-    method === "GET" && path === "/health",
-      respond[socket, 200, <|"ok" -> True, "version" -> $Version, "idleMinutes" -> $idleMinutes|>],
-    method === "POST" && path === "/stop",
-      log["Asked to stop."];
-      respond[socket, 200, <|"ok" -> True|>];
-      $stopping = True,
-    method === "POST" && path === "/run",
-      body = Quiet @ Check[ImportByteArray[request[[split[[2]] + 1 ;;]], "RawJSON"], $Failed];
-      code = If[AssociationQ[body], Lookup[body, "code", Missing[]], Missing[]];
-      If[!StringQ[code] || StringTrim[code] === "",
-        respond[socket, 400, <|"ok" -> False, "error" -> "Send JSON with the code in \"code\"."|>],
-        $lastActive = AbsoluteTime[];
-        log["run: ", clip[StringReplace[code, "\n" -> " "], 120]];
-        answer = run[code, styleOf[body]];
-        log[If[answer["ok"], "  -> " <> clip[answer["text"], 120] <> Which[
-            KeyExistsQ[answer, "picture"], " (picture, " <>
-              ToString[Round[(StringLength[answer["picture"]["light"]] + StringLength[answer["picture"]["dark"]]) / 1024]] <> " KB)",
-            KeyExistsQ[answer, "model"], " (3D model, " <> ToString[Round[Total[StringLength /@ Cases[answer["model"], _String, Infinity]] / 1024]] <> " KB)",
-            True, ""],
-          "  x " <> answer["error"]]];
-        respond[socket, 200, answer]],
-    True,
-      respond[socket, 404, <|"ok" -> False, "error" -> "Use POST /run or GET /health."|>]
-  ]
+executeRequest[] := Module[{raw, body, code, answer, outBytes, stream},
+  raw = Quiet @ Check[Import[$reqPath, "RawJSON"], $Failed];
+  body = If[AssociationQ[raw], raw, <||>];
+  code = Lookup[body, "code", Missing[]];
+  (* Lock and protect host symbols before evaluating any submitted code. *)
+  Quiet[Scan[ToExpression[#, InputForm, Function[sym, SetAttributes[sym, {Protected, Locked}], HoldAll]] &, Names["ManiculeHost`*"]]];
+  answer = If[!StringQ[code] || StringTrim[code] === "",
+    <|"ok" -> False, "error" -> "Send JSON with the code in \"code\".", "messages" -> {}|>,
+    run[code, styleOf[body]]];
+  outBytes = ExportByteArray[answer, "RawJSON", "Compact" -> True];
+  stream = OpenWrite[$resPath, BinaryFormat -> True];
+  BinaryWrite[stream, outBytes];
+  Close[stream];
 ];
 
-received[event_Association] := Module[{socket = event["SourceSocket"], data, text, split, length},
-  data = Join[Lookup[$pending, Key[socket], ByteArray[{}]], event["DataByteArray"]];
-  If[Length[data] > $maxBody, Return[respond[socket, 413, <|"ok" -> False, "error" -> "Too large."|>]]];
-  text = ByteArrayToString[data, "ISO8859-1"];
-  split = First[StringPosition[text, "\r\n\r\n", 1], None];
-  If[split === None, $pending[socket] = data; Return[]];
-  length = ToExpression @ First[StringCases[StringTake[text, split[[1]]],
-    RegularExpression["(?i)\r\ncontent-length:\\s*(\\d+)"] -> "$1"], "0"];
-  If[Length[data] - split[[2]] < length, $pending[socket] = data; Return[]];
-  $pending = KeyDrop[$pending, Key[socket]];
-  handle[socket, data]
-];
+End[];
 
-listener = SocketListen[$address, received, HandlerFunctionsKeys -> {"SourceSocket", "DataByteArray"}];
-If[Head[listener] =!= SocketListener, log["Couldn't listen on ", $address]; Exit[1]];
-log["Manicule's Wolfram host is listening on ", $address, " (", $Version, ")"];
-$stopping = False;
-While[!$stopping && AbsoluteTime[] - $lastActive < 60 $idleMinutes, Pause[0.1]; closeFinished[]];
-If[!$stopping, log["No runs for ", $idleMinutes, " minutes: stopping."]];
-(* Lets the answer to a stop request go out, and closes the listener before the kernel goes. *)
-Pause[0.3];
-Quiet[DeleteObject[listener]];
+ManiculeHost`executeRequest[];
 Exit[0];

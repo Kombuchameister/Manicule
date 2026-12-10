@@ -231,6 +231,54 @@ final class PageReachTests: XCTestCase {
         }
     }
 
+    func testSelectedPageExportUsesUnsavedNeighborInkAcrossDrawAndErase() async throws {
+        let document = try await makeDocument([page(), page()])
+        let p0 = document.pages[0], p1 = document.pages[1]
+        let crossingDown = stroke(from: CGPoint(x: 300, y: letter.height - 30), to: CGPoint(x: 300, y: letter.height + 50))
+
+        func assertPage1Export(hasTail: Bool, input: NotebookExporter.Input, label: String) async throws {
+            let pngURLs = try await NotebookExporter.exportImages(input) { _ in }
+            addTeardownBlock { try? FileManager.default.removeItem(at: pngURLs[0].deletingLastPathComponent()) }
+            XCTAssertEqual(pngURLs.count, 1)
+            let png = try XCTUnwrap(UIImage(contentsOfFile: pngURLs[0].path))
+            let factor = png.size.width / letter.width
+            XCTAssertEqual(isTinted(png, at: CGPoint(x: 300 * factor, y: 20 * factor)), hasTail, "PNG (\(label))")
+
+            let pdfURL = try await NotebookExporter.export(input, options: .init(searchable: false)) { _ in }
+            addTeardownBlock { try? FileManager.default.removeItem(at: pdfURL.deletingLastPathComponent()) }
+            let pdf = try XCTUnwrap(CGPDFDocument(pdfURL as CFURL))
+            XCTAssertEqual(pdf.numberOfPages, 1)
+            let pdfPage = try XCTUnwrap(pdf.page(at: 1))
+            let pdfImage = UIGraphicsImageRenderer(size: letter).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: letter))
+                PageRenderer.drawPDFPage(pdfPage, in: context.cgContext, size: letter)
+            }
+            XCTAssertEqual(isTinted(pdfImage, at: CGPoint(x: 300, y: 20)), hasTail, "PDF (\(label))")
+
+            let svgURLs = try await NotebookExporter.exportSVG(input) { _ in }
+            addTeardownBlock { try? FileManager.default.removeItem(at: svgURLs[0].deletingLastPathComponent()) }
+            XCTAssertEqual(svgURLs.count, 1)
+            let svg = try String(contentsOf: svgURLs[0], encoding: .utf8)
+            let hasInkGroup = svg.contains("<g id=\"ink\"") && svg.contains("<path ")
+            XCTAssertEqual(hasInkGroup, hasTail, "SVG (\(label))")
+        }
+
+        // Unsaved crossing stroke on page 0 must appear when exporting only page 1.
+        document.canvasDidChangeInk(p0.id, to: PKDrawing(strokes: [crossingDown]))
+        XCTAssertTrue(document.hasUnsavedInk(p0.id))
+        try await assertPage1Export(hasTail: true, input: NotebookExporter.Input(document: document, pages: [p1]), label: "unsaved draw init(pages:)")
+        try await assertPage1Export(hasTail: true, input: NotebookExporter.Input(document: document).narrowed(to: 1...1), label: "unsaved draw narrowed")
+
+        // Save the crossing stroke, then erase it in memory without saving: exporting only page 1 must omit it.
+        let flushed = await document.flush()
+        XCTAssertTrue(flushed)
+        document.canvasDidChangeInk(p0.id, to: PKDrawing())
+        XCTAssertTrue(document.hasUnsavedInk(p0.id))
+        try await assertPage1Export(hasTail: false, input: NotebookExporter.Input(document: document, pages: [p1]), label: "unsaved erase init(pages:)")
+        try await assertPage1Export(hasTail: false, input: NotebookExporter.Input(document: document).narrowed(to: 1...1), label: "unsaved erase narrowed")
+    }
+
     private func stroke(from a: CGPoint, to b: CGPoint) -> PKStroke {
         let points = (0...10).map { i in
             let t = CGFloat(i) / 10

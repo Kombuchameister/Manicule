@@ -17,13 +17,9 @@ It prints the address to put in the app, by the Mac's Tailscale name (iOS allows
 names but not to a bare `100.x` address) (Settings › Assistant › Wolfram), and keeps the token the app needs in
 `~/.config/manicule-wolfram/token` (made on first start; paste it into the app once).
 
-- `POST /run` with `{"code": "..."}` and `Authorization: Bearer <token>` runs the code on its own, in a fresh context,
-  for at most 30 seconds and 2 GB, and answers `{"ok": true, "tex", "text", "messages", "seconds"}` or
-  `{"ok": false, "error", "messages"}`. `GET /health` says whether it is up.
-- It listens only on this Mac's Tailscale address, and answers only with the token.
-- The kernel runs in a macOS sandbox (`sandbox.sb`): no outgoing network, no writes outside `~/Library` (Wolfram's
-  licence needs it), and no reads of keys, mail, messages, documents or this repository. Functions that reach files,
-  processes or the network are refused before the code runs, as a second fence.
+- `POST /run` with `{"code": "..."}` and `Authorization: Bearer <token>` spawns a fresh, sandboxed Wolfram worker in a per-request context (`worker.wl` supervised by `server.py`), runs the code for at most 30 seconds and 2 GB, and answers `{"ok": true, "tex", "text", "messages", "seconds"}` or `{"ok": false, "error", "messages"}`. `GET /health` says whether the host is up.
+- The supervisor listens only on this Mac's Tailscale address, authenticates headers before reading bodies, bounds pending connections and buffer bytes, and never passes the bearer token or listen address to worker processes.
+- Each worker runs in a macOS sandbox (`sandbox.sb`): network restricted to localhost MathLink, no writes outside `~/Library` (Wolfram's licence needs it) and its temp request dir, and no reads of keys, mail, messages, documents or this repository. Host symbols are locked in a private context, external contexts are rejected, and functions that reach files, processes, contexts or the network are refused before evaluation.
 - A 2D plot of curves and points (`Plot`, `ParametricPlot`, `PolarPlot`, `ContourPlot` of equations, `ListPlot`, plots
   of `NDSolve` solutions) comes back as data, `"plot": {"curves", "x", "y", "aspect"}`, which the app draws in its own
   style as a graph that keeps its code. Any other 2D plot (shaded or filled, colour maps, vector and stream fields,

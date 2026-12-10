@@ -174,15 +174,100 @@ final class TutorViewportTests: XCTestCase {
         let id1 = UUID(), id2 = UUID()
         let r1 = CGRect(x: 0, y: 500, width: 612, height: 292)
         let r2 = CGRect(x: 0, y: 0, width: 612, height: 300)
-        let d1 = PKDrawing(strokes: [makeStroke(points: [CGPoint(x: 50, y: 600), CGPoint(x: 150, y: 600)], seed: 1)])
-        let d2 = PKDrawing()
 
-        let keyA = TutorSession.snapshotKey(label: "Pages 1–2 of 2", slices: [(id1, r1, d1, 0), (id2, r2, d2, 0)])
-        let keyB = TutorSession.snapshotKey(label: "Pages 1–2 of 2", slices: [(id1, r1, d1, 0), (id2, r2, d2, 0)])
+        let keyA = TutorSession.snapshotKey(label: "Pages 1–2 of 2", slices: [
+            .init(id: id1, rect: r1, appearanceKey: "app1", inkTokens: ["\(id1):r1", "\(id2):r0"], marksRevision: 0),
+            .init(id: id2, rect: r2, appearanceKey: "app2", inkTokens: ["\(id2):r0", "\(id1):r1"], marksRevision: 0),
+        ])
+        let keyB = TutorSession.snapshotKey(label: "Pages 1–2 of 2", slices: [
+            .init(id: id1, rect: r1, appearanceKey: "app1", inkTokens: ["\(id1):r1", "\(id2):r0"], marksRevision: 0),
+            .init(id: id2, rect: r2, appearanceKey: "app2", inkTokens: ["\(id2):r0", "\(id1):r1"], marksRevision: 0),
+        ])
         XCTAssertEqual(keyA, keyB)
 
-        let d2Updated = PKDrawing(strokes: [makeStroke(points: [CGPoint(x: 50, y: 100), CGPoint(x: 150, y: 100)], seed: 2)])
-        let keyChanged = TutorSession.snapshotKey(label: "Pages 1–2 of 2", slices: [(id1, r1, d1, 0), (id2, r2, d2Updated, 0)])
+        let keyChanged = TutorSession.snapshotKey(label: "Pages 1–2 of 2", slices: [
+            .init(id: id1, rect: r1, appearanceKey: "app1", inkTokens: ["\(id1):r1", "\(id2):r2"], marksRevision: 0),
+            .init(id: id2, rect: r2, appearanceKey: "app2", inkTokens: ["\(id2):r2", "\(id1):r1"], marksRevision: 0),
+        ])
         XCTAssertNotEqual(keyA, keyChanged)
+    }
+
+    @MainActor
+    func testSnapshotKeyTracksTextGeometrySameBoundsInkNeighborEditsMarksAndSurvivesAutosave() async throws {
+        let root = temporaryRoot(self)
+        var p0 = NotebookPage.template(.blank, color: .white, size: .letter)
+        p0.items = [PageItem(content: .tape(.rose), center: CGPoint(x: 300, y: PageSize.letter.points.height - 20),
+                             size: CGSize(width: 200, height: 120))]
+        var p1 = NotebookPage.template(.blank, color: .white, size: .letter)
+        p1.items = [PageItem(content: .text(TextBox(string: "$x + 1$")), center: CGPoint(x: 300, y: 200),
+                             size: CGSize(width: 200, height: 40))]
+        let manifest = NotebookManifest(title: "SnapshotKey",
+                                        defaults: PageDefaults(template: .blank, paperColor: .white, pageSize: .letter),
+                                        pages: [p0, p1])
+        try await NotebookPackage(root: root, id: manifest.id).create(manifest)
+        let document = try await NotebookDocument.open(manifest.id, root: root)
+
+        var marksRev = 0
+        let viewRect = CGRect(x: 0, y: 0, width: 612, height: 400)
+        func currentKey() -> String {
+            let slices = TutorSession.snapshotSlices(for: [(1, viewRect)], in: document) { _ in marksRev }
+            return TutorSession.snapshotKey(label: "Page 2 of 2", slices: slices)
+        }
+
+        let initial = currentKey()
+        XCTAssertEqual(initial, currentKey())
+
+        // 1. Same item count, text content edited.
+        document.updateItems(onPage: p1.id, actionName: "Edit Text") { items in
+            items[0].content = .text(TextBox(string: "$x + 2$"))
+        }
+        let afterText = currentKey()
+        XCTAssertNotEqual(afterText, initial, "same-count text edit must invalidate snapshot key")
+
+        // 2. Same item count & text, moved position.
+        document.updateItems(onPage: p1.id, actionName: "Move Item") { items in
+            items[0].center = CGPoint(x: 340, y: 220)
+        }
+        let afterMove = currentKey()
+        XCTAssertNotEqual(afterMove, afterText, "item geometry change must invalidate snapshot key")
+
+        // 3. Ink change preserving stroke count and overall bounding box.
+        let topBorder = makeStroke(points: [CGPoint(x: 100, y: 100), CGPoint(x: 400, y: 100)], seed: 10)
+        let bottomBorder = makeStroke(points: [CGPoint(x: 100, y: 300), CGPoint(x: 400, y: 300)], seed: 11)
+        let innerA = makeStroke(points: [CGPoint(x: 150, y: 200), CGPoint(x: 250, y: 200)], seed: 12)
+        let innerB = makeStroke(points: [CGPoint(x: 200, y: 150), CGPoint(x: 200, y: 250)], seed: 13)
+        let drawingA = PKDrawing(strokes: [topBorder, bottomBorder, innerA])
+        let drawingB = PKDrawing(strokes: [topBorder, bottomBorder, innerB])
+        XCTAssertEqual(drawingA.strokes.count, drawingB.strokes.count)
+        XCTAssertEqual(drawingA.bounds.integral, drawingB.bounds.integral)
+
+        document.canvasDidChangeInk(p1.id, to: drawingA)
+        let afterInkA = currentKey()
+        XCTAssertNotEqual(afterInkA, afterMove)
+        document.canvasDidChangeInk(p1.id, to: drawingB)
+        let afterInkB = currentKey()
+        XCTAssertNotEqual(afterInkB, afterInkA, "same-count/same-bounds ink change must invalidate snapshot key")
+
+        // 4. Autosave must NOT change the snapshot key.
+        let flushed = await document.flush()
+        XCTAssertTrue(flushed)
+        XCTAssertEqual(currentKey(), afterInkB, "autosave must not trigger a duplicate snapshot")
+
+        // 5. Offscreen neighbor page ink & overhanging item edits while viewing page 2.
+        document.canvasDidChangeInk(p0.id, to: PKDrawing(strokes: [
+            makeStroke(points: [CGPoint(x: 300, y: 760), CGPoint(x: 300, y: 840)], seed: 14),
+        ]))
+        let afterNeighborInk = currentKey()
+        XCTAssertNotEqual(afterNeighborInk, afterInkB, "offscreen neighbor ink edit must invalidate snapshot key")
+
+        document.updateItems(onPage: p0.id, actionName: "Move Neighbor Tape") { items in
+            items[0].center = CGPoint(x: 250, y: PageSize.letter.points.height - 10)
+        }
+        let afterNeighborItem = currentKey()
+        XCTAssertNotEqual(afterNeighborItem, afterNeighborInk, "offscreen neighbor overhanging item edit must invalidate snapshot key")
+
+        // 6. Tutor marks revision change.
+        marksRev = 1
+        XCTAssertNotEqual(currentKey(), afterNeighborItem, "tutor mark change must invalidate snapshot key")
     }
 }

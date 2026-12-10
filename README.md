@@ -150,7 +150,7 @@ Manicule/
 ├── Launch/       The launch splash
 ├── Models/       Manifest types, pages, covers, paper, tools
 ├── Storage/      Notebook packages, manifest codec, SwiftData library index
-├── Canvas/       Page stack (one PencilKit canvas per visible page), page items, rendering
+├── Canvas/       Page stack (windowed continuous stack canvases + per-page canvases for single-page/whiteboard), page items, rendering
 ├── Editor/       NotebookDocument (model, undo, autosave), editor chrome, navigator, recorder
 ├── Library/      Library views, covers, new-notebook sheet, library store
 ├── Study/        Flashcards, review and the study guide
@@ -165,7 +165,7 @@ Shared/           Code shared by the app and the widgets: the app icon art, the 
 The main decisions, with measurements, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The visual system is in [docs/DESIGN.md](docs/DESIGN.md). The steps for checking features on a real iPad or Mac are in [docs/DEVICE-CHECKS.md](docs/DEVICE-CHECKS.md).
 
 - **One package per notebook.** Each notebook is `Library/<id>.manicule/`: a `manifest.json`, one ink file per page, plus assets, thumbnails and recognised text. Saves write only changed pages, atomically, with the manifest last, off the main thread. Files that can't be read are set aside as `.corrupt`, never overwritten.
-- **One canvas per visible page.** Pages sit in a UIKit scroll view and only the visible pages ±1 have a `PKCanvasView`, so cost follows what's on screen, not the notebook's size.
+- **Windowed stack canvases and per-page models.** Pages sit in a UIKit scroll view; continuous scroll uses a windowed pair of appearance-specific `.light`/`.dark` `PKCanvasView`s spanning the visible pages ±1 so strokes cross page seams freely, while One Page at a Time and whiteboards keep per-page `PKCanvasView`s and every stroke is still saved per page.
 - **One undo history.** Strokes and page changes register against the document, not the views, so undo survives canvases being recycled.
 - **One document per notebook.** Every window shares it. Closing waits for recordings, imports and the last save, and a failed save keeps the editor open.
 - **The index is a cache.** SwiftData indexes the library for sorting and search, and can always be rebuilt from the manifests.

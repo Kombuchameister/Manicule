@@ -34,6 +34,12 @@
 (allow file-read* (subpath (param "HOST")))
 ;; Nor may it change the host's own scripts, which start.sh runs outside the sandbox.
 (deny file-write* (subpath (param "HOST")))
-;; No outgoing connections but the kernel's own, to wolframscript on this Mac. Answering the iPad is incoming.
+;; Per-request working directory for req.json / res.json.
+(allow file-read* file-write* (subpath (param "WORK_DIR")))
+;; No network access beyond localhost MathLink between wolframscript and WolframKernel.
 (deny network-outbound (remote ip "*:*"))
 (allow network-outbound (remote ip "localhost:*"))
+(deny network-inbound (local ip "*:*"))
+(allow network-inbound (local ip "localhost:*"))
+(deny network-bind (local ip "*:*"))
+(allow network-bind (local ip "localhost:*"))

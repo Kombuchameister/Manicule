@@ -913,16 +913,52 @@ final class TutorSession: AudioSessionUser {
         }
     }
 
-    nonisolated static func snapshotKey(label: String, slices: [(id: UUID, rect: CGRect, ink: PKDrawing?, itemCount: Int)]) -> String {
+    struct SnapshotSlice: Equatable, Sendable {
+        let id: UUID
+        let rect: CGRect
+        let appearanceKey: String
+        let inkTokens: [String]
+        let marksRevision: Int
+    }
+
+    nonisolated static func snapshotKey(label: String, slices: [SnapshotSlice]) -> String {
         let body = slices.map { slice in
-            let bounds = slice.ink?.bounds.integral ?? .zero
-            return "\(slice.id)|\(Int(slice.rect.minX)),\(Int(slice.rect.minY)),\(Int(slice.rect.width)),\(Int(slice.rect.height))|\(slice.ink?.strokes.count ?? 0)|\(bounds)|\(slice.itemCount)"
+            let rect = slice.rect
+            let inks = slice.inkTokens.joined(separator: ",")
+            return "\(slice.id)|\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width)),\(Int(rect.height))|\(slice.appearanceKey)|\(inks)|\(slice.marksRevision)"
         }.joined(separator: ";")
         return label + "|" + body
     }
 
-    private func snapshotKey(for seen: Looked, label: String, ink: (UUID) -> PKDrawing?) -> String {
-        Self.snapshotKey(label: label, slices: seen.slices.map { ($0.page.id, $0.visibleRect, ink($0.page.id), $0.page.items.count) })
+    static func snapshotSlices(for slices: [(index: Int, rect: CGRect)], in document: NotebookDocument,
+                               marksRevision: (UUID) -> Int = { _ in 0 }) -> [SnapshotSlice] {
+        let all = document.pages
+        let frames = PageReach.frames(all)
+        return slices.compactMap { entry in
+            guard all.indices.contains(entry.index) else { return nil }
+            let page = all[entry.index]
+            let shown = PageReach.shown(page, in: all, frames: frames)
+            let cutKey = page.cut.map { "|c:\(Int($0.x)),\(Int($0.y))" } ?? ""
+            var inkIndices = [entry.index]
+            if !page.isBoard {
+                if entry.index > 0, !all[entry.index - 1].isBoard { inkIndices.append(entry.index - 1) }
+                if entry.index + 1 < all.count, !all[entry.index + 1].isBoard { inkIndices.append(entry.index + 1) }
+            }
+            let inkTokens = inkIndices.map { idx in
+                let neighbor = all[idx]
+                let rev = document.inkRevision(of: neighbor.id)
+                return rev > 0 ? "\(neighbor.id):r\(rev)" : "\(neighbor.id):h\(neighbor.inkHash ?? "")"
+            }
+            return SnapshotSlice(id: page.id, rect: entry.rect, appearanceKey: shown.appearanceKey + cutKey,
+                                 inkTokens: inkTokens, marksRevision: marksRevision(page.id))
+        }
+    }
+
+    private func snapshotKey(for seen: Looked, label: String) -> String {
+        let slices = Self.snapshotSlices(for: seen.slices.map { ($0.index, $0.visibleRect) }, in: document) { pageID in
+            self.layer.marks(on: pageID).isEmpty ? 0 : self.layer.revision
+        }
+        return Self.snapshotKey(label: label, slices: slices)
     }
 
     private func visible() -> Looked? {
@@ -990,7 +1026,7 @@ final class TutorSession: AudioSessionUser {
         }
 
         let label = seen.label(pageCount: all.count)
-        let key = snapshotKey(for: seen, label: label, ink: { inks[$0] })
+        let key = snapshotKey(for: seen, label: label)
         let evenHighlights = EvenHighlights.isOn
         let assets = document.package.assetsDirectory
         let inputs = seen.slices.map { slice in
@@ -1113,7 +1149,7 @@ final class TutorSession: AudioSessionUser {
                 try? await Task.sleep(for: .seconds(2))
                 guard let self, self.isActive, let seen = self.looked() else { continue }
                 let label = seen.label(pageCount: self.document.pages.count)
-                let key = self.snapshotKey(for: seen, label: label, ink: { self.document.loadedInk($0) })
+                let key = self.snapshotKey(for: seen, label: label)
                 // Sent once it has stayed the same for a beat, so a picture isn't sent in the middle of a word.
                 if key == settled, key != self.sentKey {
                     await self.sendPicture(force: false)

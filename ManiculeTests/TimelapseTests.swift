@@ -105,4 +105,80 @@ final class TimelapseTests: XCTestCase {
             XCTAssertEqual(error.localizedDescription, "There is no ink on this page to film.")
         }
     }
+
+    func testCrossSeamInkAndItemsAreFilmedAndOrderedByTimestamp() async throws {
+        let root = temporaryRoot(self)
+        let letter = PageSize.letter.points
+        var p0 = paper.newPage()
+        let p1 = paper.newPage()
+        p0.items = [PageItem(content: .tape(.mustard), center: CGPoint(x: 300, y: letter.height - 20), size: TapeArt.defaultSize)]
+        let manifest = NotebookManifest(title: "SeamFilm", defaults: paper, pages: [p0, p1])
+        let package = NotebookPackage(root: root, id: manifest.id)
+        try await package.create(manifest)
+
+        func makeStroke(from a: CGPoint, to b: CGPoint, at date: Date) -> PKStroke {
+            let points = (0...10).map { i in
+                let t = CGFloat(i) / 10
+                return PKStrokePoint(location: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t),
+                                     timeOffset: TimeInterval(i) * 0.05, size: CGSize(width: 12, height: 12),
+                                     opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: date))
+        }
+
+        // Chronological order across seam: p1 early -> p0 crossing -> p1 late.
+        let earlyOwn = makeStroke(from: CGPoint(x: 150, y: 400), to: CGPoint(x: 300, y: 400), at: start)
+        let crossing = makeStroke(from: CGPoint(x: 300, y: letter.height - 30), to: CGPoint(x: 300, y: letter.height + 60), at: start.addingTimeInterval(5))
+        let lateOwn = makeStroke(from: CGPoint(x: 150, y: 500), to: CGPoint(x: 300, y: 500), at: start.addingTimeInterval(10))
+
+        // Verify Plan preserves chronological order across projected strokes.
+        let combined = PageReach.ink(for: 1, in: manifest.pages, own: PKDrawing(strokes: [earlyOwn, lateOwn])) {
+            $0 == 0 ? PKDrawing(strokes: [crossing]) : nil
+        }
+        let plan = InkTimelapse.Plan(drawing: combined)
+        XCTAssertEqual(plan.spans.map(\.stroke), [1, 2, 0].sorted { combined.strokes[$0].path.creationDate < combined.strokes[$1].path.creationDate })
+        XCTAssertEqual(plan.spans.map { combined.strokes[$0.stroke].path.creationDate },
+                       [start, start.addingTimeInterval(5), start.addingTimeInterval(10)])
+
+        // Page 1 with NO own ink, only overhanging ink + tape from page 0.
+        let neighborOnly = NotebookExporter.Input(
+            title: manifest.title,
+            pages: manifest.pages,
+            inMemoryInk: [p0.id: PKDrawing(strokes: [crossing]), p1.id: PKDrawing()],
+            package: package
+        ).narrowed(to: 1...1)
+
+        let pngURLs = try await NotebookExporter.exportImages(neighborOnly) { _ in }
+        addTeardownBlock { try? FileManager.default.removeItem(at: pngURLs[0].deletingLastPathComponent()) }
+        let stillImage = try XCTUnwrap(UIImage(contentsOfFile: pngURLs[0].path)?.cgImage)
+
+        let url: URL
+        do {
+            url = try await InkTimelapse.export(neighborOnly) { _ in }
+        } catch InkTimelapse.Failure.writer(let reason) {
+            throw XCTSkip("no video encoder here: \(reason)")
+        }
+        addTeardownBlock { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+
+        let asset = AVURLAsset(url: url)
+        let seconds = try await asset.load(.duration).seconds
+        let endPixels = try await Self.darkPixels(in: url, at: seconds - 0.1)
+        XCTAssertGreaterThan(endPixels, 100, "overhanging ink from neighbor page must render on final frame")
+
+        // Final frame's overhanging pixels match still-image export's top band.
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let frameImage = try await generator.image(at: CMTime(seconds: seconds - 0.1, preferredTimescale: 600)).image
+        func topBandNonWhite(in cg: CGImage) -> Bool {
+            let w = cg.width, h = cg.height / 3
+            var bytes = [UInt8](repeating: 0, count: w * h * 4)
+            guard let ctx = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: h - cg.height, width: cg.width, height: cg.height))
+            return stride(from: 0, to: bytes.count, by: 4).contains { bytes[$0] < 200 || bytes[$0 + 1] < 200 || bytes[$0 + 2] < 200 }
+        }
+        XCTAssertTrue(topBandNonWhite(in: stillImage))
+        XCTAssertTrue(topBandNonWhite(in: frameImage))
+    }
 }

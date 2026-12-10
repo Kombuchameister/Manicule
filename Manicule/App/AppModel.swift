@@ -44,6 +44,7 @@ final class AppModel {
         }
         sync.take = { DocumentRegistry.shared.take($0) }
         sync.release = { DocumentRegistry.shared.release($0) }
+        sync.canCommit = { DocumentRegistry.shared.shouldCommitSync($0) }
         sync.holdFolders = { [library] in try await library.holdingFolders($0) }
         sync.holdShelves = { [library] in try await library.holdingShelves($0) }
         sync.pens = { Toolbox.shared.shelf.synced }
