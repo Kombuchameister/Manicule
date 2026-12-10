@@ -33,20 +33,73 @@ final class TutorSession: AudioSessionUser {
         case notSetUp, off, starting, available, unavailable
     }
 
-    /// The part of a page the tutor was last shown, in page points. Its tools place marks in this picture's terms.
-    private struct Frame {
+    /// What the tutor was last shown, in stack coordinates and page-local slices. Its tools map picture coordinates
+    /// (`0...1000`) to whichever visible page lies under them.
+    struct Frame {
+        struct Slice: Equatable {
+            let pageID: UUID
+            /// Page frame in the same coordinate space as `stackRect`.
+            let frame: CGRect
+            /// Visible part of this page in page-local points.
+            let visibleRect: CGRect
+        }
+
+        /// Dominant page in this picture (used when a tool gives no `(x, y)` coordinates).
         let pageID: UUID
+        /// Dominant page's visible rect in page-local points.
         let rect: CGRect
+        /// Full snapshot rect in stack coordinates.
+        let stackRect: CGRect
+        /// Visible pages in top-to-bottom order.
+        let slices: [Slice]
         /// The share of the picture's height taken by the strip across its top that names the page. The tutor's coordinates
         /// run over the whole picture, strip included, so they are mapped past it.
         var strip: CGFloat = 0
 
-        func point(_ x: Double, _ y: Double) -> CGPoint {
-            CGPoint(x: rect.minX + x / 1000 * rect.width, y: rect.minY + (y / 1000 - strip) / (1 - strip) * rect.height)
+        init(pageID: UUID, rect: CGRect, stackRect: CGRect? = nil, slices: [Slice]? = nil, strip: CGFloat = 0) {
+            self.pageID = pageID
+            self.rect = rect
+            self.stackRect = stackRect ?? rect
+            self.slices = slices ?? [Slice(pageID: pageID,
+                                           frame: CGRect(origin: .zero, size: CGSize(width: max(rect.maxX, 1), height: max(rect.maxY, 1))),
+                                           visibleRect: rect)]
+            self.strip = strip
+        }
+
+        func stackPoint(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: stackRect.minX + x / 1000 * stackRect.width,
+                    y: stackRect.minY + (y / 1000 - strip) / (1 - strip) * stackRect.height)
+        }
+
+        /// Maps picture `(x, y)` (`0...1000`) to the page under it (nearest slice vertically if outside all slices)
+        /// and returns its page-local point and visible rect.
+        func target(_ x: Double, _ y: Double) -> (pageID: UUID, point: CGPoint, visibleRect: CGRect) {
+            let p = stackPoint(x, y)
+            let slice = slices.first { p.y >= $0.frame.minY && p.y <= $0.frame.maxY }
+                ?? slices.min {
+                    min(abs(p.y - $0.frame.minY), abs(p.y - $0.frame.maxY))
+                    < min(abs(p.y - $1.frame.minY), abs(p.y - $1.frame.maxY))
+                }
+            guard let slice else { return (pageID, p, rect) }
+            return (slice.pageID, CGPoint(x: p.x - slice.frame.minX, y: p.y - slice.frame.minY), slice.visibleRect)
+        }
+
+        /// Maps picture `(x, y)` into `targetPageID`'s local coordinates (or the page under `(x, y)` when nil).
+        func point(_ x: Double, _ y: Double, on targetPageID: UUID? = nil) -> CGPoint {
+            if let targetPageID, let slice = slices.first(where: { $0.pageID == targetPageID }) {
+                let p = stackPoint(x, y)
+                return CGPoint(x: p.x - slice.frame.minX, y: p.y - slice.frame.minY)
+            }
+            return target(x, y).point
+        }
+
+        func scoped(to targetPageID: UUID) -> Frame {
+            guard let slice = slices.first(where: { $0.pageID == targetPageID }) else { return self }
+            return Frame(pageID: slice.pageID, rect: slice.visibleRect, stackRect: stackRect, slices: slices, strip: strip)
         }
 
         func size(_ width: Double, _ height: Double) -> CGSize {
-            CGSize(width: width / 1000 * rect.width, height: height / 1000 / (1 - strip) * rect.height)
+            CGSize(width: width / 1000 * stackRect.width, height: height / 1000 / (1 - strip) * stackRect.height)
         }
     }
 
@@ -137,6 +190,7 @@ final class TutorSession: AudioSessionUser {
     @ObservationIgnored private var audio: TutorAudio?
     @ObservationIgnored private var frame: Frame?
     @ObservationIgnored private var sentKey: String?
+    @ObservationIgnored private var pictureGeneration = 0
     @ObservationIgnored private var resumeHandle: String?
     @ObservationIgnored private var startedAt: Date?
     @ObservationIgnored private var endedAt: Date?
@@ -245,9 +299,12 @@ final class TutorSession: AudioSessionUser {
               document.pages.indices.contains(region.index), region.rect.width >= 8, region.rect.height >= 8 else { return }
         let chosen = Focus(pageID: document.pages[region.index].id, rect: region.rect.integral)
         focus = chosen
+        pictureGeneration += 1
+        let gen = pictureGeneration
         TutorLog.write("Boxed an area of \(Int(chosen.rect.width))×\(Int(chosen.rect.height)) points.")
         Task {
-            guard let shot = await picture(), focus?.rect == chosen.rect, focus?.pageID == chosen.pageID else { return }
+            guard let shot = await picture(), gen == pictureGeneration,
+                  focus?.rect == chosen.rect, focus?.pageID == chosen.pageID else { return }
             focus?.thumbnail = UIImage(data: shot.jpeg)
             guard isActive, let client else { return }
             sentKey = shot.key
@@ -292,6 +349,7 @@ final class TutorSession: AudioSessionUser {
         reconnects = 0
         sentKey = nil
         frame = nil
+        pictureGeneration += 1
         // The chip shows whether the host is running; code handed over before the session starts it.
         if !WolframHost.isSetUp {
             wolfram = .notSetUp
@@ -395,6 +453,7 @@ final class TutorSession: AudioSessionUser {
         let wasActive = isActive
         watcher?.cancel()
         watcher = nil
+        pictureGeneration += 1
         speakingCheck?.cancel()
         speakingCheck = nil
         settle()
@@ -732,10 +791,10 @@ final class TutorSession: AudioSessionUser {
     /// Shows the tutor the page as it is now, and asks it to say what it sees.
     func lookNow() {
         guard isActive else { return }
+        awaitReply()
         show(notice: String(localized: focus == nil ? "Showed the assistant the page" : "Showed the assistant the boxed area"))
         Task {
-            await sendPicture(force: true)
-            awaitReply()
+            guard await sendPicture(force: true), isActive else { return }
             client?.sendText("(The student pressed Show the Page. Look at the newest picture and briefly say what you notice, or answer what they just asked about it.)")
         }
     }
@@ -762,7 +821,7 @@ final class TutorSession: AudioSessionUser {
             let sent = pages.count
             show(notice: sent == 1 ? String(localized: "Showed the assistant 1 page")
                                    : String(localized: "Showed the assistant \(sent) pages"))
-            await sendPicture(force: true)
+            _ = await sendPicture(force: true)
             let more = skipped > 0 ? " \(skipped) later pages with writing were left out; ask the user to show them if needed." : ""
             awaitReply()
             self.client?.sendText("(The user pressed Show All Pages. The last \(sent) pictures before the newest are every page of the notebook with something on it, in order, each labelled with its page number; blank paper pages were left out.\(more) The newest picture is what is on screen now, and tool coordinates refer to it. Take in the whole notebook, then briefly say what it covers, or answer what they just asked about it.)")
@@ -776,18 +835,21 @@ final class TutorSession: AudioSessionUser {
         let count = document.pages.count
         var pages: [(label: String, jpeg: Data)] = [], skipped = 0
         let all = document.pages, frames = PageReach.frames(all)
+        let evenHighlights = EvenHighlights.isOn
         for (index, page) in all.enumerated() {
             let own = await document.ink(page.id)
             let ink = await PageReach.ink(for: index, in: all, frames: frames, own: own) { await self.document.ink(all[$0].id) }
             guard Self.hasSomething(page, ink: ink) else { continue }
             // As the user sees it, with what reaches onto it from the pages beside it.
-            let page = PageReach.shown(page, in: all, frames: frames)
+            let shown = PageReach.shown(page, in: all, frames: frames)
             guard pages.count < Self.allPagesLimit else { skipped += 1; continue }
-            let marks = layer.marks(on: page.id)
-            let rect = CGRect(origin: .zero, size: page.size)
+            let marks = layer.marks(on: shown.id)
             let label = "Page \(index + 1) of \(count)"
             let shot = await Task.detached(priority: .userInitiated) {
-                Self.render(page: page, rect: rect, ink: ink, marks: marks, assets: assets, label: label)
+                let whole = Whiteboard.whole(shown, ink: ink)
+                let rect = CGRect(origin: .zero, size: whole.size)
+                let slice = RenderedSlice(page: whole, frame: rect, visibleRect: rect, ink: ink, marks: marks)
+                return Self.render(slices: [slice], stackRect: rect, assets: assets, label: label, evenHighlights: evenHighlights)
             }.value
             if let shot { pages.append((label, shot.jpeg)) }
         }
@@ -810,68 +872,169 @@ final class TutorSession: AudioSessionUser {
         }
     }
 
-    /// Sends what is showing of the current page, unless the tutor has already seen it just so.
-    private func sendPicture(force: Bool) async {
-        guard let client, let shot = await picture() else { return }
-        guard force || shot.key != sentKey else { return }
+    /// Sends what is showing on screen (spanning a seam across two pages if visible), unless the tutor has already seen
+    /// it just so. Drops stale renders if a newer scroll/tap superseded them.
+    @discardableResult
+    private func sendPicture(force: Bool) async -> Bool {
+        pictureGeneration += 1
+        let gen = pictureGeneration
+        let started = Date.now
+        guard let client, let shot = await picture() else { return false }
+        guard gen == pictureGeneration, isActive else { return false }
+        guard force || shot.key != sentKey else { return true }
         sentKey = shot.key
         frame = shot.frame
-        TutorLog.write("Sent a picture of the page, \(shot.jpeg.count / 1024) KB.")
+        let ms = Int((Date.now.timeIntervalSince(started) * 1000).rounded())
+        TutorLog.write("Sent \(shot.label), \(shot.jpeg.count / 1024) KB in \(ms) ms.")
         client.sendImage(shot.jpeg)
+        return true
     }
 
-    private func pictureKey(page: NotebookPage, rect: CGRect, ink: PKDrawing?) -> String {
-        let bounds = ink?.bounds.integral ?? .zero
-        return "\(page.id)|\(Int(rect.minX)),\(Int(rect.minY)),\(Int(rect.width)),\(Int(rect.height))|\(ink?.strokes.count ?? 0)|\(bounds)|\(page.items.count)"
+    private struct Looked {
+        struct Slice {
+            let index: Int
+            let page: NotebookPage
+            let frame: CGRect
+            let visibleRect: CGRect
+        }
+
+        let stackRect: CGRect
+        let slices: [Slice]
+        let dominantIndex: Int
+        let boxed: Bool
+
+        var dominant: Slice { slices[dominantIndex] }
+
+        func label(pageCount: Int) -> String {
+            if slices.count == 1 {
+                return "Page \(slices[0].index + 1) of \(pageCount)" + (boxed ? " · boxed area" : "")
+            }
+            return "Pages \(slices.first!.index + 1)–\(slices.last!.index + 1) of \(pageCount)"
+        }
     }
 
-    private func visible() -> (page: NotebookPage, rect: CGRect)? {
+    nonisolated static func snapshotKey(label: String, slices: [(id: UUID, rect: CGRect, ink: PKDrawing?, itemCount: Int)]) -> String {
+        let body = slices.map { slice in
+            let bounds = slice.ink?.bounds.integral ?? .zero
+            return "\(slice.id)|\(Int(slice.rect.minX)),\(Int(slice.rect.minY)),\(Int(slice.rect.width)),\(Int(slice.rect.height))|\(slice.ink?.strokes.count ?? 0)|\(bounds)|\(slice.itemCount)"
+        }.joined(separator: ";")
+        return label + "|" + body
+    }
+
+    private func snapshotKey(for seen: Looked, label: String, ink: (UUID) -> PKDrawing?) -> String {
+        Self.snapshotKey(label: label, slices: seen.slices.map { ($0.page.id, $0.visibleRect, ink($0.page.id), $0.page.items.count) })
+    }
+
+    private func visible() -> Looked? {
+        if let viewport = editor.canvas?.visibleViewport() {
+            let slices: [Looked.Slice] = viewport.slices.compactMap { slice in
+                guard document.pages.indices.contains(slice.index), document.pages[slice.index].id == slice.pageID else { return nil }
+                return Looked.Slice(index: slice.index, page: document.pages[slice.index], frame: slice.frame, visibleRect: slice.rect)
+            }
+            if !slices.isEmpty {
+                let dom = slices.indices.contains(viewport.dominantIndex) ? viewport.dominantIndex : 0
+                return Looked(stackRect: viewport.rect, slices: slices, dominantIndex: dom, boxed: false)
+            }
+        }
         let index = editor.currentPage
         guard document.pages.indices.contains(index) else { return nil }
         let page = document.pages[index]
         let rect = editor.canvas?.visibleRect(ofPage: index) ?? CGRect(origin: .zero, size: page.size)
-        return (page, rect)
+        let frame = CGRect(origin: .zero, size: page.size)
+        return Looked(stackRect: rect, slices: [Looked.Slice(index: index, page: page, frame: frame, visibleRect: rect)], dominantIndex: 0, boxed: false)
     }
 
-    /// What the assistant looks at: the boxed area while there is one, else what's showing of the current page.
-    private func looked() -> (page: NotebookPage, rect: CGRect)? {
-        if let focus, let page = document.pages.first(where: { $0.id == focus.pageID }) { return (page, focus.rect) }
+    /// What the assistant looks at: the boxed area while there is one, else what's showing in the viewport.
+    private func looked() -> Looked? {
+        if let focus, let index = document.pages.firstIndex(where: { $0.id == focus.pageID }) {
+            let page = document.pages[index]
+            let frame = CGRect(origin: .zero, size: page.size)
+            return Looked(stackRect: focus.rect, slices: [Looked.Slice(index: index, page: page, frame: frame, visibleRect: focus.rect)],
+                          dominantIndex: 0, boxed: true)
+        }
         return visible()
     }
 
-    private func picture() async -> (jpeg: Data, frame: Frame, key: String)? {
-        guard let (seen, rect) = looked() else { return nil }
+    private func picture() async -> (jpeg: Data, frame: Frame, key: String, label: String)? {
+        guard let seen = looked() else { return nil }
         let all = document.pages
-        // As the user sees it, with what reaches onto it from the pages beside it.
-        let page = PageReach.shown(seen, in: all)
-        let own = await document.ink(page.id)
-        let pageIndex = all.firstIndex { $0.id == page.id }
-        let ink = if let pageIndex {
-            await PageReach.ink(for: pageIndex, in: all, own: own) { await self.document.ink(all[$0].id) }
-        } else { own }
-        let marks = layer.marks(on: page.id)
+        let frames = PageReach.frames(all)
+        let edgeReach: CGFloat = 200
+        var neededIndices = Set(seen.slices.map(\.index))
+        for slice in seen.slices {
+            let idx = slice.index
+            if idx > 0, !all[idx - 1].isBoard,
+               slice.visibleRect.minY < edgeReach || document.loadedInk(all[idx - 1].id) != nil {
+                neededIndices.insert(idx - 1)
+            }
+            if idx + 1 < all.count, !all[idx + 1].isBoard,
+               slice.frame.height - slice.visibleRect.maxY < edgeReach || document.loadedInk(all[idx + 1].id) != nil {
+                neededIndices.insert(idx + 1)
+            }
+        }
+        var inks: [UUID: PKDrawing] = [:]
+        var toLoad: [UUID] = []
+        for idx in neededIndices where all.indices.contains(idx) {
+            let id = all[idx].id
+            if let cached = document.loadedInk(id) {
+                inks[id] = cached
+            } else {
+                toLoad.append(id)
+            }
+        }
+        if !toLoad.isEmpty {
+            let tasks = toLoad.map { id in (id, Task { @MainActor in await self.document.ink(id) }) }
+            for (id, task) in tasks {
+                inks[id] = await task.value
+            }
+        }
+
+        let label = seen.label(pageCount: all.count)
+        let key = snapshotKey(for: seen, label: label, ink: { inks[$0] })
+        let evenHighlights = EvenHighlights.isOn
         let assets = document.package.assetsDirectory
-        let number = (document.pages.firstIndex { $0.id == page.id } ?? 0) + 1
-        let boxed = focus?.pageID == page.id && focus?.rect == rect
-        let label = "Page \(number) of \(document.pages.count)" + (boxed ? " · boxed area" : "")
-        let key = pictureKey(page: page, rect: rect, ink: ink) + "|" + label
+        let inputs = seen.slices.map { slice in
+            (
+                index: slice.index,
+                page: PageReach.shown(slice.page, in: all, frames: frames),
+                frame: slice.frame,
+                visibleRect: slice.visibleRect,
+                marks: layer.marks(on: slice.page.id)
+            )
+        }
+        let snapshotInks = inks
+        let stackRect = seen.stackRect
         let shot = await Task.detached(priority: .userInitiated) {
-            Self.render(page: page, rect: rect, ink: ink, marks: marks, assets: assets, label: label)
+            let rendered = inputs.map { item in
+                let own = snapshotInks[item.page.id] ?? PKDrawing()
+                let combined = PageReach.ink(for: item.index, in: all, frames: frames, own: own) { snapshotInks[all[$0].id] }
+                return RenderedSlice(page: item.page, frame: item.frame, visibleRect: item.visibleRect, ink: combined, marks: item.marks)
+            }
+            return Self.render(slices: rendered, stackRect: stackRect, assets: assets, label: label, evenHighlights: evenHighlights)
         }.value
         guard let shot else { return nil }
-        return (shot.jpeg, Frame(pageID: page.id, rect: rect, strip: shot.strip), key)
+        let frameSlices = seen.slices.map { Frame.Slice(pageID: $0.page.id, frame: $0.frame, visibleRect: $0.visibleRect) }
+        let dom = seen.dominant
+        return (shot.jpeg, Frame(pageID: dom.page.id, rect: dom.visibleRect, stackRect: seen.stackRect, slices: frameSlices, strip: shot.strip), key, label)
     }
 
-    /// The part of the page looked at with the tutor's own marks on it, its long side at most 1024 pixels; a small boxed area
-    /// is enlarged up to three times so its writing stays legible. A strip across the top names the page, like "Page 2 of 5",
-    /// so the tutor can tell the pictures of different pages apart; it comes back with the share of the height it takes.
-    nonisolated private static func render(page: NotebookPage, rect: CGRect, ink: PKDrawing, marks: [AgentMark], assets: URL,
-                                           label: String) -> (jpeg: Data, strip: CGFloat)? {
-        guard rect.width > 0, rect.height > 0 else { return nil }
-        let fit = min(1024 / max(rect.width, rect.height), 3)
-        let whole = PageRenderer.image(of: page, ink: ink, assets: assets, width: page.size.width * fit)
+    struct RenderedSlice {
+        let page: NotebookPage
+        let frame: CGRect
+        let visibleRect: CGRect
+        let ink: PKDrawing
+        let marks: [AgentMark]
+    }
+
+    /// The part of one or more visible pages looked at with the tutor's own marks on it, its long side at most 1024 pixels;
+    /// a small boxed area is enlarged up to three times so its writing stays legible. A strip across the top names the page
+    /// (or page span, like "Pages 2–3 of 5"), returning the share of the height that strip takes.
+    nonisolated static func render(slices: [RenderedSlice], stackRect: CGRect, assets: URL, label: String,
+                                   evenHighlights: Bool = EvenHighlights.isOn) -> (jpeg: Data, strip: CGFloat)? {
+        guard stackRect.width > 0, stackRect.height > 0, !slices.isEmpty else { return nil }
+        let fit = min(1024 / max(stackRect.width, stackRect.height), 3)
         let band: CGFloat = 30
-        let content = CGSize(width: (rect.width * fit).rounded(), height: (rect.height * fit).rounded())
+        let content = CGSize(width: max((stackRect.width * fit).rounded(), 1), height: max((stackRect.height * fit).rounded(), 1))
         let size = CGSize(width: content.width, height: content.height + band)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -885,11 +1048,56 @@ final class TutorSession: AudioSessionUser {
             ])
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fill(CGRect(x: 0, y: band, width: size.width, height: content.height))
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: 0, y: band, width: size.width, height: content.height))
             ctx.translateBy(x: 0, y: band)
             ctx.scaleBy(x: fit, y: fit)
-            ctx.translateBy(x: -rect.minX, y: -rect.minY)
-            whole.draw(in: CGRect(origin: .zero, size: page.size))
-            for mark in marks { mark.draw(in: ctx, onDark: false) }
+            ctx.translateBy(x: -stackRect.minX, y: -stackRect.minY)
+            for slice in slices {
+                ctx.saveGState()
+                ctx.translateBy(x: slice.frame.minX, y: slice.frame.minY)
+                ctx.clip(to: slice.visibleRect)
+                if slice.page.isBoard && (slice.frame.size != slice.page.size || slice.page.cut != nil) {
+                    let drawn = PageRenderer.image(of: slice.page, ink: slice.ink, assets: assets,
+                                                   width: slice.frame.width * fit, evenHighlights: evenHighlights)
+                    UIGraphicsPushContext(ctx)
+                    drawn.draw(in: CGRect(origin: .zero, size: slice.frame.size))
+                    UIGraphicsPopContext()
+                } else {
+                    PageRenderer.drawBackground(slice.page, assets: assets, in: ctx, size: slice.page.size, night: false, paper: true)
+                    ctx.saveGState()
+                    ctx.translateBy(x: slice.visibleRect.minX, y: slice.visibleRect.minY)
+                    PageRenderer.drawInk(
+                        slice.ink,
+                        within: slice.visibleRect,
+                        in: ctx,
+                        size: slice.visibleRect.size,
+                        scale: fit,
+                        appearance: UITraitCollection(userInterfaceStyle: slice.page.inkAppearance(night: false)),
+                        onDark: slice.page.isDark(night: false),
+                        even: evenHighlights
+                    )
+                    ctx.restoreGState()
+                    PageRenderer.drawOverInk(slice.page, assets: assets, in: ctx, size: slice.page.size, lifted: [])
+                }
+                for mark in slice.marks { mark.draw(in: ctx, onDark: false) }
+                ctx.restoreGState()
+            }
+            if slices.count > 1 {
+                ctx.setStrokeColor(UIColor(white: 0.78, alpha: 1).cgColor)
+                ctx.setLineWidth(max(1 / fit, 0.5))
+                for idx in 0..<(slices.count - 1) {
+                    let y = slices[idx].frame.maxY
+                    let minX = max(stackRect.minX, slices[idx].frame.minX)
+                    let maxX = min(stackRect.maxX, slices[idx].frame.maxX)
+                    if maxX > minX {
+                        ctx.move(to: CGPoint(x: minX, y: y))
+                        ctx.addLine(to: CGPoint(x: maxX, y: y))
+                        ctx.strokePath()
+                    }
+                }
+            }
+            ctx.restoreGState()
         }
         guard let jpeg = image.jpegData(compressionQuality: 0.75) else { return nil }
         return (jpeg, band / size.height)
@@ -903,8 +1111,9 @@ final class TutorSession: AudioSessionUser {
             var settled: String?
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                guard let self, self.isActive, let (page, rect) = self.looked() else { continue }
-                let key = self.pictureKey(page: page, rect: rect, ink: self.document.loadedInk(page.id))
+                guard let self, self.isActive, let seen = self.looked() else { continue }
+                let label = seen.label(pageCount: self.document.pages.count)
+                let key = self.snapshotKey(for: seen, label: label, ink: { self.document.loadedInk($0) })
                 // Sent once it has stayed the same for a beat, so a picture isn't sent in the middle of a word.
                 if key == settled, key != self.sentKey {
                     await self.sendPicture(force: false)
@@ -1142,10 +1351,15 @@ final class TutorSession: AudioSessionUser {
             return .object(answer)
         }
         // A result that finishes the user's own line shows only itself: what it computes is written there already.
-        var equals: CGPoint?
+        var equals: (pageID: UUID, point: CGPoint)?
         if onPage, target == nil, plan.finishesLine {
-            if let px = plan.x, let py = plan.y, let shot { equals = shot.frame.point(px, py) }
-            else if let x, let y, let frame { equals = frame.point(x, y) }
+            if let px = plan.x, let py = plan.y, let shot {
+                let hit = shot.frame.target(px, py)
+                equals = (hit.pageID, hit.point)
+            } else if let x, let y, let frame {
+                let hit = frame.target(x, y)
+                equals = (hit.pageID, hit.point)
+            }
         }
         let lhs = plan.lhs
         if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: lhs, labels: nil) {
@@ -1187,12 +1401,12 @@ final class TutorSession: AudioSessionUser {
     /// middle of what the user sees. False when it can't go on the page.
     private func placeWolframPlot(_ plot: WolframHost.Plot, labels: [String], code: String, x: Double?, y: Double?) async -> Bool {
         guard !document.isReadOnly else { return false }
-        if frame == nil { await sendPicture(force: true) }
+        if frame == nil { _ = await sendPicture(force: true) }
         let graph = FunctionGraph(wolfram: plot, labels: labels, code: code)
         let size = FunctionGraph.size(aspect: plot.aspect)
         if let frame, let x, let y {
-            let point = frame.point(x, y)
-            editor.addGraph(graph, size: size, beside: (frame.pageID, CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)))
+            let hit = frame.target(x, y)
+            editor.addGraph(graph, size: size, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)))
         } else {
             editor.addGraph(graph, size: size)
         }
@@ -1215,19 +1429,23 @@ final class TutorSession: AudioSessionUser {
     /// The box shows `result` alone after the user's equals sign, or after `lhs` and an equals sign anywhere else, such as
     /// below when no equals sign is found; `lhs` is kept with the code either way.
     private func placeWolfram(_ result: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?,
-                              equals: CGPoint? = nil) async -> String? {
+                              equals: (pageID: UUID, point: CGPoint)? = nil) async -> String? {
         guard !document.isReadOnly else { return nil }
-        if frame == nil { await sendPicture(force: true) }
-        guard let frame, let index = document.index(of: frame.pageID) else { return nil }
-        var at = x.flatMap { x in y.map { frame.point(x, $0) } }
+        if frame == nil { _ = await sendPicture(force: true) }
+        guard let frame else { return nil }
+        let coordHit = x.flatMap { x in y.map { frame.target(x, $0) } }
+        let targetPageID = equals?.pageID ?? coordHit?.pageID ?? frame.pageID
+        guard let index = document.index(of: targetPageID) else { return nil }
+        let targetFrame = frame.scoped(to: targetPageID)
+        var at = equals?.point ?? coordHit?.point
         var placed: (shape: AgentMark.Shape, landed: String)?
         if let equals {
-            placed = await afterEquals(result, near: equals, frame: frame)
+            placed = await afterEquals(result, near: equals.point, frame: targetFrame)
             if placed == nil { TutorLog.write("No equals sign near the point given; the Wolfram result goes below instead.") }
-            at = equals
+            at = equals.point
         }
         let landed: (shape: AgentMark.Shape, landed: String)
-        if let placed { landed = placed } else { landed = await placeText(Self.wolframEquation(lhs: lhs, result: result), math: true, place: equals != nil ? "below" : place, at: at, width: nil, size: nil, frame: frame) }
+        if let placed { landed = placed } else { landed = await placeText(Self.wolframEquation(lhs: lhs, result: result), math: true, place: equals != nil ? "below" : place, at: at, width: nil, size: nil, frame: targetFrame) }
         guard case .text(let string, let origin, let width, let size) = landed.shape else { return nil }
         var box = AgentMark.box(string, size: size, tint: TutorSettings.keptColor)
         box.wolframCode = code
@@ -1354,11 +1572,11 @@ final class TutorSession: AudioSessionUser {
     /// what the user sees. False when it can't go on the page.
     private func placeWolframModel(_ sent: WolframHost.Model, code: String, x: Double?, y: Double?) async -> Bool {
         guard !document.isReadOnly else { return false }
-        if frame == nil { await sendPicture(force: true) }
+        if frame == nil { _ = await sendPicture(force: true) }
         guard let model = await storeModel(sent, code: code) else { return false }
         if let frame, let x, let y {
-            let point = frame.point(x, y)
-            editor.addModel(model, beside: (frame.pageID, CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)))
+            let hit = frame.target(x, y)
+            editor.addModel(model, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)))
         } else {
             editor.addModel(model)
         }
@@ -1369,13 +1587,13 @@ final class TutorSession: AudioSessionUser {
     /// of what the user sees. False when it can't go on the page.
     private func placeWolframPicture(_ picture: WolframHost.Picture, code: String, x: Double?, y: Double?) async -> Bool {
         guard !document.isReadOnly else { return false }
-        if frame == nil { await sendPicture(force: true) }
+        if frame == nil { _ = await sendPicture(force: true) }
         guard let figure = await storeFigure(picture, code: code) else { return false }
         let width = FunctionGraph.defaultSize.width
         let size = CGSize(width: width, height: (width * min(max(picture.aspect, 0.3), 2)).rounded())
         if let frame, let x, let y {
-            let point = frame.point(x, y)
-            editor.addFigure(figure, size: size, beside: (frame.pageID, CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)))
+            let hit = frame.target(x, y)
+            editor.addFigure(figure, size: size, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)))
         } else {
             editor.addFigure(figure, size: size)
         }
@@ -1520,16 +1738,22 @@ final class TutorSession: AudioSessionUser {
             append(shown.text, by: .shown)
             return .string("Shown in the panel.")
         }
-        if frame == nil { await sendPicture(force: true) }
+        if frame == nil { _ = await sendPicture(force: true) }
         guard let frame else { return .object(["error": .string("No picture of the page yet.")]) }
-        let page = frame.pageID
-        func point(_ x: String, _ y: String) -> CGPoint? {
+        var page = frame.pageID
+        func point(_ x: String, _ y: String, on targetPageID: UUID? = nil) -> CGPoint? {
             guard let px = args[x]?.doubleValue, let py = args[y]?.doubleValue else { return nil }
-            return frame.point(px, py)
+            return frame.point(px, py, on: targetPageID)
+        }
+        func targetPage(_ x: String, _ y: String) -> UUID {
+            guard let px = args[x]?.doubleValue, let py = args[y]?.doubleValue else { return frame.pageID }
+            return frame.target(px, py).pageID
         }
         func box() -> CGRect? {
-            guard let origin = point("x", "y"), let w = args["width"]?.doubleValue, let h = args["height"]?.doubleValue else { return nil }
-            return CGRect(origin: origin, size: frame.size(w, h))
+            guard let px = args["x"]?.doubleValue, let py = args["y"]?.doubleValue,
+                  let w = args["width"]?.doubleValue, let h = args["height"]?.doubleValue else { return nil }
+            page = frame.target(px + w / 2, py + h / 2).pageID
+            return CGRect(origin: frame.point(px, py, on: page), size: frame.size(w, h))
         }
         let shape: AgentMark.Shape?
         switch tool {
@@ -1539,14 +1763,17 @@ final class TutorSession: AudioSessionUser {
             shape = nil
         case .write, .writeMath:
             guard let raw = args[tool == .write ? "text" : "latex"]?.stringValue, !raw.isEmpty else { return Self.badArguments }
-            let placed = await placeText(raw, math: tool == .writeMath, place: args["place"]?.stringValue, at: point("x", "y"),
-                                         width: args["width"]?.doubleValue, size: args["size"]?.stringValue, frame: frame)
+            page = targetPage("x", "y")
+            let placed = await placeText(raw, math: tool == .writeMath, place: args["place"]?.stringValue, at: point("x", "y", on: page),
+                                         width: args["width"]?.doubleValue, size: args["size"]?.stringValue, frame: frame.scoped(to: page))
             let id = layer.add(placed.shape, on: page)
             append("(\(tool.spoken))", by: .note)
             return .object(["id": .string(id), "placed": .string(placed.landed)])
         case .arrow, .line:
-            guard let from = point("x1", "y1"), let to = point("x2", "y2") else { return Self.badArguments }
-            shape = .line(from: from, to: to, arrow: tool == .arrow)
+            guard let x1 = args["x1"]?.doubleValue, let y1 = args["y1"]?.doubleValue,
+                  let x2 = args["x2"]?.doubleValue, let y2 = args["y2"]?.doubleValue else { return Self.badArguments }
+            page = frame.target((x1 + x2) / 2, (y1 + y2) / 2).pageID
+            shape = .line(from: frame.point(x1, y1, on: page), to: frame.point(x2, y2, on: page), arrow: tool == .arrow)
         case .ellipse:
             guard let rect = box() else { return Self.badArguments }
             shape = .ellipse(rect)
@@ -1558,19 +1785,23 @@ final class TutorSession: AudioSessionUser {
             shape = .highlight(rect)
         case .path:
             let numbers = args["points"]?.arrayValue?.compactMap(\.doubleValue) ?? []
+            guard numbers.count > 2 else { return Self.badArguments }
+            page = frame.target(numbers[0], numbers[1]).pageID
             let points = stride(from: 0, to: numbers.count - 1, by: 2).map {
-                frame.point(numbers[$0], numbers[$0 + 1])
+                frame.point(numbers[$0], numbers[$0 + 1], on: page)
             }
             guard points.count > 1 else { return Self.badArguments }
             shape = .path(points)
         case .figure:
-            guard let placed = await placeFigure(args, frame: frame) else { return Self.badArguments }
+            page = targetPage("x", "y")
+            guard let placed = await placeFigure(args, frame: frame.scoped(to: page)) else { return Self.badArguments }
             let id = layer.add(placed.shape, on: page)
             append("(\(tool.spoken))", by: .note)
             return .object(["id": .string(id), "placed": .string(placed.landed)])
         case .pointAt:
-            guard let at = point("x", "y") else { return Self.badArguments }
-            layer.point(at: at, on: page)
+            guard let x = args["x"]?.doubleValue, let y = args["y"]?.doubleValue else { return Self.badArguments }
+            let hit = frame.target(x, y)
+            layer.point(at: hit.point, on: hit.pageID)
             return .string("Pointing.")
         case .erase:
             guard let id = args["id"]?.stringValue else { return Self.badArguments }
@@ -1619,19 +1850,22 @@ final class TutorSession: AudioSessionUser {
     func demoPicture() async {
         guard let shot = await picture(), let folder = TutorLog.url?.deletingLastPathComponent() else { return }
         try? shot.jpeg.write(to: folder.appendingPathComponent("TutorPicture.jpg"))
-        let frame = shot.frame, page = CGPoint(x: frame.rect.midX, y: frame.rect.minY + frame.rect.height * 0.25)
+        let frame = shot.frame, pagePoint = CGPoint(x: frame.rect.midX, y: frame.rect.minY + frame.rect.height * 0.25)
+        let domFrame = frame.slices.first { $0.pageID == frame.pageID }?.frame ?? CGRect(origin: .zero, size: frame.rect.size)
+        let stackPt = CGPoint(x: domFrame.minX + pagePoint.x, y: domFrame.minY + pagePoint.y)
         let size = UIImage(data: shot.jpeg)?.size ?? .zero
-        let fit = size.width / frame.rect.width, band = frame.strip * size.height
-        let x = Double((page.x - frame.rect.minX) * fit / size.width * 1000)
-        let y = Double((band + (page.y - frame.rect.minY) * fit) / size.height * 1000)
-        let back = frame.point(x, y)
-        TutorLog.write("Picture \(Int(size.width))×\(Int(size.height)), strip \(String(format: "%.3f", frame.strip)); page point \(page) → picture (\(Int(x)), \(Int(y))) → page \(back).")
+        let fit = size.width / frame.stackRect.width, band = frame.strip * size.height
+        let x = Double((stackPt.x - frame.stackRect.minX) * fit / size.width * 1000)
+        let y = Double((band + (stackPt.y - frame.stackRect.minY) * fit) / size.height * 1000)
+        let back = frame.point(x, y, on: frame.pageID)
+        TutorLog.write("Picture \(Int(size.width))×\(Int(size.height)), strip \(String(format: "%.3f", frame.strip)); page point \(pagePoint) → picture (\(Int(x)), \(Int(y))) → page \(back).")
     }
 
     /// Puts one of each kind of mark on the page showing, to look at the layer without a connection.
     func showDemoMarks() {
         isPanelOpen = true
-        guard let (page, rect) = visible() else { return }
+        guard let dom = visible()?.dominant else { return }
+        let page = dom.page, rect = dom.visibleRect
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
         layer.add(.text("Area: $A = \\pi r^2$, so $A \\approx 12.6$", origin: at(0.1, 0.1), width: rect.width * 0.5, size: 18), on: page.id)
         layer.add(.line(from: at(0.15, 0.3), to: at(0.4, 0.22), arrow: true), on: page.id)
@@ -1656,7 +1890,8 @@ final class TutorSession: AudioSessionUser {
     /// line) and one aimed on top of the handwriting (it should be moved down, clear of it).
     func demoPlacement() async {
         isPanelOpen = true
-        guard let (page, rect) = visible() else { return }
+        guard let dom = visible()?.dominant else { return }
+        let page = dom.page, rect = dom.visibleRect
         _ = await document.ink(page.id)
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
         let base = at(0.15, 0.22), date = Date()
@@ -1837,13 +2072,13 @@ final class TutorSession: AudioSessionUser {
         }
         let obstacles = obstacles(on: pageID, strokes: strokes)
         // A boxed area can be narrow; the writing may still use the width of what's showing.
-        let room = visible().flatMap { $0.page.id == pageID ? $0.rect : nil } ?? frame.rect
+        let room = visible()?.slices.first(where: { $0.page.id == pageID })?.visibleRect ?? frame.rect
         let limit = min(max(frame.rect.width, room.width) * 0.9, pageSize.width - 16)
         let display = math ? Self.displayed(raw) : Self.delimited(raw)
 
         func text(_ string: String, from start: CGPoint, within maxWidth: CGFloat) -> AgentMark.Shape {
             let box = AgentMark.box(string, size: size)
-            let width = askedWidth.map { min(max($0 / 1000 * frame.rect.width, 40), maxWidth) } ?? max(box.naturalWidth(limit: maxWidth), 40)
+            let width = askedWidth.map { min(max($0 / 1000 * frame.stackRect.width, 40), maxWidth) } ?? max(box.naturalWidth(limit: maxWidth), 40)
             let height = box.height(width: width)
             let origin = Self.freeSpot(for: CGSize(width: width, height: height), from: start, avoiding: obstacles, page: pageSize)
             return .text(string, origin: origin, width: width, size: size)
@@ -1964,7 +2199,7 @@ final class TutorSession: AudioSessionUser {
         let obstacles = obstacles(on: pageID, strokes: ink.strokes)
         let point: CGPoint? = {
             guard let x = args["x"]?.doubleValue, let y = args["y"]?.doubleValue else { return nil }
-            return frame.point(x, y)
+            return frame.point(x, y, on: pageID)
         }()
         var place = args["place"]?.stringValue.flatMap { Placement(rawValue: $0.lowercased()) } ?? (point == nil ? .below : .at)
         if place == .at, point == nil { place = .below }

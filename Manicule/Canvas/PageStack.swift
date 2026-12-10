@@ -2971,6 +2971,80 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if session.selection != nil { select(nil) } else { clearInkSelection() }
     }
 
+    /// What is currently showing in `readableArea`, in stack coordinates (page points), together with every laid-out page
+    /// intersecting it in top-to-bottom order.
+    struct VisibleViewport: Equatable {
+        struct Slice: Equatable {
+            let index: Int
+            let pageID: UUID
+            /// Page frame in stack coordinates (page points).
+            let frame: CGRect
+            /// Visible intersection in page-local points.
+            let rect: CGRect
+        }
+
+        /// Tight union of the visible page intersections in stack coordinates (excluding outer margins).
+        let rect: CGRect
+        /// Non-empty slices intersecting `readableArea`, in top-to-bottom page order.
+        let slices: [Slice]
+        /// Index into `slices` with the largest visible area (tie-breaking toward the viewport's vertical midpoint).
+        let dominantIndex: Int
+
+        var dominant: Slice { slices[dominantIndex] }
+    }
+
+    /// Every laid-out page intersecting `readableArea`, in top-to-bottom order, or the current whole page if off-sheet.
+    func visibleViewport() -> VisibleViewport? {
+        guard !pages.isEmpty, effectiveScale > 0 else { return nil }
+        let area = readableArea
+        let viewport = CGRect(
+            x: (scrollView.contentOffset.x + area.minX) / effectiveScale,
+            y: (scrollView.contentOffset.y + area.minY) / effectiveScale,
+            width: area.width / effectiveScale,
+            height: area.height / effectiveScale
+        )
+        var raw: [VisibleViewport.Slice] = []
+        for index in layout.frames.indices where layout.isLaidOut(index, in: pages) {
+            let frame = layout.frames[index]
+            let overlap = viewport.intersection(frame)
+            guard !overlap.isNull, overlap.width >= 0.5, overlap.height >= 0.5 else { continue }
+            raw.append(VisibleViewport.Slice(
+                index: index,
+                pageID: pages[index].id,
+                frame: frame,
+                rect: overlap.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            ))
+        }
+        let substantial = raw.filter { $0.rect.width >= 4 && $0.rect.height >= 4 }
+        var slices = substantial.isEmpty ? raw : substantial
+        if slices.isEmpty {
+            let fallbackIndex = pages.indices.contains(currentPage) && layout.isLaidOut(currentPage, in: pages)
+                ? currentPage
+                : layout.frames.indices.first { layout.isLaidOut($0, in: pages) }
+            guard let index = fallbackIndex else { return nil }
+            let frame = layout.frames[index]
+            let whole = CGRect(origin: .zero, size: frame.size)
+            slices = [VisibleViewport.Slice(index: index, pageID: pages[index].id, frame: frame, rect: whole)]
+        }
+        let unionRect = slices.reduce(CGRect.null) { acc, slice in
+            acc.union(slice.rect.offsetBy(dx: slice.frame.minX, dy: slice.frame.minY))
+        }
+        var dominantIndex = 0
+        var bestArea: CGFloat = -1
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (i, slice) in slices.enumerated() {
+            let area = slice.rect.width * slice.rect.height
+            let midY = slice.frame.minY + slice.rect.midY
+            let distance = abs(midY - viewport.midY)
+            if area > bestArea + 0.5 || (abs(area - bestArea) <= 0.5 && distance < bestDistance) {
+                bestArea = area
+                bestDistance = distance
+                dominantIndex = i
+            }
+        }
+        return VisibleViewport(rect: unionRect, slices: slices, dominantIndex: dominantIndex)
+    }
+
     /// What's showing of a page, in page points; the whole page when none of it is.
     func visibleRect(ofPage index: Int) -> CGRect? {
         guard layout.isLaidOut(index, in: pages), effectiveScale > 0 else { return nil }
