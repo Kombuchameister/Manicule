@@ -1793,9 +1793,10 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     /// Everything a page shows, back to front, as it lies on that page: the parts of other pages' items that reach onto
-    /// it, then its own; each with the selection that picks it up on the page that holds it.
+    /// it, then its own; each with the selection that picks it up on the page that holds it. A part whose page isn't
+    /// laid out, as in One Page at a Time, is only shown: the item is picked up on its own page.
     private func shownItems(in slot: PageSlotView) -> [(item: PageItem, selection: ItemSelection)] {
-        let visiting = slot.visitors.map { ($0.item, ItemSelection(pageID: $0.owner, itemID: $0.item.id)) }
+        let visiting = slot.visitors.filter { slots[$0.owner] != nil }.map { ($0.item, ItemSelection(pageID: $0.owner, itemID: $0.item.id)) }
         guard slot.page.hasItems else { return visiting }
         return visiting + slot.page.items.map { ($0, ItemSelection(pageID: slot.page.id, itemID: $0.id)) }
     }
