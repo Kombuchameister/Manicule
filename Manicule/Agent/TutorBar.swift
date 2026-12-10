@@ -38,6 +38,7 @@ struct AssistantPanel: View {
     @State private var drag: (kind: DragKind, by: CGSize)?
     @State private var showsSettings = false
     @State private var wolframCode: WolframSource?
+    @State private var editingAssumptions: AssumptionsTarget?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum DragKind { case move, bottomRight, topLeft }
@@ -192,6 +193,12 @@ struct AssistantPanel: View {
                     .presentationCompactAdaptation(.sheet)
                 }
                 .sheet(item: $wolframCode) { source in WolframCodeSheet(source: source, tutor: tutor).presentationCornerRadius(Radius.sheet) }
+                .sheet(item: $editingAssumptions) { target in
+                    AssumptionsSheet(document: tutor.notebookDocument, target: target)
+                        .presentationCornerRadius(Radius.sheet)
+                        .presentationDetents([.medium, .large])
+                        .presentationBackground(Color.surface)
+                }
             layoutMenu
             if !docked {
                 iconButton(folded ? "chevron.up" : "chevron.down", label: folded ? "Expand" : "Fold") {
@@ -274,6 +281,9 @@ struct AssistantPanel: View {
             Spacer(minLength: 0)
             if tutor.wolfram != .notSetUp {
                 WolframStatusChip(status: tutor.wolfram, problem: tutor.wolframProblem, computing: tutor.isComputingWolfram) { Task { await tutor.toggleWolfram() } }
+            }
+            AssumptionsChip(count: tutor.activeAssumptions.count) {
+                editingAssumptions = tutor.currentPageID.map(AssumptionsTarget.page) ?? .notebook
             }
             // Pulses while the thinking model works, for Think Harder or for Wolfram code, whether or not Think Harder is on.
             iconButton("brain", label: tutor.thinksHarder ? "Stop Thinking Harder" : "Think Harder", on: tutor.thinksHarder,
@@ -464,33 +474,70 @@ struct AssistantPanel: View {
                     .textSelection(.enabled)
             }
         case .shown:
-            TeXText(text: line.text, size: 18)
-                .padding(Space.x3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.hairline))
-                .overlay(alignment: .topTrailing) {
-                    if let code = line.code {
-                        Button { wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id) } label: { WolframFlag() }
-                            .buttonStyle(.plain)
-                            .padding(Space.x2)
-                            .accessibilityLabel(Text("Show the Wolfram Code"))
-                            .accessibilityIdentifier("assistant.wolframCode")
+            VStack(alignment: .leading, spacing: Space.x1) {
+                TeXText(text: line.text, size: 18)
+                    .padding(Space.x3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.ink.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.hairline))
+                    .overlay(alignment: .topTrailing) {
+                        if let code = line.code {
+                            Button {
+                                wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id,
+                                                            pageID: tutor.currentPageID, suggestedAssumptions: line.suggestedAssumptions)
+                            } label: { WolframFlag() }
+                                .buttonStyle(.plain)
+                                .padding(Space.x2)
+                                .accessibilityLabel(Text("Show the Wolfram Code"))
+                                .accessibilityIdentifier("assistant.wolframCode")
+                        }
                     }
-                }
-                .contextMenu {
-                    Button { UIPasteboard.general.string = line.text } label: { Label("Copy TeX", systemImage: "doc.on.doc") }
-                    if let code = line.code {
-                        Button { wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id) } label: { Label("Show the Wolfram Code", systemImage: "function") }
-                        Button { tutor.addWolframLineToNote(line.id) } label: { Label("Add to Note", systemImage: "square.and.arrow.down") }
-                            .accessibilityIdentifier("assistant.wolframToNote")
+                    .contextMenu {
+                        Button { UIPasteboard.general.string = line.text } label: { Label("Copy TeX", systemImage: "doc.on.doc") }
+                        if let code = line.code {
+                            Button {
+                                wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id,
+                                                            pageID: tutor.currentPageID, suggestedAssumptions: line.suggestedAssumptions)
+                            } label: { Label("Show the Wolfram Code", systemImage: "function") }
+                            Button { tutor.addWolframLineToNote(line.id) } label: { Label("Add to Note", systemImage: "square.and.arrow.down") }
+                                .accessibilityIdentifier("assistant.wolframToNote")
+                        }
                     }
+                    .accessibilityLabel(Text(line.text))
+                if !line.suggestedAssumptions.isEmpty {
+                    rememberRow(for: line)
                 }
-                .accessibilityLabel(Text(line.text))
+            }
         case .note:
-            Text(line.text)
-                .font(.footnote.italic())
-                .foregroundStyle(Color.textSecondary)
+            VStack(alignment: .leading, spacing: Space.x1) {
+                Text(line.text)
+                    .font(.footnote.italic())
+                    .foregroundStyle(Color.textSecondary)
+                if !line.suggestedAssumptions.isEmpty {
+                    rememberRow(for: line)
+                }
+            }
+        }
+    }
+
+    private func rememberRow(for line: TutorSession.Line) -> some View {
+        FlowLayout(spacing: Space.x1) {
+            ForEach(line.suggestedAssumptions) { item in
+                Button {
+                    tutor.rememberAssumption(item, scope: .page, lineID: line.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus").font(.caption2.weight(.bold))
+                        Text("Remember").font(.caption2.weight(.medium))
+                        CompactTeXText(text: item.tex, size: 12, maxWidth: 160)
+                    }
+                    .padding(.horizontal, Space.x2)
+                    .padding(.vertical, 3)
+                    .background(Color.mustard.opacity(0.22), in: Capsule())
+                    .overlay(Capsule().stroke(Color.mustard))
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -623,5 +670,35 @@ struct TutorButton: View {
             Label(open ? "Hide Assistant" : "Assistant", systemImage: open ? "person.wave.2.fill" : "person.wave.2")
         }
         .accessibilityIdentifier("editor.tutor")
+    }
+}
+
+/// Compact pill in the assistant panel's control bar that opens the page/notebook assumptions sheet.
+struct AssumptionsChip: View {
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(count > 0 ? Color.ink : Color.textSecondary)
+                if count > 0 {
+                    Text(count, format: .number)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Color.ink)
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(Color.ink.opacity(count > 0 ? 0.1 : 0.06), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(Text("Page and Notebook Assumptions"))
+        .accessibilityLabel(Text("Assumptions"))
+        .accessibilityValue(Text(count == 0 ? "None" : "\(count) active"))
+        .accessibilityIdentifier("assistant.assumptions")
     }
 }

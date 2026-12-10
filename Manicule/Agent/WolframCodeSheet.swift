@@ -14,6 +14,10 @@ struct WolframSource: Identifiable, Equatable {
     var item: ItemSelection? = nil
     /// Or the line of the assistant's panel.
     var line: UUID? = nil
+    /// The page this result or step lives on, for loading and saving assumptions.
+    var pageID: UUID? = nil
+    /// Any new domain assumptions introduced when producing this code, offered to save to the page.
+    var suggestedAssumptions: [MathAssumption] = []
 }
 
 /// The Wolfram Language that produced a result on the page or in the assistant's panel, to read, copy and change. Run
@@ -23,15 +27,22 @@ struct WolframCodeSheet: View {
     let source: WolframSource
     let tutor: TutorSession
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
     @State private var code = ""
     @State private var lhs = ""
+    @State private var activeAssumptions: [MathAssumption] = []
+    @State private var suggested: [MathAssumption] = []
+    @State private var editingAssumptions: AssumptionsTarget?
     @State private var running = false
+    @State private var copied = false
     @State private var outcome: (ok: Bool, text: String)?
 
     private var trimmedLHS: String? {
         let trimmed = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
+
+    private var targetPageID: UUID? { source.item?.pageID ?? source.pageID ?? tutor.currentPageID }
 
     var body: some View {
         NavigationStack {
@@ -40,6 +51,7 @@ struct WolframCodeSheet: View {
                     Text("Worked out by the Wolfram Engine on your Mac with this code. The code is complete in itself: change it and run it again, or paste it into Mathematica to check the result.")
                         .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
+                    assumptionsBar
                     if !source.isPlot {
                         field(source.finishesLine ? String(localized: "What the code computes (TeX)") : String(localized: "Shown before the result (TeX)"),
                               text: $lhs, minHeight: 44, identifier: "wolfram.lhs")
@@ -50,6 +62,9 @@ struct WolframCodeSheet: View {
                             .foregroundStyle(Color.textSecondary)
                     }
                     field(String(localized: "Wolfram Language"), text: $code, minHeight: 140, identifier: "wolfram.code")
+                    if !suggested.isEmpty {
+                        suggestedBar
+                    }
                     HStack(spacing: Space.x3) {
                         Button {
                             run()
@@ -84,7 +99,12 @@ struct WolframCodeSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { UIPasteboard.general.string = code } label: { Label("Copy", systemImage: "doc.on.doc") }
+                    Button {
+                        UIPasteboard.general.string = MathAssumptions.wrappedForCopy(code: code, assumptions: activeAssumptions)
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -94,8 +114,90 @@ struct WolframCodeSheet: View {
         .onAppear {
             code = source.code
             lhs = source.lhs ?? ""
+            reloadAssumptions()
+        }
+        .onChange(of: code) { copied = false }
+        .sheet(item: $editingAssumptions, onDismiss: reloadAssumptions) { target in
+            AssumptionsSheet(document: tutor.notebookDocument, target: target)
+                .presentationCornerRadius(Radius.sheet)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(Color.surface)
         }
         .interactiveDismissDisabled(running)
+    }
+
+    private var assumptionsBar: some View {
+        VStack(alignment: .leading, spacing: Space.x1) {
+            HStack {
+                Text("Assumptions").font(.caption.weight(.medium)).foregroundStyle(Color.textSecondary)
+                Spacer()
+                Button("Edit…") {
+                    editingAssumptions = targetPageID.map(AssumptionsTarget.page) ?? .notebook
+                }
+                .font(.caption.weight(.semibold))
+                .accessibilityIdentifier("wolfram.assumptions.edit")
+            }
+            if activeAssumptions.isEmpty {
+                Text("None active for this page.")
+                    .font(.caption)
+                    .foregroundStyle(Color.textSecondary)
+            } else {
+                FlowLayout(spacing: Space.x1) {
+                    ForEach(activeAssumptions.indices, id: \.self) { index in
+                        let item = activeAssumptions[index]
+                        Button {
+                            activeAssumptions[index].enabled.toggle()
+                            copied = false
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: item.enabled ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption2)
+                                    .foregroundStyle(item.enabled ? Color(uiColor: TextBox.Tint.moss.color(onDark: scheme == .dark)) : Color.textSecondary)
+                                CompactTeXText(text: item.tex, size: 13, maxWidth: 180)
+                                    .opacity(item.enabled ? 1 : 0.45)
+                            }
+                            .padding(.horizontal, Space.x2)
+                            .padding(.vertical, 3)
+                            .background(Color.ink.opacity(0.05), in: Capsule())
+                            .overlay(Capsule().stroke(Color.hairline))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var suggestedBar: some View {
+        VStack(alignment: .leading, spacing: Space.x1) {
+            Text("Remember for page").font(.caption.weight(.medium)).foregroundStyle(Color.textSecondary)
+            FlowLayout(spacing: Space.x1) {
+                ForEach(suggested) { item in
+                    Button {
+                        tutor.rememberAssumption(item, scope: .page, pageID: targetPageID, lineID: source.line)
+                        reloadAssumptions()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                                .font(.caption2.weight(.bold))
+                            CompactTeXText(text: item.tex, size: 13, maxWidth: 180)
+                        }
+                        .padding(.horizontal, Space.x2)
+                        .padding(.vertical, 3)
+                        .background(Color.mustard.opacity(0.22), in: Capsule())
+                        .overlay(Capsule().stroke(Color.mustard))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func reloadAssumptions() {
+        activeAssumptions = tutor.notebookDocument.effectiveAssumptions(forPage: targetPageID)
+        let activeKeys = Set(activeAssumptions.map { MathAssumptions.normalizedKey($0.wolfram) })
+        let candidates = MathAssumptions.merged(source.suggestedAssumptions + suggested)
+        suggested = candidates.filter { !activeKeys.contains(MathAssumptions.normalizedKey($0.wolfram)) }
     }
 
     private func field(_ title: String, text: Binding<String>, minHeight: CGFloat, identifier: String) -> some View {
@@ -119,13 +221,26 @@ struct WolframCodeSheet: View {
     private func run() {
         running = true
         outcome = nil
-        let code = code, lhs = trimmedLHS
+        let code = code, lhs = trimmedLHS, assumptions = activeAssumptions
         Task {
             defer { running = false }
             do {
-                let messages = try await tutor.rerunWolfram(code: code, lhs: lhs, item: source.item, line: source.line)
-                let place = source.item == nil ? String(localized: "Updated in the panel.") : String(localized: "Updated on the page. Undo puts the old result back.")
-                outcome = (true, ([place] + messages).joined(separator: "\n"))
+                let result = try await tutor.rerunWolfram(code: code, lhs: lhs, item: source.item, line: source.line, assumptions: assumptions)
+                if let cond = result.condition {
+                    let activeKeys = Set(activeAssumptions.map { MathAssumptions.normalizedKey($0.wolfram) })
+                    if !activeKeys.contains(MathAssumptions.normalizedKey(cond.wolfram)) {
+                        suggested = MathAssumptions.merged(suggested + [cond])
+                    }
+                }
+                let place: String
+                if source.item != nil {
+                    place = String(localized: "Updated on the page. Undo puts the old result back.")
+                } else if source.line != nil {
+                    place = String(localized: "Updated in the panel.")
+                } else {
+                    place = result.tex.isEmpty ? String(localized: "Evaluated.") : String(localized: "Result: \(result.tex)")
+                }
+                outcome = (true, ([place] + result.messages).joined(separator: "\n"))
             } catch {
                 outcome = (false, error.localizedDescription)
             }

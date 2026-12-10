@@ -31,6 +31,11 @@ with open(req_path, "r", encoding="utf-8") as f:
 code = req["code"]
 if code == "SLEEP":
     time.sleep(10)
+elif code == "ECHO_REQ":
+    answer = {"ok": True, "tex": "", "text": json.dumps(req), "messages": [], "seconds": 0.01}
+    with open(res_path, "w", encoding="utf-8") as f:
+        json.dump(answer, f)
+    sys.exit(0)
 elif code == "CRASH":
     sys.stderr.write("simulated crash\n")
     sys.exit(2)
@@ -357,6 +362,27 @@ class WolframHostTests(unittest.TestCase):
         self.assertIn('(allow network-inbound (local ip "localhost:*"))', sb)
         self.assertIn('(deny network-bind (local ip "*:*"))', sb)
         self.assertIn('(allow network-bind (local ip "localhost:*"))', sb)
+
+    def test_assumptions_forwarded_and_validated_in_worker(self) -> None:
+        port = self.start_server()
+        payload = json.dumps({"code": "ECHO_REQ", "assumptions": ["m > 0", "Element[n, Integers]"]}).encode("utf-8")
+        req = (
+            "POST /run HTTP/1.1\r\n"
+            f"Authorization: Bearer {self.TOKEN}\r\n"
+            f"Content-Length: {len(payload)}\r\n\r\n"
+        ).encode("ascii") + payload
+        status, _, body = raw_http_request(port, req)
+        self.assertEqual(status, 200)
+        res = json.loads(body.decode("utf-8"))
+        self.assertTrue(res["ok"])
+        forwarded = json.loads(res["text"])
+        self.assertEqual(forwarded["assumptions"], ["m > 0", "Element[n, Integers]"])
+
+        with open(os.path.join(HOST_DIR, "worker.wl"), "r", encoding="utf-8") as f:
+            wl = f.read()
+        self.assertIn("heldAssumps", wl)
+        self.assertIn("Block[{$Assumptions = assumpExpr}", wl)
+        self.assertIn('"condition"', wl)
 
 
 if __name__ == "__main__":

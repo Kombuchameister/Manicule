@@ -126,6 +126,7 @@ fileprivate struct EditorContent: View {
     @State private var graphing: GraphTarget?
     @State private var turning: TurnTarget?
     @State private var wolframCode: WolframSource?
+    @State private var showingCheck: CheckTarget?
     @State private var askingNotes: NotesChatTarget?
     @State private var hidesTranscript = false
     @State private var scanning = false
@@ -135,6 +136,7 @@ fileprivate struct EditorContent: View {
     @State private var studyGuide: StudyGuideRequest?
     @State private var showingBoardGuide = false
     @State private var tagging: TagTarget?
+    @State private var editingAssumptions: AssumptionsTarget?
     @AppStorage(SettingsKey.whiteboardTipSeen) private var boardTipSeen = false
     @AppStorage(SettingsKey.leftHanded) private var leftHanded = false
     @AppStorage(AssistantDock.key) private var assistantDock = AssistantDock.floating
@@ -160,13 +162,18 @@ fileprivate struct EditorContent: View {
         let ink: [PKDrawing]
     }
 
-    /// Ink to read as maths, and where the first of it is, for a graph to go beside it.
+    /// Ink to read as maths, and where the first of it is, for a graph, check, or result to go beside it.
     private struct MathToRead: Identifiable {
         let id = UUID()
         let ink: [PKDrawing]
         let beside: (pageID: UUID, bounds: CGRect)?
-        /// Asked for as a graph: plotted as soon as it is read, if it holds a function.
-        var plotsAtOnce = false
+        var mode: InkMathSheet.Mode = .convert
+        var fingerprint: String = ""
+    }
+
+    private struct CheckTarget: Identifiable {
+        let id = UUID()
+        let selection: ItemSelection
     }
 
     /// The selected 3D plot, being turned.
@@ -565,6 +572,16 @@ fileprivate struct EditorContent: View {
             wolframCode = code
         }
         .sheet(item: $wolframCode) { source in WolframCodeSheet(source: source, tutor: session.tutor).presentationCornerRadius(Radius.sheet).appModels() }
+        .onChange(of: session.checkToShow) { _, sel in
+            guard let sel else { return }
+            session.checkToShow = nil
+            showingCheck = CheckTarget(selection: sel)
+        }
+        .sheet(item: $showingCheck) { target in
+            DerivationCheckSheet(selection: target.selection, session: session)
+                .presentationCornerRadius(Radius.sheet)
+                .appModels()
+        }
         .onChange(of: session.graphToEdit) { _, graph in
             guard let graph else { return }
             session.graphToEdit = nil
@@ -581,7 +598,15 @@ fileprivate struct EditorContent: View {
             .appModels()
         }
         .sheet(item: $readingMath) { target in
-            InkMathSheet(ink: target.ink, plotsAtOnce: target.plotsAtOnce) { text in
+            InkMathSheet(
+                ink: target.ink,
+                mode: target.mode,
+                document: document,
+                tutor: session.tutor,
+                pageID: target.beside?.pageID,
+                region: target.beside?.bounds ?? .zero,
+                fingerprint: target.fingerprint
+            ) { text in
                 guard let placed = session.canvas?.replaceInkSelection(with: text) else { return }
                 session.enter(.writing)
                 session.canvas?.select(placed)
@@ -591,6 +616,23 @@ fileprivate struct EditorContent: View {
                 session.enter(.writing)
                 session.addGraph(FunctionGraph(expressions: functions), beside: target.beside)
                 announce(String(localized: "Graph added"))
+            } placeCompute: { output in
+                guard let beside = target.beside else { return }
+                session.canvas?.clearInkSelection()
+                session.enter(.writing)
+                Task {
+                    _ = await session.addComputeOutput(output, beside: beside)
+                    announce(String(localized: "Wolfram result added"))
+                }
+            } pinCheck: { check in
+                guard let beside = target.beside else { return }
+                session.canvas?.clearInkSelection()
+                session.enter(.writing)
+                session.addCheck(check, beside: beside)
+                announce(String(localized: "Maths check pinned"))
+            } saveAssumptions: { list, scope in
+                document.addAssumptions(list, scope: scope, pageID: target.beside?.pageID)
+                announce(String(localized: "Assumptions saved"))
             }
             .presentationCornerRadius(Radius.sheet)
             .appModels()
@@ -821,6 +863,13 @@ fileprivate struct EditorContent: View {
                 .presentationDetents([.medium, .large])
                 .presentationBackground(Color.surface)
         }
+        .sheet(item: $editingAssumptions) { target in
+            AssumptionsSheet(document: document, target: target)
+                .presentationCornerRadius(Radius.sheet)
+                .appModels()
+                .presentationDetents([.medium, .large])
+                .presentationBackground(Color.surface)
+        }
     }
 
     private func makeCardFromInk() {
@@ -846,8 +895,8 @@ fileprivate struct EditorContent: View {
     private var isPresentingModal: Bool {
         showingPages || showingBoardGuide || showingRecordings || showingRecordingsSheet || pickingBeside || export != nil || importingPDF || showingPhotoPicker || renaming || goToPage || paperMode != nil
             || editingCover != nil || namingBookmark != nil || showingStickers || pickingLink || renamingLink || editingNotes != nil || readingInk != nil
-            || readingMath != nil || graphing != nil || turning != nil || askingNotes != nil
-            || isCovered || scanning || takingPhotos || showingDeck || cardDraft != nil || studyGuide != nil || (pane != .secondary && window?.pickingTab == true) || tagging != nil
+            || readingMath != nil || showingCheck != nil || graphing != nil || turning != nil || askingNotes != nil
+            || isCovered || scanning || takingPhotos || showingDeck || cardDraft != nil || studyGuide != nil || (pane != .secondary && window?.pickingTab == true) || tagging != nil || editingAssumptions != nil
     }
 
     private func enter(_ mode: EditorMode) {
@@ -1051,6 +1100,7 @@ fileprivate struct EditorContent: View {
                 let locked = document.manifest.library.isLocked
                 Button { toggleLock() } label: { Label(locked ? "Remove Lock…" : "Lock…", systemImage: locked ? "lock.open" : "lock") }
                 Button { tagging = .notebook } label: { Label("Tags…", systemImage: "tag") }
+                Button { editingAssumptions = .notebook } label: { Label("Assumptions…", systemImage: "slider.horizontal.3") }
                 MoveToShelfMenu(current: document.manifest.library.folderID, move: moveToShelf)
             }
             if let window, pane != .secondary {
@@ -1453,9 +1503,18 @@ fileprivate struct EditorContent: View {
         switch kind {
         case .text:
             if let ink = session.canvas?.selectedInk(), !ink.isEmpty { readingInk = InkToRead(ink: ink) }
-        case .math, .graph:
+        case .math, .graph, .check, .compute, .assumptions:
             guard AIFeatures.areAvailable, let pieces = session.canvas?.selectedInkByPage(), let first = pieces.first else { return }
-            readingMath = MathToRead(ink: pieces.map(\.ink), beside: (first.pageID, first.ink.bounds), plotsAtOnce: kind == .graph)
+            let mode: InkMathSheet.Mode = switch kind {
+            case .math, .text: .convert
+            case .graph: .plot
+            case .check: .check
+            case .compute: .compute
+            case .assumptions: .assumptions
+            }
+            let fullDrawing = document.loadedInk(first.pageID) ?? first.ink
+            let fingerprint = DerivationCheck.fingerprint(of: fullDrawing, in: first.ink.bounds)
+            readingMath = MathToRead(ink: pieces.map(\.ink), beside: (first.pageID, first.ink.bounds), mode: mode, fingerprint: fingerprint)
         }
     }
 
@@ -1847,7 +1906,10 @@ fileprivate struct EditorContent: View {
         } else {
             Button(action: toggleBookmark) { Label("Bookmark Page", systemImage: "bookmark") }
         }
-        if let current { Button { tagging = .page(current.id) } label: { Label("Tag Page…", systemImage: "tag") } }
+        if let current {
+            Button { tagging = .page(current.id) } label: { Label("Tag Page…", systemImage: "tag") }
+            Button { editingAssumptions = .page(current.id) } label: { Label("Page Assumptions…", systemImage: "slider.horizontal.3") }
+        }
         Button { Task { await session.duplicatePage(at: session.currentPage) } } label: {
             Label("Duplicate Page", systemImage: "plus.square.on.square")
         }

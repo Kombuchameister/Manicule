@@ -270,6 +270,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
         case figure(WolframFigure)
         /// A 3D plot the Wolfram Engine computed, kept as a model with its code, which the user turns.
         case model(WolframModel)
+        /// A derivation check pill anchored to a handwritten region on the page.
+        case check(DerivationCheck)
         /// Made by a newer version; kept as read and not drawn.
         case unknown
     }
@@ -330,6 +332,11 @@ struct PageItem: Sendable, Hashable, Identifiable {
 
     var model: WolframModel? {
         if case .model(let model) = content { return model }
+        return nil
+    }
+
+    var check: DerivationCheck? {
+        if case .check(let check) = content { return check }
         return nil
     }
 
@@ -487,6 +494,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
             content = WolframFigure(object: object).map(Content.figure) ?? .unknown
         case ("model", _, _):
             content = WolframModel(object: object).map(Content.model) ?? .unknown
+        case ("check", _, _):
+            content = DerivationCheck(object: object).map(Content.check) ?? .unknown
         default: content = .unknown
         }
         raw = object
@@ -550,6 +559,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
             figure.write(into: &object)
         case .model(let model):
             model.write(into: &object)
+        case .check(let check):
+            check.write(into: &object)
         case .unknown:
             break
         }
