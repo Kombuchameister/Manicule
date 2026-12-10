@@ -789,6 +789,16 @@ final class PageSlotView: UIView {
     var findView: FindHighlightView?
     var agentView: AgentMarksView?
     private(set) var itemViews: [UUID: PageItemView] = [:]
+    /// The items of other pages that reach onto this one (see `PageReach`), as they lie on it, back to front.
+    private(set) var visitors: [PageReach.Visitor] = []
+    /// How they are drawn: like the page's own, under them and under the ink, or over the ink for tape. They take no
+    /// touches; the page finds them for a tap or a hold and picks up the item on its own page.
+    private(set) var visitorViews: [UUID: PageItemView] = [:]
+    /// The item being dragged or changed, drawn whole by its own page while that page is lifted, so its old part here
+    /// is put away until it is let go.
+    var hiddenVisitor: UUID? {
+        didSet { for (id, view) in visitorViews { view.isHidden = id == hiddenVisitor } }
+    }
 
     /// Pictures, stickers, text and links sit above the paper and below the canvas, back to front. Study tape sits
     /// above the canvas, so it covers the ink.
@@ -817,22 +827,67 @@ final class PageSlotView: UIView {
     }
 
     /// Puts the tape back over the canvas, after either was added. Each goes in just above the canvas, so the last
-    /// strip in the page's list ends on top and whatever is selected stays above them all.
+    /// strip in the page's list ends on top and whatever is selected stays above them all. Tape reaching onto the page
+    /// from another lies under the page's own.
     func raiseTape() {
-        for item in page.items.reversed() where item.isOverInk {
-            guard let view = itemViews[item.id] else { continue }
+        let own = page.items.reversed().filter(\.isOverInk).compactMap { itemViews[$0.id] }
+        let visiting = visitors.reversed().filter(\.item.isOverInk).compactMap { visitorViews[$0.item.id] }
+        for view in own + visiting {
             if let canvas, canvas.superview === self { insertSubview(view, aboveSubview: canvas) } else { addSubview(view) }
         }
+    }
+
+    /// Shows the items of other pages that reach onto this one; `force` goes over them again even when they haven't
+    /// moved, as when the links they show were renamed.
+    func syncVisitors(_ visitors: [PageReach.Visitor], assets: URL, scale: CGFloat, links: LinkTitles, lifted: Set<UUID>, force: Bool = false) {
+        guard force || visitors != self.visitors else { return }
+        self.visitors = visitors
+        let keep = Set(visitors.map(\.item.id))
+        for (id, view) in visitorViews where !keep.contains(id) {
+            view.removeFromSuperview()
+            visitorViews[id] = nil
+        }
+        // Each goes in just above the paper, so going from the front back leaves the first at the back.
+        for visitor in visitors.reversed() {
+            let item = visitor.item
+            let view = visitorViews[item.id] ?? PageItemView(item: item, assets: assets)
+            view.update(item, onDark: page.isDark(night: night), links: links, lifted: lifted.contains(item.id))
+            view.isUserInteractionEnabled = false
+            view.isAccessibilityElement = false
+            view.isHidden = item.id == hiddenVisitor
+            view.layout(scale: scale)
+            visitorViews[item.id] = view
+            guard !item.isOverInk else { continue }
+            if let paper, paper.superview === self { insertSubview(view, aboveSubview: paper) } else { insertSubview(view, at: 0) }
+        }
+        raiseTape()
     }
 
     func showLifted(_ lifted: Set<UUID>, links: LinkTitles) {
         for item in page.items where item.isOverInk {
             itemViews[item.id]?.update(item, onDark: page.isDark(night: night), links: links, lifted: lifted.contains(item.id))
         }
+        for visitor in visitors where visitor.item.isOverInk {
+            visitorViews[visitor.item.id]?.update(visitor.item, onDark: page.isDark(night: night), links: links, lifted: lifted.contains(visitor.item.id))
+            visitorViews[visitor.item.id]?.isUserInteractionEnabled = false
+            visitorViews[visitor.item.id]?.isAccessibilityElement = false
+        }
     }
 
     func layoutItems(scale: CGFloat) {
         for view in itemViews.values { view.layout(scale: scale) }
+        for view in visitorViews.values { view.layout(scale: scale) }
+    }
+
+    /// While the page is lifted, drawing past its edge, the selection and the crop there still take touches; nothing
+    /// else of the page does past its edge.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if let hit = super.hitTest(point, with: event) { return hit }
+        guard !clipsToBounds, isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
+        for view in subviews.reversed() where view is ItemSelectionView || view is ItemCropView {
+            if let hit = view.hitTest(convert(point, to: view), with: event) { return hit }
+        }
+        return nil
     }
 
     init(page: NotebookPage, night: Bool = false) {

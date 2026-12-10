@@ -24,7 +24,7 @@ struct PageThumbnailCell: View {
             if dynamicTypeSize.isAccessibilitySize { row } else { tile }
         }
         .contentShape(Rectangle())
-        .task(id: "\(page.id)-\(page.inkHash ?? "")-\(page.appearanceKey)-\(night)-\(evenHighlights)") {
+        .task(id: "\(page.id)-\(page.inkHash ?? "")-\(document.shown(page).appearanceKey)-\(night)-\(evenHighlights)") {
             image = await document.thumbnail(for: page, night: night)
             images?[page.id] = image
         }
@@ -132,8 +132,13 @@ extension NotebookDocument {
         String(localized: "\(pages.count) pages")
     }
 
-    /// Thumbnail reflecting unsaved ink when the page is in memory, otherwise the cached saved one.
+    /// The page as it is drawn: with the parts of other pages' items that reach onto it.
+    func shown(_ page: NotebookPage) -> NotebookPage { PageReach.shown(page, in: pages) }
+
+    /// Thumbnail reflecting unsaved ink when the page is in memory, otherwise the cached saved one. Items of the pages
+    /// beside it that reach onto it show on it too.
     func thumbnail(for page: NotebookPage, night: Bool = false) async -> UIImage? {
+        let page = shown(page)
         if hasUnsavedInk(page.id), let ink = loadedInk(page.id) {
             let assets = package.assetsDirectory
             return await Task.detached(priority: .utility) { PageThumbnailer.render(page: page, ink: ink, assets: assets, night: night) }.value

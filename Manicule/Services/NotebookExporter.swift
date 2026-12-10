@@ -98,6 +98,7 @@ enum NotebookExporter {
         let outline = outline(for: input.pages, numbers: input.numbers)
         let links = LinkTitles(pages: input.allPages)
         let linked = linkedPages(in: input.pages)
+        let frames = PageReach.frames(input.allPages)
         try PageRenderer.$pictureLimit.withValue(options.pictureLimit) {
             try renderer.writePDF(to: url) { context in
                 if let outline { CGPDFContextSetOutline(context.cgContext, outline as CFDictionary) }
@@ -106,8 +107,10 @@ enum NotebookExporter {
                     autoreleasepool {
                         let unsaved = input.inMemoryInk[page.id]
                         let ink = unsaved ?? savedInk(page, in: input.package)
-                        // A whiteboard goes out as one sheet, as large as what is on it.
-                        let page = Whiteboard.whole(page, ink: ink)
+                        // A whiteboard goes out as one sheet, as large as what is on it. A page carries the parts of the
+                        // items of the pages beside it that reach onto it, as the editor shows them; its words are its own.
+                        let alone = Whiteboard.whole(page, ink: ink)
+                        let page = PageReach.shown(alone, in: input.allPages, frames: frames)
                         let bounds = CGRect(origin: .zero, size: page.size)
                         context.beginPage(withBounds: bounds, pageInfo: [:])
                         PageRenderer.drawBackground(page, assets: assets, in: context.cgContext, size: page.size, links: links, paper: options.paper)
@@ -126,7 +129,7 @@ enum NotebookExporter {
                             }
                         }
                         if options.searchable {
-                            PageWords.draw(PageWords.read(page, ink: ink, package: input.package, unsaved: unsaved != nil), in: context.cgContext)
+                            PageWords.draw(PageWords.read(alone, ink: ink, package: input.package, unsaved: unsaved != nil), in: context.cgContext)
                         }
                         if !ink.strokes.isEmpty {
                             InkVectors.draw(ink, from: page.inkRect, in: context.cgContext, size: page.size, style: inkStyle(for: page, options: options))
@@ -181,7 +184,7 @@ enum NotebookExporter {
         let interval = signposter.beginInterval("Export", "\(input.pages.count) images")
         defer { signposter.endInterval("Export", interval) }
         return try await ExportFolder.make(.export) { directory in
-            let assets = input.package.assetsDirectory, links = LinkTitles(pages: input.allPages)
+            let assets = input.package.assetsDirectory, links = LinkTitles(pages: input.allPages), frames = PageReach.frames(input.allPages)
             let count = Double(max(input.pages.count, 1))
             var urls: [URL] = []
             for (index, page) in input.pages.enumerated() {
@@ -189,7 +192,7 @@ enum NotebookExporter {
                 let url = directory.appending(path: fileName(input.title, number: pageNumber(index, of: input.pages.count), extension: "png"))
                 let ink = input.ink(for: page)
                 let data = autoreleasepool {
-                    let page = Whiteboard.whole(page, ink: ink)
+                    let page = PageReach.shown(Whiteboard.whole(page, ink: ink), in: input.allPages, frames: frames)
                     return PageRenderer.image(of: page, ink: ink, assets: assets, width: page.size.width, scale: Whiteboard.scale(for: page.size, wanted: 2), links: links,
                                               paper: options.paper, evenHighlights: options.evenHighlights).pngData()
                 }
@@ -208,13 +211,15 @@ enum NotebookExporter {
         defer { signposter.endInterval("Export", interval) }
         return try await ExportFolder.make(.export) { directory in
             let assets = input.package.assetsDirectory, links = LinkTitles(pages: input.allPages), numbers = input.numbers
+            let frames = PageReach.frames(input.allPages)
             let count = Double(max(input.pages.count, 1))
             var urls: [URL] = []
             for (index, page) in input.pages.enumerated() {
                 try Task.checkCancellation()
                 let url = directory.appending(path: fileName(input.title, number: pageNumber(index, of: input.pages.count), extension: "svg"))
                 let title = input.allPages.count == 1 ? input.title : input.title + ", " + page.bookmarkTitle(number: numbers[page.id] ?? index + 1)
-                let data = autoreleasepool { PageSVG.data(for: page, ink: input.ink(for: page), assets: assets, title: title, options: options, links: links) }
+                let shown = PageReach.shown(page, in: input.allPages, frames: frames)
+                let data = autoreleasepool { PageSVG.data(for: shown, ink: input.ink(for: page), assets: assets, title: title, options: options, links: links) }
                 try data.write(to: url, options: .atomic)
                 urls.append(url)
                 await progress(Double(index + 1) / count)

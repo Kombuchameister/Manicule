@@ -192,7 +192,10 @@ struct OpenBookSpread: View {
         let package = NotebookPackage(root: store.root, id: record.id)
         guard let manifest = try? await package.readManifest().manifest, !manifest.pages.isEmpty else { return }
         let index = min(record.currentPage, manifest.pages.count - 1)
-        let loaded = Pages(current: manifest.pages[index], previous: index > 0 ? manifest.pages[index - 1] : nil)
+        // Drawn as the editor shows them, with what reaches onto them from the pages beside them.
+        let all = manifest.pages, frames = PageReach.frames(all)
+        let loaded = Pages(current: PageReach.shown(all[index], in: all, frames: frames),
+                           previous: index > 0 ? PageReach.shown(all[index - 1], in: all, frames: frames) : nil)
         if loaded != pages { pages = loaded }
         let even = evenHighlights
         async let current = PageThumbnailer.thumbnail(package: package, page: loaded.current, night: night, even: even)

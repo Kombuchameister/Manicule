@@ -26,6 +26,18 @@ extension NotebookDocument {
         updatePage(pageID, actionName: actionName, run: run) { $0.items = items }
     }
 
+    /// Takes an item off one page and puts it, as `moved`, on top of another's: one undo step.
+    func moveItem(_ id: UUID, from source: UUID, to target: UUID, as moved: PageItem) {
+        guard !isReadOnly, source != target, index(of: source) != nil, index(of: target) != nil else { return }
+        let actionName = String(localized: "Move to Another Page")
+        undoManager.beginUndoGrouping()
+        updateItems(onPage: source, actionName: actionName) { items in items.removeAll { $0.id == id } }
+        updateItems(onPage: target, actionName: actionName) { items in items.append(moved) }
+        // Named inside its group, which may be the only one open.
+        undoManager.setActionName(actionName)
+        undoManager.endUndoGrouping()
+    }
+
     /// Whether any page is a page of an imported PDF, whose text can be selected.
     var hasPDFPages: Bool {
         pages.contains { if case .pdf = $0.background { true } else { false } }

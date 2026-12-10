@@ -1037,8 +1037,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             slot.card = card
             nameCard(in: slot, at: index)
             drawCard(in: slot)
-        } else if page.hasItems {
-            syncItems(in: slot)
+        } else {
+            if page.hasItems { syncItems(in: slot) }
+            syncVisitors(in: slot, at: index)
         }
         showFind(in: slot)
         showAgentMarks(in: slot)
@@ -1574,6 +1575,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// After any change to the pages: slots pick up their page's current items, and the selection follows its item.
     /// A page that moved or was renamed changes what the links to it say, so then every slot is gone over.
     private func refreshItems(all: Bool = false) {
+        let frames = PageReach.frames(pages)
         for (id, slot) in slots {
             guard let index = index(of: id) else { continue }
             let page = pages[index]
@@ -1582,11 +1584,21 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             if let card = slot.card {
                 if all { card.shownKey = nil }
                 drawCard(in: slot)
+                continue
             } else if changed || (all && page.hasItems) {
                 syncItems(in: slot)
             }
+            syncVisitors(in: slot, at: index, frames: frames, force: all)
         }
         showSelection()
+    }
+
+    /// The items of the pages beside a page that reach onto it are drawn on it too, under its own, so the pages read as
+    /// one sheet (see `PageReach`).
+    private func syncVisitors(in slot: PageSlotView, at index: Int, frames: [CGRect]? = nil, force: Bool = false) {
+        guard slot.card == nil else { return }
+        let visitors = PageReach.visitors(onto: index, in: pages, frames: frames)
+        slot.syncVisitors(visitors, assets: document.package.assetsDirectory, scale: bakedScale, links: linkTitles, lifted: session.liftedTapes, force: force)
     }
 
     private func item(_ selection: ItemSelection) -> PageItem? {
@@ -1655,6 +1667,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             cropView.scale = bakedScale
             slot.bringSubviewToFront(cropView)
         }
+        // In the stack, an item reaching past its page shows whole while it is selected, with its outline and handles, so
+        // it can be taken from the page it reaches as well as from its own. A page laid out alone has nothing beside it.
+        if !view.isChanging { liftSlot(item.overhangs(slot.page.size) && layout.alone == nil ? slot : nil) }
         layoutTextEditor()
     }
 
@@ -1718,15 +1733,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         slot.itemViews[item.id]?.update(item, onDark: slot.page.isDark(night: night), links: linkTitles, lifted: session.liftedTapes.contains(item.id))
         slot.itemViews[item.id]?.layout(scale: bakedScale)
         selectionView?.show(item)
-        // While it is being changed the item may be dragged past its page's edge: it shows over the next page instead of
-        // being cut off there.
+        // While it is being changed the item may be dragged past its page's edge: its page draws it whole over the pages
+        // beside it, which put away the part of it they showed until it is let go.
         liftSlot(final ? nil : slot)
+        for other in slots.values { other.hiddenVisitor = final ? nil : item.id }
         guard final else { return }
         let landed = Self.landing(of: item, from: selection.pageID, frames: stackFrames)
         if let (target, moved) = landed, target != selection.pageID {
-            let actionName = String(localized: "Move to Another Page")
-            document.updateItems(onPage: selection.pageID, actionName: actionName) { items in items.removeAll { $0.id == item.id } }
-            document.updateItems(onPage: target, actionName: actionName) { items in items.append(moved) }
+            document.moveItem(item.id, from: selection.pageID, to: target, as: moved)
             session.selection = ItemSelection(pageID: target, itemID: item.id)
             return
         }
@@ -1766,16 +1780,24 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// The topmost thing under a point in the scroll view: tape first, since it lies over the rest.
     private func item(at point: CGPoint, tapeOnly: Bool = false) -> ItemSelection? {
         guard bakedScale > 0 else { return nil }
-        for slot in slots.values where slot.page.hasItems && slot.card == nil {
+        for slot in slots.values where slot.card == nil {
             let local = contentView.convert(point, from: scrollView)
             guard slot.frame.contains(local) else { continue }
             let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
-            let items = slot.page.items
-            let hit = items.last { $0.isOverInk && $0.contains(onPage, slop: tapeOnly ? 0 : 6) }
-                ?? (tapeOnly ? nil : items.last { $0.content != .unknown && $0.contains(onPage, slop: 6) })
-            if let hit { return ItemSelection(pageID: slot.page.id, itemID: hit.id) }
+            let items = shownItems(in: slot)
+            let hit = items.last { $0.item.isOverInk && $0.item.contains(onPage, slop: tapeOnly ? 0 : 6) }
+                ?? (tapeOnly ? nil : items.last { $0.item.content != .unknown && $0.item.contains(onPage, slop: 6) })
+            if let hit { return hit.selection }
         }
         return nil
+    }
+
+    /// Everything a page shows, back to front, as it lies on that page: the parts of other pages' items that reach onto
+    /// it, then its own; each with the selection that picks it up on the page that holds it.
+    private func shownItems(in slot: PageSlotView) -> [(item: PageItem, selection: ItemSelection)] {
+        let visiting = slot.visitors.map { ($0.item, ItemSelection(pageID: $0.owner, itemID: $0.item.id)) }
+        guard slot.page.hasItems else { return visiting }
+        return visiting + slot.page.items.map { ($0, ItemSelection(pageID: slot.page.id, itemID: $0.id)) }
     }
 
     // MARK: Wolfram results
@@ -1785,12 +1807,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func wolframCode(at point: CGPoint) -> WolframSource? {
         guard bakedScale > 0 else { return nil }
         let local = contentView.convert(point, from: scrollView)
-        for slot in slots.values where slot.page.hasItems && slot.card == nil && slot.frame.insetBy(dx: -30, dy: -30).contains(local) {
+        for slot in slots.values where slot.card == nil && slot.frame.insetBy(dx: -30, dy: -30).contains(local) {
             let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
-            for item in slot.page.items.reversed() {
+            for (item, selection) in shownItems(in: slot).reversed() {
                 guard let code = item.wolframCode else { continue }
                 let source = WolframSource(code: code, lhs: item.text?.wolframLHS, finishesLine: item.text?.wolframFinishesLine == true,
-                                           isPlot: item.isWolframPlot, item: ItemSelection(pageID: slot.page.id, itemID: item.id))
+                                           isPlot: item.isWolframPlot, item: selection)
                 let dx = onPage.x - item.center.x, dy = onPage.y - item.center.y
                 let x = dx * cos(-item.rotation) - dy * sin(-item.rotation) + item.size.width / 2
                 let y = dx * sin(-item.rotation) + dy * cos(-item.rotation) + item.size.height / 2
@@ -1838,7 +1860,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     func tapesDidChange() {
-        for slot in slots.values where slot.page.hasItems { slot.showLifted(session.liftedTapes, links: linkTitles) }
+        for slot in slots.values where slot.page.hasItems || !slot.visitors.isEmpty { slot.showLifted(session.liftedTapes, links: linkTitles) }
         mirrored = nil
         mirrorPresentation()
     }
@@ -2049,6 +2071,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         slot.insertSubview(markers, belowSubview: view)
         typingMarkers = markers
         slot.itemViews[item.id]?.isHidden = true
+        // The words being typed show over the page beside it too; the part it showed there waits until typing ends.
+        for other in slots.values { other.hiddenVisitor = item.id }
         selectionView?.isEditing = true
         session.isEditingText = true
         layoutTextEditor()
@@ -2239,6 +2263,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         typingMarkers?.removeFromSuperview()
         typingMarkers = nil
         if let typing { slots[typing.pageID]?.itemViews[typing.itemID]?.isHidden = false }
+        for other in slots.values where other.hiddenVisitor == typing?.itemID { other.hiddenVisitor = nil }
         typing = nil
         typed = nil
         pendingEdit = nil
@@ -4994,8 +5019,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func mirrorPresentation() {
         guard let index = presentedPage, effectiveScale > 0, let pixels = ExternalDisplay.shared.pixelSize(for: self) else { return }
         let frame = presentedFrame(index), area = readableArea
-        // A whiteboard is shown as the part of it that has something on it.
-        let page = layout.solo == index ? Whiteboard.piece(of: pages[index], in: frame) : pages[index]
+        // A whiteboard is shown as the part of it that has something on it; a page with what reaches onto it from the
+        // pages beside it.
+        let page = layout.solo == index ? Whiteboard.piece(of: pages[index], in: frame) : PageReach.shown(pages[index], in: pages)
         let visible = CGRect(x: (scrollView.contentOffset.x + area.minX) / effectiveScale, y: (scrollView.contentOffset.y + area.minY) / effectiveScale,
                              width: area.width / effectiveScale, height: area.height / effectiveScale).intersection(frame)
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
