@@ -124,6 +124,7 @@ fileprivate struct EditorContent: View {
     @State private var readingInk: InkToRead?
     @State private var readingMath: MathToRead?
     @State private var graphing: GraphTarget?
+    @State private var turning: TurnTarget?
     @State private var wolframCode: WolframSource?
     @State private var askingNotes: NotesChatTarget?
     @State private var hidesTranscript = false
@@ -166,6 +167,12 @@ fileprivate struct EditorContent: View {
         let beside: (pageID: UUID, bounds: CGRect)?
         /// Asked for as a graph: plotted as soon as it is read, if it holds a function.
         var plotsAtOnce = false
+    }
+
+    /// The selected 3D plot, being turned.
+    private struct TurnTarget: Identifiable {
+        let id = UUID()
+        let model: WolframModel
     }
 
     /// A graph being made, or the selected one being edited.
@@ -597,6 +604,11 @@ fileprivate struct EditorContent: View {
             .presentationSizing(.page)
             .appModels()
         }
+        .sheet(item: $turning) { target in
+            ModelTurnSheet(model: target.model, assets: document.package.assetsDirectory) { view in session.turnModel(to: view) }
+                .presentationCornerRadius(Radius.sheet)
+                .appModels()
+        }
         .sheet(item: $graphing) { target in
             GraphSheet(target.graph, title: target.editing ? "Edit Graph" : "New Graph") { graph in
                 if target.editing { session.updateGraph(graph) } else { session.addGraph(graph) }
@@ -834,7 +846,7 @@ fileprivate struct EditorContent: View {
     private var isPresentingModal: Bool {
         showingPages || showingBoardGuide || showingRecordings || showingRecordingsSheet || pickingBeside || export != nil || importingPDF || showingPhotoPicker || renaming || goToPage || paperMode != nil
             || editingCover != nil || namingBookmark != nil || showingStickers || pickingLink || renamingLink || editingNotes != nil || readingInk != nil
-            || readingMath != nil || graphing != nil || askingNotes != nil
+            || readingMath != nil || graphing != nil || turning != nil || askingNotes != nil
             || isCovered || scanning || takingPhotos || showingDeck || cardDraft != nil || studyGuide != nil || (pane != .secondary && window?.pickingTab == true) || tagging != nil
     }
 
@@ -1254,6 +1266,10 @@ fileprivate struct EditorContent: View {
                                                 isPlot: item?.isWolframPlot == true, item: session.selection)
                 }
                     .accessibilityIdentifier("editor.arrange.wolfram")
+            }
+            if let model = item?.model {
+                arrangeButton("Turn", "rotate.3d") { turning = TurnTarget(model: model) }
+                    .accessibilityIdentifier("editor.arrange.turn")
             }
             if let graph = item?.graph {
                 arrangeButton("Edit Graph", "chart.xyaxis.line") { graphing = GraphTarget(graph: graph, editing: true) }

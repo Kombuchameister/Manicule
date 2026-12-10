@@ -495,6 +495,21 @@ final class EditorSession {
         addBeside(.figure(figure), size: size, beside: ink, actionName: String(localized: "Add Wolfram Plot"))
     }
 
+    /// Puts a Wolfram 3D plot on the page, beside the writing it is about when there is some.
+    func addModel(_ model: WolframModel, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
+        addBeside(.model(model), size: WolframModel.defaultSize, beside: ink, actionName: String(localized: "Add Wolfram Plot"))
+    }
+
+    /// Sets how the selected 3D plot is turned, as one undo step.
+    func turnModel(to view: WolframModel.View) {
+        updateSelectedItem(actionName: String(localized: "Turn 3D Plot")) { item in
+            if var model = item.model {
+                model.view = view
+                item.content = .model(model)
+            }
+        }
+    }
+
     /// Adds something about as large as `wanted`, keeping its proportions, to the right of `ink` when it fits there and
     /// below it when not; in the middle of what the user sees with no ink.
     private func addBeside(_ content: PageItem.Content, size wanted: CGSize, beside ink: (pageID: UUID, bounds: CGRect)?, actionName: String) {

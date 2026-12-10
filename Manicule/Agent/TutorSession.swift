@@ -1064,7 +1064,7 @@ final class TutorSession: AudioSessionUser {
                 isComputingWolfram = true
                 defer { isComputingWolfram = false }
                 let ran = try await WolframHost.run(written.code)
-                if ran.tex.isEmpty, ran.plot == nil, ran.picture == nil {
+                if ran.tex.isEmpty, !ran.isPlot {
                     lastProblem = "The code gave no value."
                     asked = question + "\n\nYour code was:\n\(written.code)\nIt gave no value. End it in the expression whose value is the answer, and answer with the JSON object again."
                     continue
@@ -1111,6 +1111,20 @@ final class TutorSession: AudioSessionUser {
                 append("(\(Tool.wolfram.spoken))", by: .note)
                 answer["delivered"] = .string("On the page as a picture the user can move and resize, with its code attached; it changes only by "
                     + "changing its code" + (onPage ? "" : "; a plot can't go in the panel, so say it is on the page") + ". Don't draw it again.")
+            } else {
+                answer["delivered"] = .string("It couldn't go on the page (the notebook can't be changed, or no page is showing); say so.")
+            }
+            return .object(answer)
+        }
+        if let model = result.model {
+            answer["result"] = .string("A 3D plot, kept as a model with its code")
+            if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: nil) {
+                append("(\(Tool.wolfram.spoken))", by: .note)
+                answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't draw it again.")
+            } else if await placeWolframModel(model, code: plan.code, x: x, y: y) {
+                append("(\(Tool.wolfram.spoken))", by: .note)
+                answer["delivered"] = .string("On the page as a 3D plot the user can turn, move and resize, with its code attached"
+                    + (onPage ? "" : "; a plot can't go in the panel, so say it is on the page") + ". Don't draw it again.")
             } else {
                 answer["delivered"] = .string("It couldn't go on the page (the notebook can't be changed, or no page is showing); say so.")
             }
@@ -1255,11 +1269,16 @@ final class TutorSession: AudioSessionUser {
     private func replaceWolfram(_ target: ItemSelection, with result: WolframHost.Result, code: String, lhs: String?, labels: [String]?) async -> Bool {
         guard !document.isReadOnly, let page = document.pages.first(where: { $0.id == target.pageID }),
               page.items.contains(where: { $0.id == target.itemID && $0.wolframCode != nil }) else { return false }
-        // A picture's files are written first: the page only ever names files that are there.
+        // A picture's or model's files are written first: the page only ever names files that are there.
         var figure: WolframFigure?
         if let picture = result.picture {
             guard let stored = await storeFigure(picture, code: code) else { return false }
             figure = stored
+        }
+        var model: WolframModel?
+        if let sent = result.model {
+            guard let stored = await storeModel(sent, code: code) else { return false }
+            model = stored
         }
         document.updateItems(onPage: target.pageID, actionName: String(localized: "Rerun Wolfram")) { items in
             guard let index = items.firstIndex(where: { $0.id == target.itemID }) else { return }
@@ -1278,6 +1297,14 @@ final class TutorSession: AudioSessionUser {
                 // A picture keeps the width it was given, and takes the new one's proportions.
                 let size = CGSize(width: old.size.width, height: (old.size.width * picture.aspect).rounded())
                 if old.figure != nil { items[index].content = .figure(figure); items[index].size = size } else { becomes(.figure(figure), size: size) }
+            } else if var model {
+                // A 3D plot keeps the way it was turned, and its place and size.
+                if let before = old.model {
+                    model.view = before.view
+                    items[index].content = .model(model)
+                } else {
+                    becomes(.model(model), size: WolframModel.defaultSize)
+                }
             } else {
                 var box = old.text ?? AgentMark.box("", size: 24, tint: TutorSettings.keptColor)
                 box.string = "$$\(Self.wolframEquation(lhs: box.wolframFinishesLine ? nil : lhs, result: result.tex))$$"
@@ -1300,6 +1327,31 @@ final class TutorSession: AudioSessionUser {
             TutorLog.write("Couldn't keep a Wolfram picture: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Writes a Wolfram 3D plot into the notebook's assets; nil when it can't be written.
+    private func storeModel(_ model: WolframHost.Model, code: String) async -> WolframModel? {
+        do {
+            return WolframModel(file: try await document.package.writeAsset(model.json, ext: "json"), code: code)
+        } catch {
+            TutorLog.write("Couldn't keep a Wolfram 3D plot: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// Puts a Wolfram 3D plot on the page showing, beside the writing at x, y when they are given, else in the middle of
+    /// what the user sees. False when it can't go on the page.
+    private func placeWolframModel(_ sent: WolframHost.Model, code: String, x: Double?, y: Double?) async -> Bool {
+        guard !document.isReadOnly else { return false }
+        if frame == nil { await sendPicture(force: true) }
+        guard let model = await storeModel(sent, code: code) else { return false }
+        if let frame, let x, let y {
+            let point = frame.point(x, y)
+            editor.addModel(model, beside: (frame.pageID, CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)))
+        } else {
+            editor.addModel(model)
+        }
+        return true
     }
 
     /// Puts a plot Wolfram drew on the page showing, beside the writing at x, y when they are given, else in the middle
@@ -1341,11 +1393,11 @@ final class TutorSession: AudioSessionUser {
             defer { isComputingWolfram = false }
             result = try await WolframHost.run(code)
         }
-        guard !result.tex.isEmpty || result.plot != nil || result.picture != nil else { throw WolframRerunError.noValue }
+        guard !result.tex.isEmpty || result.isPlot else { throw WolframRerunError.noValue }
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
         if let item {
             guard await replaceWolfram(item, with: result, code: code, lhs: lhs, labels: nil) else { throw WolframRerunError.gone }
-        } else if result.plot != nil || result.picture != nil {
+        } else if result.isPlot {
             throw WolframRerunError.plotInPanel
         } else if let line, let index = lines.firstIndex(where: { $0.id == line }) {
             lines[index].text = "$$\(tex)$$"
@@ -2264,7 +2316,7 @@ final class TutorSession: AudioSessionUser {
             declare(.erase, "Erase one of your marks by its id.", ["id": .object(["type": .string("STRING")])], required: ["id"]),
             declare(.clear, "Erase all of your marks."),
             declare(.plot, "Put a graph of one or more functions of x on the page, when the user asks for a graph, plot or sketch of a function. It is a real graph the user keeps, moves and edits, not a red mark."
-                    + (computes ? " For a curve that isn't y as a function of x (implicit, parametric, polar), a solution of a differential equation, a contour, density, region, vector-field, stream or complex plot, or anything these functions can't write, use run_wolfram instead." : ""),
+                    + (computes ? " For a curve that isn't y as a function of x (implicit, parametric, polar), a solution of a differential equation, a contour, density, region, vector-field, stream or complex plot, a 3D plot, or anything these functions can't write, use run_wolfram instead." : ""),
                     ["functions": .object(["type": .string("ARRAY"), "items": .object(["type": .string("STRING")]),
                                            "description": .string("Each a function of x in calculator form: x^2 - 4, 2sin(3x), sqrt(x), |x|, e^(-x), ln(x); a name is allowed, as in g(x) = x - 2.")]),
                      "x_min": number("Optional. Left end of x; -5 by default."), "x_max": number("Optional. Right end of x; 5 by default."),
@@ -2314,7 +2366,8 @@ final class TutorSession: AudioSessionUser {
     Wolfram: run_wolfram has the Wolfram Engine on the user's Mac compute something. Use it only when the user asks for \
     Wolfram, or for a graph that plot_graph can't draw (an implicit, parametric or polar curve, the solution of a \
     differential equation, or a contour, density, region, vector-field, stream or complex plot), which Wolfram plots and \
-    the app puts on the page; otherwise work things out yourself as usual. 3D plots can't be shown yet. You don't write \
+    the app puts on the page, or for any 3D plot (a surface, a curve or vector field in space, a solid), which goes on the \
+    page as a model the user can turn; otherwise work things out yourself as usual. You don't write \
     the code: say in request what to compute and \
     which of their writing it is about, and a stronger model reads the page, writes the code and runs it, which takes \
     some seconds, so say in a few words that you're on it. A Wolfram result exists only when run_wolfram returned one: \

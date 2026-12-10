@@ -46,14 +46,19 @@ struct DeepThinker: Sendable {
     quotes. Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions: put in \
     Assumptions what a physicist would take for granted here, such as a mass or a cut-off being real and positive, and no \
     more, since Wolfram adds whatever conditions the result still needs.
-    - A plot: end the code in one 2D plot. A plot of curves and points alone (Plot, ParametricPlot, PolarPlot, \
+    - A plot: end the code in one plot, never a row, grid or list of them. A 2D plot of curves and points alone (Plot, ParametricPlot, PolarPlot, \
     ContourPlot of equations written with ==, ListPlot, ListLinePlot) is redrawn by the app in its own style from its \
     lines and points, as a graph; any other 2D plot (ContourPlot or DensityPlot of a function, RegionPlot, VectorPlot, \
     StreamPlot, ComplexPlot, Filling) is kept as Wolfram draws it. For a differential equation, plot its NDSolveValue \
     solution. Curves are told apart by their colour: plot several in one call, as a list, and colour them with the \
     app's colours in turn, PlotStyle -> {\(WolframHost.paletteForCode)}, which it shows in dark mode too. Choose ranges \
-    that show what matters. Leave out legends and plot labels; label axes only when what they measure isn't plain. 3D \
-    plots can't be shown yet: answer with a problem saying so.
+    that show what matters. Leave out legends and plot labels; label axes only when what they measure isn't plain. A 3D \
+    plot (Plot3D, ParametricPlot3D, ContourPlot3D, RegionPlot3D, SphericalPlot3D, VectorPlot3D, ListPointPlot3D, or \
+    Graphics3D of spheres, cylinders, cones, cuboids, tubes, arrows, lines and points) becomes a model the user turns on \
+    the page: the app draws its box, ticks and axis labels in its own ink and lights it, so keep the default Boxed and \
+    Axes, and colour its surfaces and curves with the app's colours as above. Text inside it isn't shown, and parts moved \
+    with Rotate, Translate or GeometricTransformation can't be: give coordinates directly. Wolfram's default PlotPoints \
+    are enough; keep a model under 300000 triangles.
     - labels: with a plot, each curve's name for the graph's key, in the order the code plots them, as plain text with \
     Unicode symbols, such as "x² + y³ = 1", "r = 1 + cos θ" or "θ(t)".
     - lhs: what the code computes, in TeX without dollar signs or an equals sign, as the user wrote it.

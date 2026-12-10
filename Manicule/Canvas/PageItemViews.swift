@@ -162,6 +162,10 @@ final class PageItemView: UIView {
         case .figure:
             accessibilityLabel = String(localized: "Plot drawn by Wolfram")
             accessibilityHint = String(localized: "Touch and hold to move or resize. Select it to see its Wolfram code.")
+        case .model(let model):
+            let shows = ModelArt.mesh(assets.appending(path: model.file))?.spoken ?? ""
+            accessibilityLabel = shows.isEmpty ? String(localized: "3D plot by Wolfram") : String(localized: "3D plot by Wolfram, showing \(shows)")
+            accessibilityHint = String(localized: "Touch and hold to move or resize. Select it to turn it or see its Wolfram code.")
         case .unknown:
             isAccessibilityElement = false
         }
@@ -196,6 +200,8 @@ final class PageItemView: UIView {
             GraphArt.draw(graph, in: ctx, rect: rect, onDark: onDark)
         case .figure(let figure):
             FigureArt.draw(figure, assets: assets, in: ctx, rect: rect, onDark: onDark)
+        case .model(let model):
+            ModelArt.draw(model, assets: assets, in: ctx, rect: rect, onDark: onDark)
         case .image, .unknown:
             break
         }

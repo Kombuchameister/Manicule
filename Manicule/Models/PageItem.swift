@@ -268,6 +268,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
         case graph(FunctionGraph)
         /// A plot the Wolfram Engine drew, kept as pictures with its code.
         case figure(WolframFigure)
+        /// A 3D plot the Wolfram Engine computed, kept as a model with its code, which the user turns.
+        case model(WolframModel)
         /// Made by a newer version; kept as read and not drawn.
         case unknown
     }
@@ -326,11 +328,16 @@ struct PageItem: Sendable, Hashable, Identifiable {
         return nil
     }
 
+    var model: WolframModel? {
+        if case .model(let model) = content { return model }
+        return nil
+    }
+
     /// The Wolfram Language behind a result, graph or figure the Wolfram Engine computed; it shows the Wolfram flag.
-    var wolframCode: String? { text?.wolframCode ?? graph?.wolframCode ?? figure?.code }
+    var wolframCode: String? { text?.wolframCode ?? graph?.wolframCode ?? figure?.code ?? model?.code }
 
     /// Whether it shows a plot Wolfram computed, which has no left side for the code window.
-    var isWolframPlot: Bool { figure != nil || (graph != nil && graph?.wolframCode != nil) }
+    var isWolframPlot: Bool { figure != nil || model != nil || (graph != nil && graph?.wolframCode != nil) }
 
     /// Study tape lies over the ink; everything else lies under it.
     var isOverInk: Bool { tape != nil }
@@ -478,6 +485,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
             content = FunctionGraph(object: object).map(Content.graph) ?? .unknown
         case ("figure", _, _):
             content = WolframFigure(object: object).map(Content.figure) ?? .unknown
+        case ("model", _, _):
+            content = WolframModel(object: object).map(Content.model) ?? .unknown
         default: content = .unknown
         }
         raw = object
@@ -539,6 +548,8 @@ struct PageItem: Sendable, Hashable, Identifiable {
             graph.write(into: &object)
         case .figure(let figure):
             figure.write(into: &object)
+        case .model(let model):
+            model.write(into: &object)
         case .unknown:
             break
         }

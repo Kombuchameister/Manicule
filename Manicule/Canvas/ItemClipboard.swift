@@ -10,7 +10,7 @@ enum ItemClipboard {
     static var pasteboard: UIPasteboard { InkClipboard.pasteboard }
 
     /// A picture or a Wolfram figure names files in its own notebook's assets, which a copy can't take with it.
-    static func canCopy(_ item: PageItem) -> Bool { item.assetFile == nil && item.figure == nil && item.content != .unknown }
+    static func canCopy(_ item: PageItem) -> Bool { item.assetFile == nil && item.figure == nil && item.model == nil && item.content != .unknown }
 
     @discardableResult
     static func copy(_ item: PageItem) -> Bool {

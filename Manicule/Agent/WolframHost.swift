@@ -27,7 +27,8 @@ enum WolframHost {
     }
 
     /// What one run gave: the result as TeX and as Wolfram Language, and any messages the kernel printed on the way.
-    /// A 2D plot of curves and points comes as `plot` instead, with no TeX; any other 2D plot as `picture`.
+    /// A 2D plot of curves and points comes as `plot` instead, with no TeX; any other 2D plot as `picture`, and a 3D
+    /// plot as `model`.
     struct Result: Equatable, Sendable {
         var tex: String
         var text: String
@@ -35,6 +36,21 @@ enum WolframHost {
         var seconds: Double
         var plot: Plot?
         var picture: Picture?
+        var model: Model? = nil
+
+        /// Whether it is a plot of any kind, which has no TeX and can't go in the panel.
+        var isPlot: Bool { plot != nil || picture != nil || model != nil }
+    }
+
+    /// A 3D plot as the host sent it, kept as JSON in the notebook's assets and read as a `WolframMesh`.
+    struct Model: Equatable, Sendable {
+        var json: Data
+
+        /// Read from the host's answer; nil unless it is a model that can be drawn.
+        init?(_ value: JSONValue?) {
+            guard let value, WolframMesh(value) != nil, let json = try? JSONEncoder().encode(value) else { return nil }
+            self.json = json
+        }
     }
 
     /// A plot Wolfram drew itself, as PDF for light paper and for dark.
@@ -219,15 +235,18 @@ enum WolframHost {
             let error = answer["error"]?.stringValue ?? String(localized: "The Wolfram host refused (status \(status)).")
             throw Failure(message: ([error] + messages).joined(separator: " "), fromCode: status == 200)
         }
-        let plot = Plot(answer["plot"]), picture = Picture(answer["picture"])
+        let plot = Plot(answer["plot"]), picture = Picture(answer["picture"]), model = Model(answer["model"])
         if answer["plot"] != nil, plot == nil {
             throw Failure(message: String(localized: "The Wolfram host sent a plot that couldn't be read."))
         }
         if answer["picture"] != nil, picture == nil {
             throw Failure(message: String(localized: "The Wolfram host sent a picture that couldn't be read."))
         }
+        if answer["model"] != nil, model == nil {
+            throw Failure(message: String(localized: "The Wolfram host sent a 3D plot that couldn't be read."))
+        }
         return Result(tex: answer["tex"]?.stringValue ?? "", text: answer["text"]?.stringValue ?? "", messages: messages,
-                      seconds: answer["seconds"]?.doubleValue ?? 0, plot: plot, picture: picture)
+                      seconds: answer["seconds"]?.doubleValue ?? 0, plot: plot, picture: picture, model: model)
     }
 
     private static func request(_ path: String, timeout: TimeInterval) -> URLRequest? {

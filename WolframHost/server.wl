@@ -7,6 +7,9 @@
        for a 2D plot of curves and points, which the app draws itself
      → {"ok": true,  "picture": {"light": "<base64 PDF>", "dark": "<base64 PDF>"}, "tex": "", ...}
        for any other 2D plot (shading, fills, arrows, colour maps), drawn by Wolfram for light paper and for dark
+     → {"ok": true,  "model": {"x": [x0, x1], "y": [...], "z": [...], "ratios": [1, 1, 0.4], "box": true, "axes": true,
+                               "labels": ["x", "y", ""], "surfaces": [...], "lines": [...], "dots": [...], "solids": [...]}, ...}
+       for a 3D plot, which the app draws as a model the user can turn (see modelOf)
      → {"ok": false, "error": "...", "messages": [...]}
    The request may carry the app's colours, {"code": "...", "style": {"ink": ["#1B2230", "#F7F1E3"],
    "palette": [["#2F4DA0", "#A6BBFF"], ...]}}, each light then dark: a picture's frame and labels take the ink, and
@@ -102,7 +105,8 @@ rounded[points_, {{x0_, x1_}, {y0_, y1_}}] := With[{
 
 plotData[result_] := Module[{g = result /. Legended[shown_, ___] :> shown, primitives, range, groups, curves, aspect},
   Which[
-    !FreeQ[g, _Graphics3D], Return["It is a 3D plot; the app can't show 3D plots yet."],
+    Head[g] === Graphics3D, Return[$model],
+    !FreeQ[g, _Graphics3D], Return["It holds 3D plots inside something else (a row, grid or list); the app shows one 3D plot at a time, so return just one."],
     Head[g] =!= Graphics, Return[$picture]];
   (* Only what is drawn: an Annotation's second part holds the plot's settings, functions among them, not drawing. *)
   primitives = Normal[First[g]] /. Annotation[shown_, ___] :> shown;
@@ -178,6 +182,185 @@ pictureOf[result_, style_] := Module[{g = result /. Legended[shown_, ___] :> sho
       " MB); plot it with fewer points or a coarser mesh.",
     True, <|"light" -> BaseEncode[light], "dark" -> BaseEncode[dark]|>]];
 
+(* A 3D plot as a model the app draws and turns itself: Wolfram's surfaces as triangles with their normals, its lines
+   and points, and its solids (spheres, cylinders, cones, cuboids, tubes, arrows) as what they are, each with the colour
+   Wolfram gave it and, for the app's own palette colours, its dark twin. Coordinates stay the plot's; the app sets them
+   in a box of the plot's proportions, draws the box, ticks and labels in its ink, and lights it. Numbers go as
+   little-endian binary in base64: 32-bit floats, 32-bit indices, and bytes for colours. A string says why it can't. *)
+$model = "model";
+$maxTriangles = 300000;
+$maxModel = 8*^6;
+$styleHeads = $colour | _Opacity | _Directive | _Thickness | _AbsoluteThickness | _FaceForm | _EdgeForm | _Specularity |
+  _Glow | _PointSize | _AbsolutePointSize | _Dashing | _AbsoluteDashing | _Arrowheads | _CapForm | _JoinForm | _Lighting |
+  _Rule | _RuleDelayed;
+
+floats[list_] := If[list === {}, "", BaseEncode[ExportByteArray[N @ Flatten[list], "Real32", ByteOrdering -> -1]]];
+indices[list_] := If[list === {}, "", BaseEncode[ExportByteArray[Flatten[list], "UnsignedInteger32", ByteOrdering -> -1]]];
+bytes[list_] := If[list === {}, "", BaseEncode[ByteArray[Round[255 Clip[N @ Flatten[list], {0, 1}]]]]];
+
+rgb[c_] := Replace[Quiet @ ColorConvert[c, "RGB"], {RGBColor[r_, g_, b_, ___] :> N[{r, g, b}], _ -> None}];
+alpha[c_] := Replace[Quiet @ ColorConvert[c, "RGB"], {RGBColor[_, _, _, a_] :> N[a], _ -> None}];
+
+(* What a style directive changes of what follows it. *)
+restyled[state_, c : $colour] := With[{a = alpha[c]},
+  If[rgb[c] === None, state, Join[state, <|"colour" -> rgb[c]|>, If[a === None, <||>, <|"opacity" -> a|>]]]];
+restyled[state_, Opacity[a_?NumericQ, c___]] := Append[If[{c} === {}, state, restyled[state, c]], "opacity" -> N[a]];
+restyled[state_, Directive[d___]] := Fold[restyled, state, {d}];
+restyled[state_, FaceForm[f_, ___]] := restyled[state, f];
+restyled[state_, Thickness[t_?NumericQ]] := Append[state, "width" -> N[t]];
+restyled[state_, AbsoluteThickness[t_?NumericQ]] := Append[state, "width" -> N[t / 360]];
+restyled[state_, PointSize[t_?NumericQ]] := Append[state, "size" -> N[t]];
+restyled[state_, AbsolutePointSize[t_?NumericQ]] := Append[state, "size" -> N[t / 360]];
+restyled[state_, Arrowheads[s_?NumericQ, ___]] := Append[state, "head" -> N[s]];
+restyled[state_, Arrowheads[{{s_?NumericQ, ___}, ___}, ___]] := Append[state, "head" -> N[s]];
+restyled[state_, _] := state;
+
+(* Every drawn primitive, with the style it is drawn in, sown under its kind. *)
+walked[list_List, state_] := (Fold[If[MatchQ[#2, $styleHeads], restyled[#1, #2], walked[#2, #1]; #1] &, state, list];);
+walked[Style[p_, d___], state_] := walked[p, Fold[restyled, state, {d}]];
+walked[GraphicsComplex[points_, primitives_, options___], state_] := walked[primitives, Join[state, <|
+  "points" -> N[points], "normals" -> Replace[Lookup[Cases[{options}, _Rule], VertexNormals, None], Except[_?(MatrixQ[#, NumericQ] &)] -> None],
+  "vertexColours" -> Replace[Lookup[Cases[{options}, _Rule], VertexColors, None], {
+    c_?(MatrixQ[#, NumericQ] &) :> c[[All, 1 ;; 3]], c_List :> Replace[rgb /@ c, l_ /; MemberQ[l, None] -> None], _ -> None}],
+  "faces" -> !FreeQ[primitives, _Polygon]|>]];
+walked[(GraphicsGroup | Annotation | Tooltip | Mouseover | Hyperlink | StatusArea | PopupWindow | Button | EventHandler)[p_, ___], state_] := walked[p, state];
+walked[Scale[p_, {1, 1, 1} | 1, ___], state_] := walked[p, state];
+walked[(Translate | Rotate | Scale | GeometricTransformation)[___], _] := Sow["moved", "refused"];
+walked[Polygon[p_, ___], state_] := Sow[{state, p}, "polygon"];
+walked[Line[p_, ___], state_] := Sow[{state, p}, "line"];
+walked[Point[p_, ___], state_] := Sow[{state, p}, "point"];
+walked[solid : (_Sphere | _Ball | _Cylinder | _Cone | _Cuboid | _Tube | _Arrow), state_] := Sow[{state, solid}, "solid"];
+walked[Text[___] | Inset[___], _] := Null;
+walked[other_ /; MatchQ[Head[other], Symbol] && MemberQ[{"Graphics3D", "Graphics"}, SymbolName[Head[other]]], _] := Sow["nested", "refused"];
+walked[_, _] := Null;
+
+(* Coordinates of primitives inside a GraphicsComplex are indices into its points. *)
+located[state_, p_] := If[ListQ[state["points"]] && ArrayQ[p, _, IntegerQ], state["points"][[p]], N[p]];
+
+(* A primitive's runs of corners, one or many: inside a GraphicsComplex as indices into its points, else as coordinates. *)
+runsOf[state_, p_] := If[ListQ[state["points"]],
+  If[ArrayQ[p, 1, IntegerQ], {p}, Select[p, ArrayQ[#, 1, IntegerQ] &]],
+  If[MatrixQ[p, NumericQ], {N[p]}, N /@ Select[p, MatrixQ[#, NumericQ] &]]];
+pathsOf[state_, p_] := With[{runs = runsOf[state, p]},
+  Select[If[ListQ[state["points"]], state["points"][[#]] & /@ runs, runs], MatrixQ[#, NumericQ] && Length[First[#]] == 3 &]];
+
+(* Corners joined from the first: Wolfram's plot polygons are convex. *)
+fan[polygons_] := Join @@ (With[{n = Length[First[#]]}, If[n < 3, {}, Join @@ Table[#[[All, {1, i, i + 1}]], {i, 2, n - 1}]]] & /@ GatherBy[polygons, Length]);
+
+darkTwin[colour_, palette_] := If[colour === None, None, rgb[twin[RGBColor @@ colour, palette]]];
+neutral[colour_] := colour =!= None && Max[colour] - Min[colour] < 0.06;
+$wolframGold = {0.880722, 0.611041, 0.142051};
+
+surfacesOf[sown_, palette_] := Module[{groups},
+  groups = GatherBy[sown, {#[[1]]["colour"], #[[1]]["opacity"], Hash[#[[1]]["points"]], #[[1]]["vertexColours"] =!= None} &];
+  Function[group, Module[{state = group[[1, 1]], inComplex = ListQ[group[[1, 1]]["points"]], triangles, used, at, points, normals, colours},
+    If[inComplex,
+      triangles = fan[Join @@ (runsOf[#[[1]], #[[2]]] & /@ group)];
+      used = Union[Flatten[triangles]];
+      at = ConstantArray[0, Length[state["points"]]];
+      at[[used]] = Range[0, Length[used] - 1];
+      points = state["points"][[used]];
+      normals = If[MatrixQ[state["normals"]] && Length[state["normals"]] == Length[state["points"]], state["normals"][[used]], {}];
+      colours = If[MatrixQ[state["vertexColours"]] && Length[state["vertexColours"]] == Length[state["points"]], state["vertexColours"][[used]], {}];
+      triangles = If[triangles === {}, {}, Partition[at[[Flatten[triangles]]], 3]],
+      (* Corners given as coordinates: each polygon its own points. *)
+      With[{polygons = Select[Join @@ (runsOf[#[[1]], #[[2]]] & /@ group), Length[First[#, {}]] == 3 &]},
+        points = Join @@ polygons;
+        triangles = fan[MapThread[Range[#1, #1 + #2 - 1] &, {Most[Prepend[Accumulate[Length /@ polygons], 0]], Length /@ polygons}]];
+        normals = {}; colours = {}]];
+    If[triangles === {}, Nothing,
+      <|"colour" -> Replace[state["colour"], None -> $wolframGold], "dark" -> Replace[darkTwin[state["colour"], palette], None -> $wolframGold],
+        "opacity" -> state["opacity"], "count" -> Length[triangles], "points" -> floats[points], "normals" -> floats[normals],
+        "colours" -> bytes[colours], "triangles" -> indices[triangles]|>]]] /@ groups];
+
+(* Lines as runs of points, grouped by style. A line among a surface's polygons is its mesh. *)
+linesOf[sown_, palette_] := Function[group, Module[{state = group[[1, 1]], paths},
+    paths = Select[Join @@ (pathsOf[#[[1]], #[[2]]] & /@ group), Length[#] >= 2 &];
+    If[paths === {}, Nothing,
+      <|"colour" -> Replace[state["colour"], None -> {0, 0, 0}], "dark" -> Replace[darkTwin[state["colour"], palette], None -> {1, 1, 1}],
+        "opacity" -> state["opacity"], "ink" -> (state["colour"] === None || neutral[state["colour"]]), "mesh" -> TrueQ[state["faces"]],
+        "width" -> state["width"], "counts" -> Length /@ paths, "points" -> floats[Join @@ paths]|>]]] /@
+  GatherBy[sown, {#[[1]]["colour"], #[[1]]["opacity"], TrueQ[#[[1]]["faces"]], #[[1]]["width"]} &];
+
+dotsOf[sown_, palette_] := Function[group, Module[{state = group[[1, 1]], points},
+    points = Join @@ (Function[item, With[{p = located[item[[1]], item[[2]]]}, Which[VectorQ[p, NumericQ], {p}, MatrixQ[p, NumericQ], p, True, {}]]] /@ group);
+    points = Select[points, Length[#] == 3 &];
+    If[points === {}, Nothing,
+      <|"colour" -> Replace[state["colour"], None -> {0, 0, 0}], "dark" -> Replace[darkTwin[state["colour"], palette], None -> {1, 1, 1}],
+        "ink" -> (state["colour"] === None || neutral[state["colour"]]), "size" -> state["size"], "points" -> floats[points]|>]]] /@
+  GatherBy[sown, {#[[1]]["colour"], #[[1]]["size"]} &];
+
+(* A solid as its kind, its points and its radius; -1 for a radius Wolfram leaves to its default. *)
+shapeOf[state_, solid_] := Module[{at = located[state, #] &, kind, points, radius = -1},
+  Replace[solid, {
+    (Sphere | Ball)[] :> (kind = "sphere"; points = {{0, 0, 0}}; radius = 1),
+    (Sphere | Ball)[c_, r_: 1] :> (kind = "sphere"; points = If[VectorQ[at[c], NumericQ], {at[c]}, at[c]]; radius = r),
+    Cylinder[] :> (kind = "cylinder"; points = {{0, 0, -1}, {0, 0, 1}}; radius = 1),
+    Cylinder[e_, r_: 1] :> (kind = "cylinder"; points = at[e]; radius = r),
+    Cone[] :> (kind = "cone"; points = {{0, 0, -1}, {0, 0, 1}}; radius = 1),
+    Cone[e_, r_: 1] :> (kind = "cone"; points = at[e]; radius = r),
+    Cuboid[] :> (kind = "cuboid"; points = {{0, 0, 0}, {1, 1, 1}}),
+    Cuboid[a_] :> (kind = "cuboid"; points = {at[a], at[a] + 1}),
+    Cuboid[a_, b_] :> (kind = "cuboid"; points = {at[a], at[b]}),
+    Arrow[Tube[p_, r_: -1, ___], ___] :> (kind = "arrow"; points = at[p]; radius = r),
+    Arrow[p_, ___] :> (kind = "arrow"; points = at[p]),
+    Tube[p_, r_: -1, ___] :> (kind = "tube"; points = at[p]; radius = r),
+    _ :> (kind = None)}];
+  points = N[points];
+  Which[
+    kind === None || !NumericQ[radius], Nothing,
+    (* Several tubes or arrows in one, or several spheres sharing a radius. *)
+    MemberQ[{"tube", "arrow"}, kind] && ArrayQ[points, 3, NumericQ],
+      Splice[<|"kind" -> kind, "points" -> Flatten[#], "radius" -> N[radius]|> & /@ Select[points, Length[#] >= 2 && Length[First[#]] == 3 &]],
+    kind === "sphere" && MatrixQ[points, NumericQ] && Length[First[points]] == 3,
+      Splice[<|"kind" -> kind, "points" -> #, "radius" -> N[radius]|> & /@ points],
+    MatrixQ[points, NumericQ] && Length[First[points]] == 3 && Length[points] >= 2,
+      <|"kind" -> kind, "points" -> Flatten[points], "radius" -> N[radius]|>,
+    True, Nothing]];
+
+solidsOf[sown_, palette_] := Function[group, With[{state = group[[1, 1]]},
+    With[{shapes = Flatten[{shapeOf[state, #[[2]]] & /@ group}]},
+      If[shapes === {}, Nothing,
+        <|"colour" -> Replace[state["colour"], None -> $wolframGold], "dark" -> Replace[darkTwin[state["colour"], palette], None -> $wolframGold],
+          "opacity" -> state["opacity"], "head" -> state["head"], "shapes" -> shapes|>]]]] /@
+  GatherBy[sown, {#[[1]]["colour"], #[[1]]["opacity"], #[[1]]["head"]} &];
+
+labelText[None] = "";
+labelText[label_] := With[{plain = label //. {Style[s_, ___] :> s, HoldForm[s_] :> s, Spacer[___] -> ""}},
+  Which[StringQ[plain], plain, plain === None, "", True, ToString[Unevaluated[plain], InputForm]]];
+labelsOf[g_] := Module[{labels = Quiet[AxesLabel /. Options[g, AxesLabel]]},
+  Which[
+    ListQ[labels] && Length[labels] == 3, labelText /@ labels,
+    labels === None || labels === AxesLabel, {"", "", ""},
+    True, {"", "", labelText[labels]}]];
+
+modelOf[result_, style_] := Module[{g = result /. Legended[shown_, ___] :> shown, range, ratios, reaped, kinds, model, size, palette = style["palette"],
+    start = <|"colour" -> None, "opacity" -> 1., "width" -> -1, "size" -> -1, "head" -> -1, "points" -> None, "faces" -> False|>},
+  range = Quiet[PlotRange /. AbsoluteOptions[g, PlotRange]];
+  If[!MatrixQ[range, NumericQ] || Dimensions[range] =!= {3, 2}, Return["Wolfram gave the 3D plot no ranges the app can read."]];
+  range = N[range];
+  range = If[#[[2]] - #[[1]] > 10^-12 Max[1, Abs[#[[1]]]], #, #[[1]] + {-0.5, 0.5}] & /@ range;
+  ratios = Quiet[BoxRatios /. AbsoluteOptions[g, BoxRatios]];
+  ratios = If[VectorQ[ratios, NumericQ] && Length[ratios] == 3 && Min[ratios] > 0, N[ratios / Max[ratios]], {1., 1., 0.4}];
+  reaped = Last @ Reap[walked[First[g], start], {"polygon", "line", "point", "solid", "refused"}];
+  kinds = AssociationThread[{"polygon", "line", "point", "solid", "refused"}, If[# === {}, {}, First[#]] & /@ reaped];
+  Which[
+    MemberQ[kinds["refused"], "nested"], Return["It sets one plot inside another, which the app can't show in 3D; return a single plot."],
+    MemberQ[kinds["refused"], "moved"], Return["It moves or turns parts with Translate, Rotate, Scale or GeometricTransformation, which the app can't show yet; give the parts their coordinates directly."],
+    Total[Length /@ Values[KeyDrop[kinds, "refused"]]] == 0, Return["The 3D plot has nothing in it to draw."]];
+  model = <|"x" -> range[[1]], "y" -> range[[2]], "z" -> range[[3]], "ratios" -> ratios,
+    "box" -> TrueQ[Replace[Quiet[Boxed /. AbsoluteOptions[g, Boxed]], Boxed -> True]],
+    "axes" -> MatchQ[Quiet[Axes /. AbsoluteOptions[g, Axes]], True | {True, ___} | {_, True, ___} | {_, _, True}],
+    "labels" -> labelsOf[g],
+    "surfaces" -> surfacesOf[kinds["polygon"], palette], "lines" -> linesOf[kinds["line"], palette],
+    "dots" -> dotsOf[kinds["point"], palette], "solids" -> solidsOf[kinds["solid"], palette]|>;
+  Which[
+    Total[Lookup[model["surfaces"], "count", 0]] > $maxTriangles,
+      "The 3D plot has more than " <> ToString[$maxTriangles] <> " triangles; plot it with fewer PlotPoints or MaxRecursion.",
+    (size = Total[StringLength /@ Cases[model, _String, Infinity]]) > $maxModel,
+      "The 3D plot is too large to send (" <> ToString[Round[size / 10^6, 0.1]] <> " MB); plot it with fewer points.",
+    True, model]];
+
 run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, data, result, answer, start},
   answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm},
     (* Syntax is checked on its own: a name the host itself uses, such as m or p, makes ToExpression warn that it is in
@@ -216,6 +399,13 @@ run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module
                   <|"ok" -> True, "plot" -> plot, "tex" -> "", "text" -> clip[ToString[Head[result]], 100],
                     "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
                     "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>,
+                plot === $model,
+                  With[{model = modelOf[result, style]},
+                    If[AssociationQ[model],
+                      <|"ok" -> True, "model" -> model, "tex" -> "", "text" -> clip[ToString[Head[result]], 100],
+                        "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
+                        "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>,
+                      <|"ok" -> False, "error" -> "The 3D plot can't be shown: " <> model, "messages" -> {}|>]],
                 plot === $picture,
                   With[{picture = pictureOf[result, style]},
                     If[AssociationQ[picture],
@@ -264,8 +454,11 @@ handle[socket_, request_ByteArray] := Module[{text, split, lines, method, path, 
         $lastActive = AbsoluteTime[];
         log["run: ", clip[StringReplace[code, "\n" -> " "], 120]];
         answer = run[code, styleOf[body]];
-        log[If[answer["ok"], "  -> " <> clip[answer["text"], 120] <> If[KeyExistsQ[answer, "picture"], " (picture, " <>
-          ToString[Round[(StringLength[answer["picture"]["light"]] + StringLength[answer["picture"]["dark"]]) / 1024]] <> " KB)", ""],
+        log[If[answer["ok"], "  -> " <> clip[answer["text"], 120] <> Which[
+            KeyExistsQ[answer, "picture"], " (picture, " <>
+              ToString[Round[(StringLength[answer["picture"]["light"]] + StringLength[answer["picture"]["dark"]]) / 1024]] <> " KB)",
+            KeyExistsQ[answer, "model"], " (3D model, " <> ToString[Round[Total[StringLength /@ Cases[answer["model"], _String, Infinity]] / 1024]] <> " KB)",
+            True, ""],
           "  x " <> answer["error"]]];
         respond[socket, 200, answer]],
     True,
