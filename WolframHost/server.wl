@@ -55,9 +55,18 @@ respond[socket_, status_Integer, answer_Association] := Module[{body, head},
   head = "HTTP/1.1 " <> ToString[status] <> " " <> reason[status] <> "\r\nContent-Type: application/json; charset=utf-8\r\n" <>
     "Content-Length: " <> ToString[Length[body]] <> "\r\nConnection: close\r\n\r\n";
   Quiet[BinaryWrite[socket, Join[StringToByteArray[head, "ISO8859-1"], body]]];
-  Quiet[Close[socket]];
+  (* Closed later, not now: closing at once threw away whatever of a large answer (a picture of a megabyte or more)
+     hadn't gone out yet, about one time in two, and the app waited for the rest until it gave up. The app closes the
+     connection itself once it has read Content-Length bytes; this only clears up after one that never does. *)
+  $closing[socket] = AbsoluteTime[];
   $pending = KeyDrop[$pending, Key[socket]];
 ];
+
+$closing = <||>;
+$closeAfter = 120;
+closeFinished[] := With[{due = Keys @ Select[$closing, AbsoluteTime[] - # > $closeAfter &]},
+  Scan[Quiet[Close[#]] &, due];
+  $closing = KeyDrop[$closing, due]];
 
 symbolNames[held_] := DeleteDuplicates @ Cases[held, s_Symbol :> SymbolName[Unevaluated[s]], {0, Infinity}, Heads -> True];
 
@@ -281,7 +290,7 @@ listener = SocketListen[$address, received, HandlerFunctionsKeys -> {"SourceSock
 If[Head[listener] =!= SocketListener, log["Couldn't listen on ", $address]; Exit[1]];
 log["Manicule's Wolfram host is listening on ", $address, " (", $Version, ")"];
 $stopping = False;
-While[!$stopping && AbsoluteTime[] - $lastActive < 60 $idleMinutes, Pause[0.1]];
+While[!$stopping && AbsoluteTime[] - $lastActive < 60 $idleMinutes, Pause[0.1]; closeFinished[]];
 If[!$stopping, log["No runs for ", $idleMinutes, " minutes: stopping."]];
 (* Lets the answer to a stop request go out, and closes the listener before the kernel goes. *)
 Pause[0.3];
