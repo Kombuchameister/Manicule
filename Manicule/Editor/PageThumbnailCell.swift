@@ -135,21 +135,14 @@ extension NotebookDocument {
     /// The page as it is drawn: with the parts of other pages' items that reach onto it.
     func shown(_ page: NotebookPage) -> NotebookPage { PageReach.shown(page, in: pages) }
 
-    /// Thumbnail reflecting unsaved ink when the page is in memory, otherwise the cached saved one. What reaches onto
-    /// it from the pages beside it, items and ink, shows on it too.
+    /// Thumbnail reflecting unsaved ink when the page is in memory, otherwise the cached saved one. Items of the pages
+    /// beside it that reach onto it show on it too.
     func thumbnail(for page: NotebookPage, night: Bool = false) async -> UIImage? {
-        let pages = pages
-        guard let index = pages.firstIndex(where: { $0.id == page.id }) else {
-            return await PageThumbnailer.thumbnail(package: package, page: page, night: night)
+        let page = shown(page)
+        if hasUnsavedInk(page.id), let ink = loadedInk(page.id) {
+            let assets = package.assetsDirectory
+            return await Task.detached(priority: .utility) { PageThumbnailer.render(page: page, ink: ink, assets: assets, night: night) }.value
         }
-        let frames = PageReach.frames(pages)
-        let near = PageReach.inkNeighbours(of: index, in: pages, frames: frames).map { pages[$0].id }
-        guard hasUnsavedInk(page.id) || near.contains(where: hasUnsavedInk) else {
-            return await PageThumbnailer.thumbnail(package: package, page: page, in: pages, night: night)
-        }
-        let shown = PageReach.shown(page, in: pages, frames: frames)
-        let drawn = await shownInk(of: page)
-        let assets = package.assetsDirectory
-        return await Task.detached(priority: .utility) { PageThumbnailer.render(page: shown, ink: drawn, assets: assets, night: night) }.value
+        return await PageThumbnailer.thumbnail(package: package, page: page, night: night)
     }
 }

@@ -45,9 +45,6 @@ final class NotebookDocument {
     @ObservationIgnored weak var recorder: NotebookRecorder?
     /// Called after any change to the page list or a page's appearance, including undo and redo.
     @ObservationIgnored var onStructureChange: (() -> Void)?
-    /// Called when a page's ink in memory changes or is read: a stroke, an undo, a load. Pages beside it may show
-    /// some of it.
-    @ObservationIgnored var onInkChange: ((UUID) -> Void)?
     /// Called after a save that changed what the library shows while the notebook is open (title, pages,
     /// cover, favourite, trash, folder, tags). Ink-only saves skip it; closing the editor indexes everything.
     @ObservationIgnored var onSaved: ((NotebookManifest) -> Void)?
@@ -254,8 +251,6 @@ final class NotebookDocument {
                 manifestVersion += 1
                 scheduleSave()
             }
-            // Ink saved before pages kept this is looked over once it is read.
-            if let index = index(of: pageID), noteInkReach(loaded, at: index) { scheduleSave() }
         case .quarantined(let file):
             damagedPages.insert(pageID)
             let message = index(of: pageID).map { String(localized: "The ink on page \($0 + 1) couldn't be read. The original file was kept as \(file), and the page starts empty.") }
@@ -268,19 +263,7 @@ final class NotebookDocument {
         }
         inks[pageID] = Ink(drawing: drawing)
         touch(pageID)
-        onInkChange?(pageID)
         return drawing
-    }
-
-    /// Keeps on the page whether its ink reaches onto the pages beside it, for their thumbnails. True when that changed.
-    @discardableResult
-    private func noteInkReach(_ drawing: PKDrawing, at index: Int) -> Bool {
-        let page = manifest.pages[index]
-        let reach = page.isBoard ? nil : PageReach.inkReach(of: drawing, pageSize: page.size)
-        guard reach != page.inkReach else { return false }
-        manifest.pages[index].inkReach = reach
-        manifestVersion += 1
-        return true
     }
 
     private func touch(_ pageID: UUID) {
@@ -313,7 +296,6 @@ final class NotebookDocument {
         ink.version &+= 1
         inks[pageID] = ink
         touch(pageID)
-        onInkChange?(pageID)
     }
 
     /// Ink edits date the notebook when they're saved, without touching the observed manifest on every stroke.
@@ -841,11 +823,9 @@ final class NotebookDocument {
     func makePendingSave() -> PendingSave {
         var versions: [UUID: Int] = [:]
         var dirtyInk: [UUID: PKDrawing] = [:]
-        for (pageID, ink) in inks where ink.isDirty {
-            guard let index = index(of: pageID) else { continue }
+        for (pageID, ink) in inks where ink.isDirty && index(of: pageID) != nil {
             dirtyInk[pageID] = ink.drawing
             versions[pageID] = ink.version
-            noteInkReach(ink.drawing, at: index)
         }
         var snapshot = manifest
         if let inkModifiedAt { snapshot.modifiedAt = max(snapshot.modifiedAt, inkModifiedAt) }

@@ -48,18 +48,12 @@ enum PageReach {
     /// `page` as it is drawn alone, in a thumbnail or an export: its own items over the parts of other pages' items
     /// that reach onto it, where it stands in `pages`. A page that isn't among them is drawn as it is. For drawing
     /// only; never saved.
-    ///
-    /// Ink reaching onto it from the pages beside it is drawn from their ink (`shownInk`); the copy carries what their
-    /// saved ink is known to reach (`reachingInk`), so its thumbnail is drawn again when that changes.
     static func shown(_ page: NotebookPage, in pages: [NotebookPage], frames: [CGRect]? = nil) -> NotebookPage {
         guard let index = pages.firstIndex(where: { $0.id == page.id }) else { return page }
-        let frames = frames ?? Self.frames(pages)
         let visitors = visitors(onto: index, in: pages, frames: frames)
-        let inking = inkNeighbours(of: index, in: pages, frames: frames, marked: true)
-        guard !visitors.isEmpty || !inking.isEmpty else { return page }
+        guard !visitors.isEmpty else { return page }
         var shown = page
-        if !visitors.isEmpty { shown.items = visitors.map(\.item) + page.items }
-        if !inking.isEmpty { shown.reachingInk = inking.map { "\(pages[$0].id.uuidString.prefix(8))\(pages[$0].inkReach ?? "")" }.joined(separator: "|") }
+        shown.items = visitors.map(\.item) + page.items
         return shown
     }
 
@@ -70,7 +64,7 @@ enum PageReach {
     }
 
     /// The gap between two frames, up and down or across, and zero where they touch or overlap.
-    static func distance(between a: CGRect, and b: CGRect) -> CGFloat {
+    private static func distance(between a: CGRect, and b: CGRect) -> CGFloat {
         let dy = max(0, a.minY - b.maxY, b.minY - a.maxY), dx = max(0, a.minX - b.maxX, b.minX - a.maxX)
         return max(dx, dy)
     }

@@ -86,9 +86,7 @@ struct NotebookPage: Sendable, Hashable, Identifiable {
         let styled = extra["items"]?.arrayValue?.contains { item in
             item["kind"]?.stringValue == "text" && ["face", "italic", "underline", "list", "highlight"].contains { item[$0] != nil }
         } == true
-        // Only a copy drawn with ink reaching onto it from the pages beside it has this.
-        let reachKey = reachingInk.map { "|r:" + $0 } ?? ""
-        let hash = fnv1a("\(backgroundKey)|\(paperColorRaw)|\(Int(size.width))x\(Int(size.height))\(dayKey)\(spacingKey)\(itemsKey)\(styled ? "|styled" : "")\(reachKey)")
+        let hash = fnv1a("\(backgroundKey)|\(paperColorRaw)|\(Int(size.width))x\(Int(size.height))\(dayKey)\(spacingKey)\(itemsKey)\(styled ? "|styled" : "")")
         return String(hash, radix: 16).prefix(8).description
     }
 }

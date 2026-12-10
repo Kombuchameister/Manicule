@@ -109,7 +109,7 @@ final class PageCanvasView: PKCanvasView {
         under.layer.compositingFilter = overrideUserInterfaceStyle == .dark ? nil : "multiplyBlendMode"
         guard let wash, wash.onDark != (overrideUserInterfaceStyle == .dark) else { return }
         wash.onDark = overrideUserInterfaceStyle == .dark
-        if hides { wash.show(laid.strokes) }
+        if hides { wash.show(ink.strokes) }
     }
 
     /// The lowest of the views that show this page's ink. What lies under the ink goes below it.
@@ -162,7 +162,7 @@ final class PageCanvasView: PKCanvasView {
         isRulerActive = ruler && !drawsUnder
         ground?.isRulerActive = ruler && drawsUnder
         guard lay != self.lay, ground != nil else { return }
-        let ink = laid
+        let ink = ink
         self.lay = lay
         put(ink, handingOver: true)
         veilAtRest()
@@ -173,9 +173,8 @@ final class PageCanvasView: PKCanvasView {
     /// Whether a stroke is being drawn or rubbed out.
     var isInUse: Bool { both.contains { [.began, .changed].contains($0.drawingGestureRecognizer.state) } }
 
-    /// All the ink laid on the two canvases, in the order the page keeps it: the page's own and the ink of the pages
-    /// beside it that lies near it (`guests`).
-    private var laid: PKDrawing {
+    /// All the page's ink, from both canvases, in the order the page keeps it.
+    var ink: PKDrawing {
         get {
             guard let ground else { return withHeld(drawing) }
             if let whole { return whole }
@@ -201,97 +200,7 @@ final class PageCanvasView: PKCanvasView {
             whole = merged
             return merged
         }
-    }
-
-    /// The page's own ink, in the order the page keeps it. Given ink, the canvas lays it over the guests.
-    var ink: PKDrawing {
-        get {
-            let all = laid
-            guard !guestKeys.isEmpty else { return all }
-            return PKDrawing(strokes: all.strokes.filter { !guestKeys.contains(StrokeKey($0)) })
-        }
-        set {
-            let own = Set(newValue.strokes.map(StrokeKey.init))
-            if guests.contains(where: { own.contains(StrokeKey($0)) }) { keepGuests(guests.filter { !own.contains(StrokeKey($0)) }) }
-            put(guests.isEmpty ? newValue : PKDrawing(strokes: guests + newValue.strokes), handingOver: false)
-        }
-    }
-
-    // MARK: Ink of the pages beside this one
-
-    /// What tells the strokes of one moment from those of another: when the stroke was begun and its seed. What an
-    /// eraser leaves of a stroke, and a stroke the lasso moves, keep both.
-    struct StrokeKey: Hashable {
-        let date: Date
-        let seed: UInt32
-
-        init(_ stroke: PKStroke) {
-            date = stroke.path.creationDate
-            seed = stroke.randomSeed
-        }
-    }
-
-    /// Where a stroke lies and how, to tell whether it was changed.
-    private struct StrokePrint: Hashable {
-        let key: StrokeKey
-        let parts: [CGFloat]
-
-        init(_ stroke: PKStroke) {
-            key = StrokeKey(stroke)
-            let path = stroke.path, t = stroke.transform, mask = stroke.mask?.bounds ?? .null
-            var parts: [CGFloat] = [CGFloat(path.count), t.a, t.b, t.c, t.d, t.tx, t.ty]
-            for point in [path.first, path.last].compactMap({ $0 }) { parts += [point.location.x, point.location.y] }
-            parts += mask.isNull ? [-1] : [mask.minX, mask.minY, mask.width, mask.height]
-            self.parts = parts
-        }
-    }
-
-    /// The ink of the pages beside this one that lies on it or near its edge (see `PageReach.nearInk`), in this page's
-    /// points, as it was laid. It lies under the page's own ink: what runs onto the page shows on it, and an eraser or
-    /// PencilKit's lasso here takes it as it takes the page's own. Each stroke's page and shift are in `guestOrigins`.
-    private(set) var guests: [PKStroke] = []
-    private var guestKeys: Set<StrokeKey> = []
-    private(set) var guestOrigins: [StrokeKey: (page: UUID, shift: CGVector)] = [:]
-
-    private func keepGuests(_ strokes: [PKStroke]) {
-        guests = strokes
-        guestKeys = Set(strokes.map(StrokeKey.init))
-        guestOrigins = guestOrigins.filter { guestKeys.contains($0.key) }
-    }
-
-    /// The guests as the canvas has them now, after an eraser or the lasso.
-    var guestStrokes: [PKStroke] { guestKeys.isEmpty ? [] : laid.strokes.filter { guestKeys.contains(StrokeKey($0)) } }
-
-    /// Whether PencilKit changed any guest since it was laid.
-    var guestsChanged: Bool { !guestKeys.isEmpty && Self.prints(guestStrokes) != Self.prints(guests) }
-
-    private static func prints(_ strokes: [PKStroke]) -> [StrokePrint: Int] {
-        strokes.reduce(into: [:]) { $0[StrokePrint($1), default: 0] += 1 }
-    }
-
-    /// Lays the ink of the pages beside this one. Nothing is laid again when it lies as the canvas has it. A stroke
-    /// that has the page's own stroke's moment is left out, so the page never takes its own ink for another's.
-    func setGuests(_ near: [PageReach.NearInk]) {
-        let own = ink
-        let ownKeys = Set(own.strokes.map(StrokeKey.init))
-        var strokes: [PKStroke] = [], origins: [StrokeKey: (page: UUID, shift: CGVector)] = [:]
-        for part in near {
-            for stroke in part.strokes where !ownKeys.contains(StrokeKey(stroke)) {
-                strokes.append(stroke)
-                origins[StrokeKey(stroke)] = (part.page, part.shift)
-            }
-        }
-        guestOrigins = origins
-        let print = Self.prints(strokes)
-        guard print != Self.prints(guests) || print != Self.prints(guestStrokes) else { return }
-        keepGuests(strokes)
-        guestOrigins = origins
-        put(strokes.isEmpty ? own : PKDrawing(strokes: strokes + own.strokes), handingOver: false)
-    }
-
-    /// The guests as they are now are taken as laid: what changed of them has gone back to their own pages.
-    func acceptGuests() {
-        guests = guestStrokes
+        set { put(newValue, handingOver: false) }
     }
 
     // MARK: Strokes held reshaped
@@ -451,7 +360,7 @@ final class PageCanvasView: PKCanvasView {
         }
         isLaying = false
         CATransaction.withoutActions {
-            layWash(laid.strokes)
+            layWash(ink.strokes)
             veilAtRest()
         }
     }
@@ -584,7 +493,7 @@ final class PageCanvasView: PKCanvasView {
         let drawn = one ? strokes.last.flatMap { draws($0) ? $0 : nil } : nil
         // In one transaction, or a frame could show the stroke twice.
         CATransaction.withoutActions {
-            if let drawn, let wash { wash.add(drawn) } else { layWash(laid.strokes) }
+            if let drawn, let wash { wash.add(drawn) } else { layWash(ink.strokes) }
             veilAtRest()
         }
         if let drawn {
@@ -604,7 +513,7 @@ final class PageCanvasView: PKCanvasView {
     private func turnEven() {
         guard let ground else { return }
         turning = nil
-        let ink = laid
+        let ink = ink
         guard ground.drawing.strokes.contains(where: { $0.ink.inkType == .marker }) else { return put(ink, handingOver: false) }
         if evens {
             turning = .on
@@ -622,7 +531,7 @@ final class PageCanvasView: PKCanvasView {
     private func finishTurningOn() {
         guard turning == .on, let ground else { return }
         turning = nil
-        put(laid, handingOver: false)
+        put(ink, handingOver: false)
         layAfresh(ground.drawing.strokes)
     }
 
@@ -666,7 +575,7 @@ final class PageCanvasView: PKCanvasView {
     private func rest() {
         guard let ground, ground.drawingGestureRecognizer.state == .possible else { return }
         CATransaction.withoutActions {
-            if rubbed != nil, hides { layWash(laid.strokes) }
+            if rubbed != nil, hides { layWash(ink.strokes) }
             veilAtRest()
         }
         rubbed = nil
@@ -889,26 +798,6 @@ final class PageSlotView: UIView {
     /// is put away until it is let go.
     var hiddenVisitor: UUID? {
         didSet { for (id, view) in visitorViews { view.isHidden = id == hiddenVisitor } }
-    }
-    /// A stroke being drawn on the page beside this one, where it runs onto this page, over this page's ink. It goes
-    /// once the stroke has landed and this page's canvas holds it (see `PageCanvasView.guests`).
-    private(set) var strokeMirror: UIImageView?
-
-    /// Shows `image` over `rect` of the slot as the part of a stroke being drawn on another page that runs onto this
-    /// one, or takes it away.
-    func showStrokeMirror(_ image: UIImage?, in rect: CGRect) {
-        guard let image else {
-            strokeMirror?.removeFromSuperview()
-            strokeMirror = nil
-            return
-        }
-        let view = strokeMirror ?? UIImageView()
-        view.isUserInteractionEnabled = false
-        view.isAccessibilityElement = false
-        view.image = image
-        view.frame = rect
-        strokeMirror = view
-        if let canvas, canvas.superview === self { insertSubview(view, aboveSubview: canvas) } else { addSubview(view) }
     }
 
     /// Pictures, stickers, text and links sit above the paper and below the canvas, back to front. Study tape sits

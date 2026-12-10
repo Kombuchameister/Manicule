@@ -453,11 +453,7 @@ actor NotebookPackage {
     /// rebuilt, since the files may be all that's left of what the damaged copy listed.
     func collectGarbage(keeping manifest: NotebookManifest) {
         let fileManager = FileManager.default
-        // A page's thumbnail shows what reaches onto it from the pages beside it, and is named for that too.
-        let frames = PageReach.frames(manifest.pages)
-        let currentThumbs = Set(manifest.pages.flatMap { page in
-            [page, PageReach.shown(page, in: manifest.pages, frames: frames)].flatMap { PageThumbnailer.keys(for: $0).map { thumbURL(page.id, key: $0).lastPathComponent } }
-        })
+        let currentThumbs = Set(manifest.pages.flatMap { page in PageThumbnailer.keys(for: page).map { thumbURL(page.id, key: $0).lastPathComponent } })
         for file in (try? fileManager.contentsOfDirectory(at: thumbsDirectory, includingPropertiesForKeys: nil)) ?? []
         where !currentThumbs.contains(file.lastPathComponent) {
             try? fileManager.removeItem(at: file)

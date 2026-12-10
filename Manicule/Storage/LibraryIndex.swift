@@ -127,8 +127,7 @@ extension NotebookRecord {
         set(\.coverSeed, Int(manifest.cover.seed))
         set(\.firstPageID, first?.id)
         set(\.firstPageInkHash, first?.inkHash)
-        // Named for what reaches onto it from the page below, as its thumbnail is (see `PageThumbnailer.thumbnail`).
-        set(\.firstPageThumbKey, first.map { PageReach.shown($0, in: manifest.pages).thumbnailKey })
+        set(\.firstPageThumbKey, first?.thumbnailKey)
         let firstIsPDF: Bool = if case .pdf = first?.background { true } else { false }
         set(\.firstPageIsPDF, firstIsPDF)
         set(\.isReadOnly, manifest.isNewerThanSupported)

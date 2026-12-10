@@ -16,6 +16,7 @@ Manicule began as a fork of [OwlLuna](https://github.com/owaisazmal/OwlLuna) aft
 
 ### Changed
 
+- Pages in a stack meet with no gap, as in Notability: the hairline round each marks where it ends. A selected item drags freely up and down, past its page's edge, and lands on the page its middle is over when let go; undo puts it back on its page. An item over the line between two pages is drawn whole on both, in the editor, thumbnails, exports and what the assistant sees, and can be picked up from either. Handwriting doesn't cross yet: a stroke written over the line is cut off at the page's edge.
 - The app is called Manicule now, with its own bundle identifier, file types (`.manicule` notebooks, `.maniculebackup` backups), keychain entries, icon and launch screen. It installs beside OwlLuna rather than over it, and starts with an empty library: AI keys have to be entered again.
 - Settings › About › Privacy opens the privacy section of the README, which says what the assistant sends to an AI provider. The Privacy Policy and Support pages of OwlLuna's website are gone, with the website.
 - Add › Page at End, and the Add Page card under the last page on an iPhone, add a page like the last page with paper: same ruling, colour and size, passing over PDF pages and whiteboards. Before, they used the notebook's own paper. When no page has paper, they still do.
