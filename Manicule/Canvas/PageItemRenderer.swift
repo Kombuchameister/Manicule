@@ -39,6 +39,8 @@ enum PageItemRenderer {
                 FigureArt.draw(figure, assets: assets, in: ctx, rect: rect, onDark: onDark)
             case .model(let model):
                 ModelArt.draw(model, assets: assets, in: ctx, rect: rect, onDark: onDark)
+            case .check(let check):
+                CheckBadgeArt.draw(check, stale: false, in: ctx, rect: rect, onDark: onDark)
             case .unknown:
                 break
             }

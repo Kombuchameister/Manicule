@@ -681,6 +681,46 @@ final class NotebookDocument {
         structureChanged()
     }
 
+    /// Effective enabled assumptions for `pageID` (notebook-wide + page-scoped).
+    func effectiveAssumptions(forPage pageID: UUID?) -> [MathAssumption] {
+        let page = pageID.flatMap { id in pages.first { $0.id == id }?.assumptions } ?? []
+        return MathAssumptions.effective(notebook: manifest.assumptions, page: page)
+    }
+
+    /// Sets the notebook-wide assumptions as one undo step.
+    func setNotebookAssumptions(_ list: [MathAssumption], actionName: String = String(localized: "Edit Notebook Assumptions")) {
+        guard !isReadOnly else { return }
+        let merged = MathAssumptions.merged(list)
+        let before = manifest.assumptions
+        guard before != merged else { return }
+        manifest.assumptions = merged
+        structureChanged()
+        undoManager.registerUndo(withTarget: self) { $0.setNotebookAssumptions(before, actionName: actionName) }
+        undoManager.setActionName(actionName)
+    }
+
+    /// Sets the page-scoped assumptions for `pageID` as one undo step.
+    func setPageAssumptions(_ list: [MathAssumption], forPage pageID: UUID, actionName: String = String(localized: "Edit Page Assumptions")) {
+        let merged = MathAssumptions.merged(list)
+        guard let index = index(of: pageID), pages[index].assumptions != merged else { return }
+        updatePage(pageID, actionName: actionName) { $0.assumptions = merged }
+    }
+
+    /// Appends new assumptions to either the page or the notebook as one undo step.
+    func addAssumptions(_ incoming: [MathAssumption], scope: AssumptionScope, pageID: UUID?) {
+        guard !incoming.isEmpty else { return }
+        switch scope {
+        case .notebook:
+            setNotebookAssumptions(manifest.assumptions + incoming)
+        case .page:
+            guard let pageID, let index = index(of: pageID) else {
+                setNotebookAssumptions(manifest.assumptions + incoming)
+                return
+            }
+            setPageAssumptions(pages[index].assumptions + incoming, forPage: pageID)
+        }
+    }
+
     /// Favourite, lock, tag, trash and folder changes made from the library while this notebook is open. They are
     /// stamped, not dated: see `LibraryState.changedAt`.
     func updateLibraryState(_ change: (inout LibraryState) -> Void) {

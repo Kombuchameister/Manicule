@@ -212,6 +212,17 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         }
         return guarded
     }()
+    private lazy var checkBadgeTap = UITapGestureRecognizer(target: self, action: #selector(tappedCheckBadge))
+    /// The Pencil set down on a derivation check badge lifts its ink at once, so tapping it leaves no dot.
+    private lazy var checkBadgeGuard: TouchDownGuard = {
+        let guarded = TouchDownGuard()
+        guarded.touchedDown = { [weak self] touch in
+            guard let self, self.replay == nil, self.textOverlay == nil,
+                  let hit = self.checkBadge(at: touch.location(in: self.scrollView)) else { return }
+            self.dropDot(onPage: hit.pageID)
+        }
+        return guarded
+    }()
     private lazy var fingerTaps: [(tap: FingerTap, recognizer: UITapGestureRecognizer)] = FingerTap.allCases.map { tap in
         let recognizer = UITapGestureRecognizer(target: self, action: #selector(fingersTapped))
         recognizer.numberOfTapsRequired = tap.taps
@@ -388,13 +399,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         }
         itemTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         itemHold.minimumPressDuration = 0.45
-        for recognizer in [itemTap, itemHold, strokeHold, tapeTap, wolframTap] {
+        for recognizer in [itemTap, itemHold, strokeHold, tapeTap, wolframTap, checkBadgeTap] {
             recognizer.cancelsTouchesInView = false
             recognizer.delaysTouchesEnded = false
             recognizer.delegate = self
             scrollView.addGestureRecognizer(recognizer)
         }
         scrollView.addGestureRecognizer(wolframFlagGuard)
+        scrollView.addGestureRecognizer(checkBadgeGuard)
         strokeHold.onTouchDown = { [weak self] in self?.session.onTouchDown?() }
         strokeHold.fingersDraw = { [weak self] in self?.effectivePolicy == .anyInput }
         strokeHold.onPencilDown = { FingerDrawHint.pencilTouched() }
@@ -1564,6 +1576,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let snapped = typing || canvas === zoomCanvas ? nil : shape(of: drawn, on: canvas, rest: rest)
         if !typing, snapped == nil { smooth(drawn, on: canvas) }
         document.canvasDidChangeInk(id, to: canvas.ink)
+        refreshCheckBadges(on: [id])
         mirrorInk(from: canvas, pageID: id)
         tidyAtRest(canvas)
         let straighten = { [weak self, weak canvas] in
@@ -1614,6 +1627,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
                 }
             }
             document.canvasDidChangeInk(id, to: pageDrawing)
+            refreshCheckBadges(on: [id])
             mirrorInkToZoom(pageID: id, drawing: pageDrawing)
             tidyAtRest(canvas)
             // Notability-style continuous flow: append a blank page silently when writing nears the foot of the last page.
@@ -1642,12 +1656,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         guard !validChanges.isEmpty else { return }
         if validChanges.count == 1, let (id, drawing) = validChanges.first {
             document.canvasDidChangeInk(id, to: drawing)
+            refreshCheckBadges(on: [id])
             mirrorInkToZoom(pageID: id, drawing: drawing)
         } else {
             isCommittingInk = true
             let actionName = canvas.tool is PKEraserTool ? String(localized: "Erase") : String(localized: "Ink")
             document.updateInk(validChanges, actionName: actionName)
             isCommittingInk = false
+            refreshCheckBadges(on: validChanges.keys)
             for (id, drawing) in validChanges { mirrorInkToZoom(pageID: id, drawing: drawing) }
         }
         tidyAtRest(canvas)
@@ -1830,6 +1846,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             let id = added.pageID
             let pageDrawing = PKDrawing(strokes: (loaded[id]?.strokes ?? []) + [added.localStroke])
             document.canvasDidChangeInk(id, to: pageDrawing)
+            refreshCheckBadges(on: [id])
             mirrorInkToZoom(pageID: id, drawing: pageDrawing)
             let stack = outline.map { CGPoint(x: $0.x, y: $0.y + originY) }
             replaceStackLastStroke(added.localStroke, with: nil, on: canvas, pageID: id, actionName: String(localized: "Circle to Select")) { [weak self] in
@@ -2082,6 +2099,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     func document(_ document: NotebookDocument, didReplaceInkOf pageID: UUID) {
         if !isMovingInk, !inkSelection.isEmpty { inkWasReplaced(onPage: pageID) }
+        refreshCheckBadges(on: [pageID])
         guard let ink = document.loadedInk(pageID) else { return }
         replayPages[pageID] = nil
         if zoomWindow?.pageID == pageID, let zoomCanvas { showZoomInk(ink, in: zoomCanvas) }
@@ -2137,7 +2155,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     private func syncItems(in slot: PageSlotView) {
-        slot.syncItems(assets: document.package.assetsDirectory, scale: bakedScale, links: linkTitles, lifted: session.liftedTapes) { [weak self, weak slot] itemID in
+        slot.syncItems(assets: document.package.assetsDirectory, scale: bakedScale, links: linkTitles, lifted: session.liftedTapes,
+                       drawing: document.loadedInk(slot.page.id)) { [weak self, weak slot] itemID in
             guard let self, let slot else { return }
             self.activate(ItemSelection(pageID: slot.page.id, itemID: itemID))
         }
@@ -2183,12 +2202,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         slots[selection.pageID]?.page.items.first { $0.id == selection.itemID }
     }
 
-    /// What VoiceOver's double tap does: a link opens its page, tape lifts, anything else is picked up.
+    /// What VoiceOver's double tap does: a link opens its page, tape lifts, a check badge opens its sheet, anything else is picked up.
     private func activate(_ selection: ItemSelection) {
         if let link = item(selection)?.link {
             session.follow(link, from: selection.pageID)
         } else if item(selection)?.tape != nil {
             if replay == nil, !isSelectingInk { session.toggleTape(selection.itemID) }
+        } else if item(selection)?.check != nil {
+            if replay == nil, !isSelectingInk { session.checkToShow = selection }
         } else if !isLocked, !document.isReadOnly {
             select(selection)
         }
@@ -2413,6 +2434,33 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         session.wolframCodeToShow = source
     }
 
+    // MARK: Derivation checks
+
+    private func checkBadge(at point: CGPoint) -> ItemSelection? {
+        guard bakedScale > 0 else { return nil }
+        let local = contentView.convert(point, from: scrollView)
+        for slot in slots.values where slot.card == nil && slot.frame.insetBy(dx: -12, dy: -12).contains(local) {
+            let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
+            for (item, selection) in shownItems(in: slot).reversed() where item.check != nil {
+                if item.contains(onPage, slop: 8) { return selection }
+            }
+        }
+        return nil
+    }
+
+    @objc private func tappedCheckBadge(_ gesture: UITapGestureRecognizer) {
+        guard let selection = checkBadge(at: gesture.location(in: scrollView)) else { return }
+        session.checkToShow = selection
+    }
+
+    private func refreshCheckBadges(on pageIDs: some Sequence<UUID>) {
+        for id in pageIDs {
+            guard let slot = slots[id], slot.card == nil,
+                  slot.page.items.contains(where: { $0.check != nil }) else { continue }
+            slot.refreshCheckStaleness(drawing: document.loadedInk(id), links: linkTitles, lifted: session.liftedTapes)
+        }
+    }
+
     // MARK: Study tape
 
     /// A tap on tape, with a finger or the Pencil, lifts it or puts it back. Nothing is saved: lifting is for looking.
@@ -2439,6 +2487,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if gestureRecognizer === wolframTap {
             return replay == nil && !isSelectingInk && textOverlay == nil && wolframCode(at: gestureRecognizer.location(in: scrollView)) != nil
         }
+        if gestureRecognizer === checkBadgeTap {
+            return replay == nil && !isSelectingInk && textOverlay == nil && checkBadge(at: gestureRecognizer.location(in: scrollView)) != nil
+        }
         guard gestureRecognizer === tapeTap else { return true }
         return replay == nil && !isSelectingInk && textOverlay == nil && !isOnSelection(gestureRecognizer) && !isOnCaughtInk(gestureRecognizer)
             && item(at: gestureRecognizer.location(in: scrollView), tapeOnly: true) != nil
@@ -2463,6 +2514,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if isSelectingInk || textOverlay != nil || isOnCaughtInk(gesture) { return }
         let hit = isPresenting || !fingersDraw ? item(at: gesture.location(in: scrollView)) : nil
         if let hit, item(hit)?.tape != nil { return }
+        if let hit, item(hit)?.check != nil { return }
         if let hit, let link = item(hit)?.link { return session.follow(link, from: hit.pageID) }
         if let hit, let line = checklistLine(hit, at: gesture.location(in: scrollView)) { toggleCheck(hit, line: line); return }
         guard !isPresenting, !document.isReadOnly else { return }
@@ -2473,8 +2525,10 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             if pickedShape != nil { clearInkSelection() }
         }
         if hit != nil || session.selection != nil { return select(hit) }
-        // On bare paper, with nothing to put down, it opens the page's card. Not on a Wolfram flag, which shows its code.
-        if !putsDown, !fingersDraw, !lassoDraws, !strokeHold.pencilIsNear(), wolframCode(at: gesture.location(in: scrollView)) == nil {
+        // On bare paper, with nothing to put down, it opens the page's card. Not on a Wolfram flag or check badge.
+        if !putsDown, !fingersDraw, !lassoDraws, !strokeHold.pencilIsNear(),
+           wolframCode(at: gesture.location(in: scrollView)) == nil,
+           checkBadge(at: gesture.location(in: scrollView)) == nil {
             schedulePageCard(at: gesture.location(in: view), point: stackPoint(gesture))
         }
     }
@@ -4047,8 +4101,20 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let following = followingRecords(of: inkSelection, into: changed, copying: copying)
         if let following { changed.drawings = following.drawings }
         let turn = InkBox(center: .zero, size: CGSize(width: 1, height: 1), turn: inkTurn).applying(change).turn
+        let moved = change.a == 1 && change.b == 0 && change.c == 0 && change.d == 1
+        var checkAnchors: [UUID: CGRect] = [:]
+        if moved, !copying {
+            for (pageID, indices) in inkSelection {
+                guard changed.selection[pageID] != nil,
+                      let drawing = liveInk[pageID],
+                      let page = document.pages.first(where: { $0.id == pageID }),
+                      page.items.contains(where: { $0.check != nil }) else { continue }
+                let movedBounds = drawing.keepingStrokes(at: Set(indices)).bounds
+                if !movedBounds.isNull { checkAnchors[pageID] = movedBounds }
+            }
+        }
         let undo = document.undoManager
-        let withItems = !caughtItems.isEmpty, grouped = withItems || following != nil
+        let withItems = !caughtItems.isEmpty, grouped = withItems || following != nil || !checkAnchors.isEmpty
         if grouped { undo.beginUndoGrouping() }
         isMovingInk = true
         let done = document.updateInk(changed.drawings, actionName: actionName)
@@ -4058,10 +4124,26 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if done, let following {
             for (pageID, shapes) in following.records(items) { document.updatePage(pageID, actionName: actionName) { $0.shapes = shapes } }
         }
+        if done, !checkAnchors.isEmpty {
+            let delta = CGSize(width: change.tx, height: change.ty)
+            for (pageID, beforeBounds) in checkAnchors {
+                let updatedInk = document.loadedInk(pageID) ?? PKDrawing()
+                document.updateItems(onPage: pageID, actionName: actionName) { pageItems in
+                    for i in pageItems.indices {
+                        guard var check = pageItems[i].check,
+                              check.inkRegion.insetBy(dx: -4, dy: -4).intersects(beforeBounds) else { continue }
+                        check.inkRegion = check.inkRegion.offsetBy(dx: delta.width, dy: delta.height)
+                        check.inkFingerprint = DerivationCheck.fingerprint(of: updatedInk, in: check.inkRegion)
+                        pageItems[i].content = .check(check)
+                    }
+                }
+            }
+        }
         if grouped {
             undo.endUndoGrouping()
             undo.setActionName(actionName)
         }
+        if done { refreshCheckBadges(on: changed.drawings.keys) }
         // A picked shape is still picked where it went, or, copied, its copy is.
         if done, pickedShape != nil, let (pageID, places) = changed.selection.first, let place = places.first,
            let strokes = document.loadedInk(pageID)?.strokes, strokes.indices.contains(place), case let stroke = strokes[place],
@@ -4070,7 +4152,6 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         }
         inkLasso?.drop()
         // Ink that was only moved, or copied as it is, looks as it did.
-        let moved = change.a == 1 && change.b == 0 && change.c == 0 && change.d == 1
         if done { setInkSelection(changed.selection, turn: turn, sameLook: moved) } else { restoreLiftedInk() }
     }
 
@@ -5818,7 +5899,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if lassoMoveOrigin != nil, pair.contains(where: { $0 === lassoHolder || $0 === heldScroll }),
            pair.contains(where: { $0 === scrollView.panGestureRecognizer || $0 === scrollView.pinchGestureRecognizer || $0 === heldScroll }) { return true }
         let doubleTap = fingerTaps.first { $0.tap == .doubleTap }?.recognizer
-        return [laserGesture, itemTap, itemHold, strokeHold, tapeTap, wolframTap, checkTap, doubleTap].contains { $0 === gestureRecognizer || $0 === other }
+        return [laserGesture, itemTap, itemHold, strokeHold, tapeTap, wolframTap, checkBadgeTap, checkTap, doubleTap].contains { $0 === gestureRecognizer || $0 === other }
     }
 
     /// Two fingers are scrolling or zooming, not pointing.

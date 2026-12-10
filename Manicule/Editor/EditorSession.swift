@@ -163,6 +163,8 @@ final class EditorSession {
     var graphToEdit: FunctionGraph?
     /// The code behind a Wolfram result whose flag was tapped; the editor takes it up and shows it.
     var wolframCodeToShow: WolframSource?
+    /// The pinned derivation check badge whose sheet was opened.
+    var checkToShow: ItemSelection?
     /// Whether the round loop that started the selection can still be kept as the circle it reads as.
     var canKeepHeldLoop = false
     /// The shape a tap picked up, while one is: what its card can offer for it. The canvas keeps it.
@@ -501,6 +503,56 @@ final class EditorSession {
         addBeside(.model(model), size: WolframModel.defaultSize, beside: ink, actionName: String(localized: "Add Wolfram Plot"))
     }
 
+    /// Pins a derivation check badge beside its ink region without selecting it, as one undo step.
+    func addCheck(_ check: DerivationCheck, beside ink: (pageID: UUID, bounds: CGRect)) {
+        guard !document.isReadOnly, let index = document.index(of: ink.pageID) else { return }
+        let page = document.pages[index]
+        let size = CheckBadgeArt.size(for: check)
+        let fitsRight = ink.bounds.maxX + 12 + size.width <= page.size.width - 10
+        let center: CGPoint = if fitsRight {
+            CGPoint(x: ink.bounds.maxX + 12 + size.width / 2,
+                    y: min(max(ink.bounds.minY + size.height / 2, size.height / 2 + 10), page.size.height - size.height / 2 - 10))
+        } else {
+            CGPoint(x: min(max(ink.bounds.minX + size.width / 2, size.width / 2 + 10), page.size.width - size.width / 2 - 10),
+                    y: min(ink.bounds.maxY + 12 + size.height / 2, page.size.height - size.height / 2 - 10))
+        }
+        let item = PageItem(content: .check(check), center: center, size: size)
+        document.updateItems(onPage: page.id, actionName: String(localized: "Pin Maths Check")) { $0.append(item) }
+    }
+
+    /// Places a Wolfram computation result from a silent lasso run beside the selected ink.
+    @discardableResult
+    func addComputeOutput(_ output: MathCheckService.ComputeOutput, beside ink: (pageID: UUID, bounds: CGRect)) async -> Bool {
+        guard !document.isReadOnly, let index = document.index(of: ink.pageID) else { return false }
+        let pageSize = document.pages[index].size
+        let plan = output.plan, result = output.result
+        if let plot = result.plot {
+            let graph = FunctionGraph(wolfram: plot, labels: plan.labels, code: plan.code)
+            addGraph(graph, size: FunctionGraph.size(aspect: plot.aspect), beside: ink)
+            return true
+        }
+        if let picture = result.picture {
+            guard let light = try? await document.package.writeAsset(picture.light, ext: "pdf"),
+                  let dark = try? await document.package.writeAsset(picture.dark, ext: "pdf") else { return false }
+            let figure = WolframFigure(light: light, dark: dark, code: plan.code)
+            addFigure(figure, size: CGSize(width: 300, height: (300 * picture.aspect).rounded()), beside: ink)
+            return true
+        }
+        if let sent = result.model {
+            guard let file = try? await document.package.writeAsset(sent.json, ext: "json") else { return false }
+            addModel(WolframModel(file: file, code: plan.code), beside: ink)
+            return true
+        }
+        var box = AgentMark.box("$$\(TutorSession.wolframEquation(lhs: plan.lhs, result: result.tex))$$", size: 22, tint: TutorSettings.keptColor)
+        box.wolframCode = plan.code
+        box.wolframLHS = plan.lhs
+        let limit = min(pageSize.width * 0.75, 560)
+        let width = max(min(box.naturalWidth(limit: limit) + 6, limit), PageItem.minimumWidth)
+        let size = CGSize(width: width, height: box.height(width: width))
+        addBeside(.text(box), size: size, beside: ink, actionName: String(localized: "Add Wolfram Result"))
+        return true
+    }
+
     /// Sets how the selected 3D plot is turned, as one undo step.
     func turnModel(to view: WolframModel.View) {
         updateSelectedItem(actionName: String(localized: "Turn 3D Plot")) { item in
@@ -812,4 +864,10 @@ enum InkConversion: Equatable {
     case math
     /// A graph of the functions written.
     case graph
+    /// Step-by-step Wolfram equivalence/derivation check.
+    case check
+    /// Silent Wolfram computation placed beside the ink.
+    case compute
+    /// Extract handwritten assumptions onto the page or notebook.
+    case assumptions
 }

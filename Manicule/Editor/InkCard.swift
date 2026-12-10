@@ -104,6 +104,10 @@ struct InkCard: View {
                 .accessibilityIdentifier("editor.ink.duplicate")
             Button(role: .destructive) { session.canvas?.deleteInkSelection() } label: { Label("Delete", systemImage: "trash") }
                 .accessibilityIdentifier("editor.ink.delete")
+            if !session.document.isReadOnly, AIFeatures.areAvailable, WolframHost.isSetUp {
+                Button { convert(.check) } label: { Label("Check Maths", systemImage: "checkmark.seal") }
+                    .accessibilityIdentifier("editor.ink.check")
+            }
             ManiculeMenu(Text("More")) {
                 if !session.document.isReadOnly {
                     ManiculeMenu(Text("Convert")) {
@@ -114,6 +118,14 @@ struct InkCard: View {
                                 .accessibilityIdentifier("editor.ink.convert.math")
                             Button { convert(.graph) } label: { Label("Graph", systemImage: "chart.xyaxis.line") }
                                 .accessibilityIdentifier("editor.ink.convert.graph")
+                            if WolframHost.isSetUp {
+                                Button { convert(.compute) } label: { Label("Compute", systemImage: "sum") }
+                                    .accessibilityIdentifier("editor.ink.convert.compute")
+                                Button { convert(.check) } label: { Label("Check Maths", systemImage: "checkmark.seal") }
+                                    .accessibilityIdentifier("editor.ink.convert.check")
+                            }
+                            Button { convert(.assumptions) } label: { Label("Assumptions", systemImage: "slider.horizontal.3") }
+                                .accessibilityIdentifier("editor.ink.convert.assumptions")
                         }
                     } label: {
                         Label("Convert", systemImage: "wand.and.stars")

@@ -38,14 +38,17 @@ struct DeepThinker: Sendable {
     computed, as their voice assistant relays it, and a picture of the page they are looking at, with a grey strip across \
     its top. Read the handwriting exactly as written: limits, indices, signs, factors and constants.
 
-    Answer with one JSON object and nothing else: {"code": "…", "lhs": "…", "finishes_line": false, "x": 0, "y": 0}, or for \
+    Answer with one JSON object and nothing else: {"code": "…", "lhs": "…", "finishes_line": false, "x": 0, "y": 0, "assumptions": [{"label": "…", "wolfram": "…"}]}, or for \
     a graph {"code": "…", "labels": ["…"]}
     - code: Wolfram Language that stands alone and ends in the expression whose value is the answer: a formula or value, or, \
     when a graph or plot is asked for, the plot. Name symbols as the user writes them, so the result reads like their notes: a Greek letter as the \
     letter itself, such as \\[CapitalLambda] or \\[Lambda], and a subscripted symbol as Subscript[k, "E"], its label in \
-    quotes. Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions: put in \
-    Assumptions what a physicist would take for granted here, such as a mass or a cut-off being real and positive, and no \
+    quotes. Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions: active \
+    page/notebook assumptions listed in the prompt are already in $Assumptions (keep their exact symbol names), and put in \
+    Assumptions only what additional domain conditions a physicist would take for granted here, such as a mass or a cut-off being real and positive, and no \
     more, since Wolfram adds whatever conditions the result still needs.
+    - assumptions: optional list of any new domain assumptions your code relies on (that were not already listed as active), \
+    each with "label" (TeX without $, like "m > 0" or "n \\\\in \\\\mathbb{Z}") and "wolfram" (WL predicate, like "m > 0" or "Element[n, Integers]"). Omit or leave empty when none are needed.
     - A plot: end the code in one plot, never a row, grid or list of them. A 2D plot of curves and points alone (Plot, ParametricPlot, PolarPlot, \
     ContourPlot of equations written with ==, ListPlot, ListLinePlot) is redrawn by the app in its own style from its \
     lines and points, as a graph; any other 2D plot (ContourPlot or DensityPlot of a function, RegionPlot, VectorPlot, \
@@ -78,6 +81,8 @@ struct DeepThinker: Sendable {
         var y: Double?
         /// For a plot, its curves' names, in the order plotted.
         var labels: [String] = []
+        /// Any new domain assumptions introduced beyond the active page/notebook list.
+        var assumptions: [MathAssumption] = []
     }
 
     enum WolframAnswer: Equatable {
@@ -94,8 +99,9 @@ struct DeepThinker: Sendable {
         guard let code = object["code"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else { return nil }
         let lhs = object["lhs"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
         let labels = object["labels"]?.arrayValue?.compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) } ?? []
+        let assumptions = MathAssumptions.merged(object["assumptions"]?.arrayValue?.compactMap(MathAssumption.init(json:)) ?? [])
         return .plan(WolframPlan(code: code, lhs: lhs?.isEmpty == false ? lhs : nil, finishesLine: object["finishes_line"]?.boolValue == true,
-                                 x: object["x"]?.doubleValue, y: object["y"]?.doubleValue, labels: labels))
+                                 x: object["x"]?.doubleValue, y: object["y"]?.doubleValue, labels: labels, assumptions: assumptions))
     }
 
     // MARK: Choosing the model
@@ -309,6 +315,26 @@ struct DeepThinker: Sendable {
         guard let text = chatGPTText(ofStream: stream) else { throw Failure(message: "\(pin.model) gave no answer.") }
         let said = chatGPTModel(ofStream: stream)
         return (text, "\(said.model ?? pin.model), \(said.effort ?? pin.effort) reasoning")
+    }
+
+    /// Asks whichever thinking model is configured in Settings › Assistant or AI Models, usable outside a voice session.
+    @MainActor
+    static func ask(question: String, context: String = "", pictures: [Data] = [], seen: String = "",
+                    brief: String = Self.brief) async throws -> (text: String, model: String) {
+        switch TutorSettings.thinker {
+        case .chatGPT:
+            return try await answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        case .gemini:
+            if let key = TutorKey.read() {
+                return try await DeepThinker(apiKey: key).answer(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+            }
+            if AISettings.chatProvider != .onDevice, AISettings.chatProvider.isConfigured {
+                return try await answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+            }
+            throw Failure(message: String(localized: "Set up a Gemini API key or an AI provider in Settings › Assistant or AI Models."))
+        case .chatModel:
+            return try await answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        }
     }
 
     /// Asks the model chosen for chatting in Settings › AI Models.

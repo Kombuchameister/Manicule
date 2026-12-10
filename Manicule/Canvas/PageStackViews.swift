@@ -1075,7 +1075,7 @@ final class PageSlotView: UIView {
 
     /// Pictures, stickers, text and links sit above the paper and below the canvas, back to front. Study tape sits
     /// above the canvas, so it covers the ink.
-    func syncItems(assets: URL, scale: CGFloat, links: LinkTitles, lifted: Set<UUID>, onActivate: @escaping (UUID) -> Void) {
+    func syncItems(assets: URL, scale: CGFloat, links: LinkTitles, lifted: Set<UUID>, drawing: PKDrawing? = nil, onActivate: @escaping (UUID) -> Void) {
         let items = page.items.filter { $0.content != .unknown }
         let keep = Set(items.map(\.id))
         for (id, view) in itemViews where !keep.contains(id) {
@@ -1084,7 +1084,8 @@ final class PageSlotView: UIView {
         }
         for item in items {
             let view = itemViews[item.id] ?? PageItemView(item: item, assets: assets)
-            view.update(item, onDark: page.isDark(night: night), links: links, lifted: lifted.contains(item.id))
+            let stale = drawing.flatMap { d in item.check.map { $0.isStale(for: d) } } ?? false
+            view.update(item, onDark: page.isDark(night: night), links: links, lifted: lifted.contains(item.id), stale: stale)
             view.onActivate = onActivate
             view.layout(scale: scale)
             itemViews[item.id] = view
@@ -1141,6 +1142,15 @@ final class PageSlotView: UIView {
             if let paper, paper.superview === self { insertSubview(view, aboveSubview: paper) } else { insertSubview(view, at: 0) }
         }
         raiseTape()
+    }
+
+    func refreshCheckStaleness(drawing: PKDrawing?, links: LinkTitles, lifted: Set<UUID>) {
+        guard let drawing else { return }
+        for item in page.items {
+            guard let check = item.check else { continue }
+            itemViews[item.id]?.update(item, onDark: page.isDark(night: night), links: links,
+                                       lifted: lifted.contains(item.id), stale: check.isStale(for: drawing))
+        }
     }
 
     func showLifted(_ lifted: Set<UUID>, links: LinkTitles) {

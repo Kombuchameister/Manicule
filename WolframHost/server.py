@@ -532,6 +532,8 @@ class WolframHostServer:
         payload = {"code": body["code"]}
         if "style" in body:
             payload["style"] = body["style"]
+        if isinstance(body.get("assumptions"), list):
+            payload["assumptions"] = body["assumptions"]
         with open(req_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, separators=(",", ":"), ensure_ascii=False)
         os.chmod(req_path, 0o600)

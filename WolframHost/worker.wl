@@ -299,21 +299,31 @@ modelOf[result_, style_] := Module[{g = result /. Legended[shown_, ___] :> shown
       "The 3D plot is too large to send (" <> ToString[Round[size / 10^6, 0.1]] <> " MB); plot it with fewer points.",
     True, model]];
 
-run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, bad, badCtx, data, result, answer, start},
-  answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm, $ScriptCommandLine = {}, $CommandLine = {}},
+run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>, assumptions_List: {}] := Module[{context = "ManiculeRun" <> ToString[$ModuleNumber] <> "`", held, rawAssumps, badAssump, heldAssumps, bad, badCtx, data, result, answer, start},
+  answer = Block[{$Context = context, $ContextPath = {"System`", context}, $MessagePrePrint = InputForm},
     held = If[SyntaxQ[code], Quiet[ToExpression[code, InputForm, Hold]], $Failed];
+    rawAssumps = Select[assumptions, StringQ[#] && StringTrim[#] =!= "" &];
+    badAssump = SelectFirst[rawAssumps, !SyntaxQ[#] &, None];
+    heldAssumps = If[badAssump === None, Quiet[ToExpression[#, InputForm, Hold] & /@ rawAssumps], {}];
     Which[
       held === $Failed,
         <|"ok" -> False, "error" -> parseError[code], "messages" -> {}|>,
-      (bad = Intersection[symbolNames[held], $blocked]) =!= {},
+      badAssump =!= None || MemberQ[heldAssumps, $Failed],
+        <|"ok" -> False, "error" -> "An assumption doesn't parse as Wolfram Language: " <> clip[ToString[If[badAssump =!= None, badAssump, ""]], 120], "messages" -> {}|>,
+      (bad = Intersection[DeleteDuplicates@Join[symbolNames[held], Flatten[symbolNames /@ heldAssumps]], $blocked]) =!= {},
         <|"ok" -> False, "error" -> "Not allowed on this host: " <> StringRiffle[bad, ", "] <>
           ". Only computation runs here: no files, processes or network.", "messages" -> {}|>,
-      (badCtx = forbiddenContexts[held, context]) =!= {},
+      (badCtx = DeleteDuplicates@Join[forbiddenContexts[held, context], Flatten[forbiddenContexts[#, context] & /@ heldAssumps]]) =!= {},
         <|"ok" -> False, "error" -> "Not allowed on this host: " <> StringRiffle[badCtx, ", "] <>
           ". Only computation runs here: host and external contexts are forbidden.", "messages" -> {}|>,
       True,
         start = AbsoluteTime[];
-        data = EvaluationData[TimeConstrained[MemoryConstrained[ReleaseHold[held], $memoryLimit, $memoryOut], $timeLimit, $timeOut]];
+        data = EvaluationData[TimeConstrained[MemoryConstrained[
+          If[heldAssumps === {},
+            ReleaseHold[held],
+            With[{assumpExpr = With[{list = ReleaseHold /@ heldAssumps}, If[Length[list] == 1, First[list], And @@ list]]},
+              Block[{$Assumptions = assumpExpr}, Assuming[assumpExpr, ReleaseHold[held]]]]],
+          $memoryLimit, $memoryOut], $timeLimit, $timeOut]];
         result = data["Result"];
         Which[
           result === $timeOut,
@@ -355,26 +365,30 @@ run[code_String, style_: <|"ink" -> {Black, White}, "palette" -> {}|>] := Module
                   <|"ok" -> False, "error" -> "The result is a picture the app can't show: " <> plot,
                     "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"])|>]],
           True,
-            <|"ok" -> True,
-              "tex" -> If[result === Null, "", clip[texOf[result], 20000]],
-              "text" -> If[result === Null, "", clip[ToString[result, InputForm], 4000]],
-              "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
-              "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>]
+            With[{cond = If[Head[result] === ConditionalExpression && Length[result] >= 2,
+                <|"label" -> clip[ToString[TeXForm[result[[2]]]], 500], "wolfram" -> clip[ToString[result[[2]], InputForm], 500]|>,
+                Missing[]]},
+              Join[
+                <|"ok" -> True,
+                  "tex" -> If[result === Null, "", clip[texOf[result], 20000]],
+                  "text" -> If[result === Null, "", clip[ToString[result, InputForm], 4000]],
+                  "messages" -> (clip[StringTrim@StringReplace[#, Whitespace -> " "], 500] & /@ data["MessagesText"]),
+                  "seconds" -> Round[AbsoluteTime[] - start, 0.01]|>,
+                If[AssociationQ[cond], <|"condition" -> cond|>, <||>]]]]
     ]
   ];
   Quiet[Remove[context <> "*"]];
   answer
 ];
 
-executeRequest[] := Module[{raw, body, code, answer, outBytes, stream},
+executeRequest[] := Module[{raw, body, code, rawAssumps, answer, outBytes, stream},
   raw = Quiet @ Check[Import[$reqPath, "RawJSON"], $Failed];
   body = If[AssociationQ[raw], raw, <||>];
   code = Lookup[body, "code", Missing[]];
-  (* Lock and protect host symbols before evaluating any submitted code. *)
-  Quiet[Scan[ToExpression[#, InputForm, Function[sym, SetAttributes[sym, {Protected, Locked}], HoldAll]] &, Names["ManiculeHost`*"]]];
+  rawAssumps = Replace[Lookup[body, "assumptions", {}], Except[_List] -> {}];
   answer = If[!StringQ[code] || StringTrim[code] === "",
     <|"ok" -> False, "error" -> "Send JSON with the code in \"code\".", "messages" -> {}|>,
-    run[code, styleOf[body]]];
+    run[code, styleOf[body], rawAssumps]];
   outBytes = ExportByteArray[answer, "RawJSON", "Compact" -> True];
   stream = OpenWrite[$resPath, BinaryFormat -> True];
   BinaryWrite[stream, outBytes];
@@ -383,5 +397,7 @@ executeRequest[] := Module[{raw, body, code, answer, outBytes, stream},
 
 End[];
 
+(* Lock and protect host definitions before evaluating any submitted code. *)
+Quiet[Scan[ToExpression[#, InputForm, Function[sym, SetAttributes[sym, {Protected, Locked}], HoldAll]] &, Names["ManiculeHost`*"]]];
 ManiculeHost`executeRequest[];
 Exit[0];

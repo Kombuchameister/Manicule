@@ -16,6 +16,7 @@ final class PageItemView: UIView {
     private var linkTitle = ""
     private var linkResolved = true
     private var isLifted = false
+    private var isStale = false
     var onActivate: ((UUID) -> Void)?
     /// Ticks a line of a checklist, or takes its tick off, for VoiceOver. False when the page can't be changed now.
     var onTick: ((UUID, Int) -> Bool)?
@@ -40,14 +41,15 @@ final class PageItemView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(_ newItem: PageItem, onDark: Bool = false, links: LinkTitles = LinkTitles(), lifted: Bool = false) {
+    func update(_ newItem: PageItem, onDark: Bool = false, links: LinkTitles = LinkTitles(), lifted: Bool = false, stale: Bool = false) {
         let title = newItem.link.map(links.title(for:)) ?? "", resolved = newItem.link.map(links.resolves) ?? true
-        let changed = newItem.content != item.content || onDark != self.onDark || title != linkTitle || resolved != linkResolved || lifted != isLifted
+        let changed = newItem.content != item.content || onDark != self.onDark || title != linkTitle || resolved != linkResolved || lifted != isLifted || stale != isStale
         item = newItem
         self.onDark = onDark
         linkTitle = title
         linkResolved = resolved
         isLifted = lifted
+        isStale = stale
         // Tape takes the touches that land on it, so a tap lifts it and nothing is written on it.
         isUserInteractionEnabled = newItem.isOverInk
         if changed { reload() }
@@ -166,6 +168,11 @@ final class PageItemView: UIView {
             let shows = ModelArt.mesh(assets.appending(path: model.file))?.spoken ?? ""
             accessibilityLabel = shows.isEmpty ? String(localized: "3D plot by Wolfram") : String(localized: "3D plot by Wolfram, showing \(shows)")
             accessibilityHint = String(localized: "Touch and hold to move or resize. Select it to turn it or see its Wolfram code.")
+        case .check(let check):
+            accessibilityLabel = String(localized: "Maths check, \(check.badgeTitle)")
+            accessibilityValue = isStale ? String(localized: "Ink edited since check") : check.overall.label
+            accessibilityTraits = .button
+            accessibilityHint = String(localized: "Opens the derivation check. Touch and hold to move or resize.")
         case .unknown:
             isAccessibilityElement = false
         }
@@ -202,6 +209,8 @@ final class PageItemView: UIView {
             FigureArt.draw(figure, assets: assets, in: ctx, rect: rect, onDark: onDark)
         case .model(let model):
             ModelArt.draw(model, assets: assets, in: ctx, rect: rect, onDark: onDark)
+        case .check(let check):
+            CheckBadgeArt.draw(check, stale: isStale, in: ctx, rect: rect, onDark: onDark)
         case .image, .unknown:
             break
         }

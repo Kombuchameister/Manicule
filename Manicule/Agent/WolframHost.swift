@@ -37,6 +37,7 @@ enum WolframHost {
         var plot: Plot?
         var picture: Picture?
         var model: Model? = nil
+        var condition: MathAssumption? = nil
 
         /// Whether it is a plot of any kind, which has no TeX and can't go in the panel.
         var isPlot: Bool { plot != nil || picture != nil || model != nil }
@@ -149,13 +150,18 @@ enum WolframHost {
 
     /// Runs the code on the host, starting it first if it has stopped. Throws with the host's own explanation when the
     /// code fails there: it doesn't parse, takes too long, or uses something the host doesn't allow.
-    static func run(_ code: String) async throws -> Result {
+    static func run(_ code: String, assumptions: [String] = []) async throws -> Result {
         guard var request = request("run", timeout: 45) else {
             throw Failure(message: String(localized: "No Wolfram host is set up in Settings › Assistant."))
         }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(JSONValue.object(["code": .string(code), "style": style]))
+        var body: [String: JSONValue] = ["code": .string(code), "style": style]
+        let cleanAssumptions = assumptions.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !cleanAssumptions.isEmpty {
+            body["assumptions"] = .array(cleanAssumptions.map(JSONValue.string))
+        }
+        request.httpBody = try JSONEncoder().encode(JSONValue.object(body))
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await URLSession.shared.data(for: request)
@@ -245,8 +251,9 @@ enum WolframHost {
         if answer["model"] != nil, model == nil {
             throw Failure(message: String(localized: "The Wolfram host sent a 3D plot that couldn't be read."))
         }
+        let condition = answer["condition"].flatMap(MathAssumption.init(json:))
         return Result(tex: answer["tex"]?.stringValue ?? "", text: answer["text"]?.stringValue ?? "", messages: messages,
-                      seconds: answer["seconds"]?.doubleValue ?? 0, plot: plot, picture: picture, model: model)
+                      seconds: answer["seconds"]?.doubleValue ?? 0, plot: plot, picture: picture, model: model, condition: condition)
     }
 
     private static func request(_ path: String, timeout: TimeInterval) -> URLRequest? {
