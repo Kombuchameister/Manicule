@@ -440,7 +440,8 @@ struct OpenPage {
     /// Ends `stroke` on the page as if the pen had rested `rest` seconds before lifting, and waits for what that does.
     func draw(_ stroke: PKStroke, resting rest: TimeInterval? = nil) async {
         controller.strokeHold.nextRest = rest
-        canvas.drawing = PKDrawing(strokes: canvas.drawing.strokes + [stroke])
+        let shifted = StackInk.translated(stroke, by: controller.canvasOffset(forPage: 0))
+        canvas.drawing = PKDrawing(strokes: canvas.drawing.strokes + [shifted])
         try? await Task.sleep(for: .seconds(0.3))
     }
 }

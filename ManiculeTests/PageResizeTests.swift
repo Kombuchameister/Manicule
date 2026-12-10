@@ -60,7 +60,7 @@ final class PageResizeTests: XCTestCase {
 
     /// Where a point of a page is in the window.
     private func place(of point: CGPoint, onPage index: Int, _ controller: PageStackController) throws -> CGPoint {
-        let slot = try XCTUnwrap(controller.canvas(forPage: index)?.superview, "page \(index + 1) is live")
+        let slot = try XCTUnwrap(controller.slotView(forPage: index), "page \(index + 1) is live")
         let scale = slot.bounds.width / sheet.width
         return slot.convert(CGPoint(x: point.x * scale, y: point.y * scale), to: nil)
     }
@@ -156,7 +156,7 @@ final class PageResizeTests: XCTestCase {
         let (session, controller, window) = try await show(try await makeDocument())
         // Where Go to Page puts a page's top: under the safe area and a tray along the top, past half the gap above the page.
         func underTheBar() throws -> CGFloat {
-            let slot = try XCTUnwrap(controller.canvas(forPage: 2)?.superview)
+            let slot = try XCTUnwrap(controller.slotView(forPage: 2))
             return controller.view.safeAreaInsets.top + controller.toolsObscuredTop + PageStackLayout.gap / 2 * slot.bounds.width / sheet.width
         }
         session.go(to: 2, animated: false)

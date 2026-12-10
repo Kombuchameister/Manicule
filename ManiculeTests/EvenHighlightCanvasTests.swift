@@ -136,7 +136,7 @@ final class EvenHighlightCanvasTests: XCTestCase {
         XCTAssertEqual(ground.drawing.strokes.map { $0.ink.color.cgColor.alpha }, [written[1], written[3]].map { $0.ink.color.cgColor.alpha / 16_777_216 })
         XCTAssertEqual(wash.marks.count, 2, "and the wash shows each stroke")
         XCTAssertNotEqual(wash.marks[0].color, wash.marks[1].color, "a faint one fainter")
-        assertSame(canvas.ink, written, "comes back as it was written")
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), written, "comes back as it was written")
         XCTAssertEqual(stamps(canvas.ink), [1, 2, 3, 4])
 
         let views = try XCTUnwrap(canvas.superview?.subviews)
@@ -149,7 +149,7 @@ final class EvenHighlightCanvasTests: XCTestCase {
         XCTAssertFalse(wash.isAccessibilityElement)
         XCTAssertTrue(wash.accessibilityElementsHidden)
         XCTAssertNotNil(ground.layer.mask, "at rest the ground shows nothing of its own")
-        XCTAssertEqual(canvas.accessibilityValue, "4 strokes")
+        XCTAssertEqual(open.controller.pageAccessibilityElement(forPage: 0)?.accessibilityValue, "4 strokes")
 
         let light = wash.marks[0].color
         canvas.overrideUserInterfaceStyle = .dark
@@ -175,14 +175,15 @@ final class EvenHighlightCanvasTests: XCTestCase {
         XCTAssertEqual(stamps(ground.drawing), [1, 2, 3, 4])
         XCTAssertEqual(ground.drawing.strokes.map(UnseenInk.isUnseen), [false, true, false, true])
         XCTAssertNil(ground.layer.mask, "the pens' ink is seen on the ground")
-        assertSame(canvas.ink, written, "with an eraser in hand")
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), written, "with an eraser in hand")
         XCTAssertEqual(wash.marks.count, 2, "picking a tool up changes nothing that is seen")
         XCTAssertFalse(open.document.undoManager.canUndo)
 
         if #available(iOS 27.0, *) {
             // PencilKit's pixel eraser goes down through the first line and the highlight on it.
+            let offset = open.controller.canvasOffset(forPage: 0)
             let rub = (0...10).map {
-                PKStrokePoint(location: CGPoint(x: 200, y: 60 + CGFloat($0) * 8), timeOffset: TimeInterval($0) / 60, size: CGSize(width: 12, height: 12),
+                PKStrokePoint(location: CGPoint(x: 200 + offset.dx, y: 60 + CGFloat($0) * 8 + offset.dy), timeOffset: TimeInterval($0) / 60, size: CGSize(width: 12, height: 12),
                               opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
             }
             ground.drawing = ground.drawing.erasingPath(PKStrokePath(controlPoints: rub, creationDate: Date(timeIntervalSince1970: 9)))
@@ -196,10 +197,10 @@ final class EvenHighlightCanvasTests: XCTestCase {
             }
             XCTAssertTrue(ground.drawing.strokes.filter(isHighlight).allSatisfy(UnseenInk.isUnseen))
             XCTAssertEqual(wash.marks.count, 3, "the wash shows the two pieces")
-            assertSame(canvas.ink, saved)
+            assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), saved)
             open.document.undoManager.undo()
             XCTAssertEqual(wash.marks.count, 2)
-            assertSame(canvas.ink, written, "undone")
+            assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), written, "undone")
             XCTAssertEqual(ground.drawing.strokes.map(UnseenInk.isUnseen), [false, true, false, true])
         }
 
@@ -214,14 +215,14 @@ final class EvenHighlightCanvasTests: XCTestCase {
         XCTAssertFalse(open.ink.contains(where: UnseenInk.isUnseen))
         XCTAssertEqual(wash.marks.count, 1)
         open.document.undoManager.undo()
-        assertSame(canvas.ink, written)
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), written)
         XCTAssertEqual(wash.marks.count, 2)
 
         canvas.take(PKInkingTool(.pen, color: .black, width: 3), ruler: false, highlighterOnly: false)
         await pause()
         XCTAssertEqual(stamps(canvas.drawing), [1, 3])
         XCTAssertTrue(ground.drawing.strokes.allSatisfy(UnseenInk.isUnseen))
-        assertSame(canvas.ink, written, "with a pen in hand again")
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), written, "with a pen in hand again")
     }
 
     func testAStrokeTheHighlighterDrawsLandsOnTheWash() async throws {
@@ -231,8 +232,9 @@ final class EvenHighlightCanvasTests: XCTestCase {
 
         // PencilKit puts the stroke on the ground in the highlighter's own ink.
         let drawn = mark(y: 300, stamp: 3)
+        let shiftedDrawn = StackInk.translated(drawn, by: open.controller.canvasOffset(forPage: 0))
         ground.layer.mask = nil
-        ground.drawing = PKDrawing(strokes: ground.drawing.strokes + [drawn])
+        ground.drawing = PKDrawing(strokes: ground.drawing.strokes + [shiftedDrawn])
         XCTAssertEqual(wash.marks.count, 2, "the wash has it at once")
         XCTAssertNotNil(ground.layer.mask, "and the ground stops showing it in the same pass")
         XCTAssertTrue(same(try XCTUnwrap(open.ink.last), drawn), "the document has it as it was drawn")
@@ -240,8 +242,8 @@ final class EvenHighlightCanvasTests: XCTestCase {
         XCTAssertEqual(stamps(ground.drawing), [2, 3])
         XCTAssertEqual(ground.drawing.strokes.map(UnseenInk.isUnseen), [true, false], "the ground is not given ink again for it: that could cost the next stroke")
         XCTAssertNotNil(ground.layer.mask, "it stays out of sight")
-        assertSame(canvas.ink, open.ink)
-        XCTAssertTrue(same(canvas.ink.strokes[2], drawn))
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), open.ink)
+        XCTAssertTrue(same(try XCTUnwrap(open.controller.displayedInk(forPage: 0)?.strokes[2]), drawn))
         XCTAssertEqual(open.document.undoManager.undoActionName.isEmpty, false)
 
         open.document.undoManager.undo()
@@ -250,7 +252,7 @@ final class EvenHighlightCanvasTests: XCTestCase {
         open.document.undoManager.redo()
         XCTAssertEqual(wash.marks.count, 2)
         XCTAssertTrue(ground.drawing.strokes.allSatisfy(UnseenInk.isUnseen), "laid again, it is unseen like the rest")
-        XCTAssertTrue(same(canvas.ink.strokes[2], drawn))
+        XCTAssertTrue(same(try XCTUnwrap(open.controller.displayedInk(forPage: 0)?.strokes[2]), drawn))
 
         // The strip of the zoom window shows the page the same way, and what is written in it reaches the page's wash.
         open.session.setZoomWindow(true)
@@ -289,7 +291,7 @@ final class EvenHighlightCanvasTests: XCTestCase {
         XCTAssertFalse(wash.isHidden)
         XCTAssertTrue(ground.drawing.strokes.allSatisfy(UnseenInk.isUnseen))
         XCTAssertNotNil(ground.layer.mask)
-        assertSame(canvas.ink, written, "switched on")
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), written, "switched on")
         XCTAssertFalse(open.document.undoManager.canUndo, "the switch is no change to the page")
         XCTAssertFalse(open.document.hasUnsavedInk(open.page))
 
@@ -300,7 +302,7 @@ final class EvenHighlightCanvasTests: XCTestCase {
         XCTAssertTrue(wash.isHidden, "and the wash goes once the ground has drawn it")
         XCTAssertTrue(wash.marks.isEmpty)
         XCTAssertNil(ground.layer.mask)
-        assertSame(canvas.ink, written, "switched off")
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), written, "switched off")
         XCTAssertFalse(open.document.undoManager.canUndo)
         XCTAssertFalse(open.document.hasUnsavedInk(open.page))
     }
@@ -308,12 +310,12 @@ final class EvenHighlightCanvasTests: XCTestCase {
     func testACrossingIsTheLinesColourAndPrintUnderItStaysBlack() async throws {
         let level = mark(CGPoint(x: 100, y: 200), CGPoint(x: 300, y: 200), stamp: 1), upright = mark(CGPoint(x: 200, y: 120), CGPoint(x: 200, y: 280), stamp: 2)
         let open = try await OpenPage.open(self, ink: [level, upright])
-        let canvas = open.canvas, ground = try XCTUnwrap(canvas.ground), window = try XCTUnwrap(canvas.window), slot = try XCTUnwrap(canvas.superview)
+        let canvas = open.canvas, ground = try XCTUnwrap(canvas.ground), window = try XCTUnwrap(canvas.window), slot = try XCTUnwrap(open.controller.slotView(forPage: 0))
         let scale = ground.zoomScale
-        func onScreen(_ x: CGFloat, _ y: CGFloat) -> CGPoint { ground.convert(CGPoint(x: x * scale, y: y * scale), to: window) }
+        func onScreen(_ x: CGFloat, _ y: CGFloat) -> CGPoint { slot.convert(CGPoint(x: x * scale, y: y * scale), to: window) }
         let print = UIView(frame: CGRect(x: 120 * scale, y: 180 * scale, width: 30 * scale, height: 40 * scale))
         print.backgroundColor = .black
-        slot.insertSubview(print, belowSubview: canvas.lowest)
+        slot.addSubview(print)
         await pause(0.8)
 
         var screen = Screen(window)
@@ -467,11 +469,12 @@ final class EvenHighlightCanvasTests: XCTestCase {
         await pause()
         XCTAssertNil(ground.layer.mask, "with an eraser in hand the ground is in sight")
         let back = mark(y: 300, stamp: 3)
-        ground.drawing = PKDrawing(strokes: ground.drawing.strokes + [back])
+        let shiftedBack = StackInk.translated(back, by: open.controller.canvasOffset(forPage: 0))
+        ground.drawing = PKDrawing(strokes: ground.drawing.strokes + [shiftedBack])
         XCTAssertEqual(ground.drawing.strokes.map(UnseenInk.isUnseen), [false, true, true], "it is not left for the ground to draw over its mark")
         XCTAssertEqual(wash.marks.count, 2)
         XCTAssertTrue(same(try XCTUnwrap(open.ink.last), back), "and the page has it in its own ink")
-        assertSame(canvas.ink, open.ink)
+        assertSame(try XCTUnwrap(open.controller.displayedInk(forPage: 0)), open.ink)
     }
 
     /// A stroke already cut can be cut again without its mask's box or its own bounds moving. PencilKit names strokes
@@ -525,13 +528,13 @@ final class EvenHighlightCanvasTests: XCTestCase {
                 controller.updateTraitsIfNeeded()
                 for _ in 0..<200 where controller.canvas(forPage: 0)?.isLoaded != true { await pause(0.05) }
             }
-            let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), ground = try XCTUnwrap(canvas.ground), slot = try XCTUnwrap(canvas.superview)
+            let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), ground = try XCTUnwrap(canvas.ground), slot = try XCTUnwrap(controller.slotView(forPage: 0))
             XCTAssertEqual(canvas.overrideUserInterfaceStyle, .dark, "ink is drawn for dark paper")
             let scale = ground.zoomScale
-            func onScreen(_ x: CGFloat, _ y: CGFloat) -> CGPoint { ground.convert(CGPoint(x: x * scale, y: y * scale), to: window) }
+            func onScreen(_ x: CGFloat, _ y: CGFloat) -> CGPoint { slot.convert(CGPoint(x: x * scale, y: y * scale), to: window) }
             let print = UIView(frame: CGRect(x: 120 * scale, y: 180 * scale, width: 30 * scale, height: 40 * scale))
             print.backgroundColor = .white
-            slot.insertSubview(print, belowSubview: canvas.lowest)
+            slot.addSubview(print)
             await pause(1)
             var screen = Screen(window)
             let places = [("the yellow line", onScreen(260, 200)), ("the pink line", onScreen(260, 260)), ("print under a highlight", onScreen(135, 200))]
@@ -572,7 +575,8 @@ final class EvenHighlightCanvasTests: XCTestCase {
             // A stroke the highlighter draws lands there as on light paper.
             if !night {
                 canvas.take(PKInkingTool(.marker, color: yellow, width: 20), ruler: false, highlighterOnly: false)
-                ground.drawing = PKDrawing(strokes: ground.drawing.strokes + [mark(CGPoint(x: 100, y: 500), CGPoint(x: 300, y: 500), stamp: 7)])
+                let extra = StackInk.translated(mark(CGPoint(x: 100, y: 500), CGPoint(x: 300, y: 500), stamp: 7), by: controller.canvasOffset(forPage: 0))
+                ground.drawing = PKDrawing(strokes: ground.drawing.strokes + [extra])
                 XCTAssertEqual(wash.marks.count, ink.count + 1)
                 XCTAssertNotNil(ground.layer.mask)
                 await pause(0.5)

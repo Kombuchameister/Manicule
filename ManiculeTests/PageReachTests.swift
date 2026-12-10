@@ -171,6 +171,76 @@ final class PageReachTests: XCTestCase {
         XCTAssertEqual(reopened.pages[1].items.map(\.center), [moved.center], "saved once, on the page it went to")
     }
 
+    func testInkReachingPastPageEdgeShowsOnNeighborAndExportWithoutMutatingSavedInk() async throws {
+        let p0 = page(), p1 = page(), p2 = page()
+        let crossingDown = stroke(from: CGPoint(x: 300, y: letter.height - 30), to: CGPoint(x: 300, y: letter.height + 50))
+        let crossingUp = stroke(from: CGPoint(x: 200, y: 20), to: CGPoint(x: 200, y: -40))
+        let farInside = stroke(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 180, y: 100))
+
+        let pages = [p0, p1, p2]
+        let drawings: [Int: PKDrawing] = [
+            0: PKDrawing(strokes: [crossingDown, farInside]),
+            1: PKDrawing(),
+            2: PKDrawing(strokes: [crossingUp]),
+        ]
+
+        let shown1 = PageReach.ink(for: 1, in: pages, own: drawings[1] ?? PKDrawing()) { drawings[$0] }
+        XCTAssertEqual(shown1.strokes.count, 2, "overhanging strokes from both immediate neighbours reach onto page 1")
+        XCTAssertLessThan(shown1.strokes[0].renderBounds.minY, -25)
+        XCTAssertGreaterThan(shown1.strokes[1].renderBounds.maxY, letter.height + 15)
+
+        // Non-overhanging strokes leave an adjacent empty page untouched.
+        let nonOverhanging = PageReach.ink(for: 1, in: pages, own: PKDrawing()) { $0 == 0 ? PKDrawing(strokes: [farInside]) : nil }
+        XCTAssertTrue(nonOverhanging.strokes.isEmpty)
+
+        // Whiteboards never send or receive overhanging ink.
+        let board = NotebookPage.board(template: .grid, color: .white)
+        let boardPages = [p0, board, p2]
+        XCTAssertTrue(PageReach.ink(for: 1, in: boardPages, own: PKDrawing()) { $0 == 0 ? PKDrawing(strokes: [crossingDown]) : nil }.strokes.isEmpty)
+        XCTAssertTrue(PageReach.ink(for: 0, in: boardPages, own: PKDrawing()) { $0 == 1 ? PKDrawing(strokes: [crossingUp]) : nil }.strokes.isEmpty)
+
+        // PDF and PNG export render overhanging ink onto page 1 while keeping page 1's own saved ink empty.
+        let root = temporaryRoot(self)
+        let manifest = NotebookManifest(title: "CrossingExport",
+                                        defaults: PageDefaults(template: .blank, paperColor: .white, pageSize: .letter),
+                                        pages: [p0, p1])
+        let package = NotebookPackage(root: root, id: manifest.id)
+        try await package.create(manifest)
+        _ = try await package.write(SaveSnapshot(manifest: manifest, ink: [p0.id: PKDrawing(strokes: [crossingDown])]))
+        let input = NotebookExporter.Input(title: manifest.title, pages: manifest.pages, inMemoryInk: [:], package: package)
+
+        let pngURLs = try await NotebookExporter.exportImages(input) { _ in }
+        XCTAssertEqual(pngURLs.count, 2)
+        let page1Image = try XCTUnwrap(UIImage(contentsOfFile: pngURLs[1].path))
+        let pngFactor = page1Image.size.width / letter.width
+        XCTAssertTrue(isTinted(page1Image, at: CGPoint(x: 300 * pngFactor, y: 20 * pngFactor)), "PNG export draws overhanging tail on page 1")
+        XCTAssertFalse(isTinted(page1Image, at: CGPoint(x: 300 * pngFactor, y: 200 * pngFactor)), "rest of page 1 stays blank")
+
+        let pdfURL = try await NotebookExporter.export(input, options: .init(searchable: false)) { _ in }
+        let pdf = try XCTUnwrap(CGPDFDocument(pdfURL as CFURL))
+        XCTAssertEqual(pdf.numberOfPages, 2)
+        let pdfPage1 = try XCTUnwrap(pdf.page(at: 2))
+        let pdfImage = UIGraphicsImageRenderer(size: letter).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: letter))
+            PageRenderer.drawPDFPage(pdfPage1, in: context.cgContext, size: letter)
+        }
+        XCTAssertTrue(isTinted(pdfImage, at: CGPoint(x: 300, y: 20)), "PDF export draws overhanging tail on page 1")
+        guard case .empty = await package.readInk(p1.id) else {
+            return XCTFail("page 1's saved ink must stay empty")
+        }
+    }
+
+    private func stroke(from a: CGPoint, to b: CGPoint) -> PKStroke {
+        let points = (0...10).map { i in
+            let t = CGFloat(i) / 10
+            return PKStrokePoint(location: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t),
+                                 timeOffset: TimeInterval(i) * 0.01, size: CGSize(width: 10, height: 10),
+                                 opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+        }
+        return PKStroke(ink: PKInk(.pen, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSinceReferenceDate: 1)))
+    }
+
     private func isTinted(_ image: UIImage, at point: CGPoint) -> Bool {
         var bytes = [UInt8](repeating: 0, count: 4)
         let context = CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),

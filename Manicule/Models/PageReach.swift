@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import PencilKit
 
 /// The pages of a notebook read as one long sheet: stacked one under another as the editor lays them out, with
 /// nothing between them, and an item reaching past its page's edge lies on the next page too.
@@ -55,6 +56,50 @@ enum PageReach {
         var shown = page
         shown.items = visitors.map(\.item) + page.items
         return shown
+    }
+
+    /// `own` together with any strokes from immediate neighbouring pages that overhang onto `pages[index]`,
+    /// translated into `pages[index]`'s own points for rendering only (never saved). Whiteboards never exchange ink.
+    static func ink(for index: Int, in pages: [NotebookPage], frames: [CGRect]? = nil, own: PKDrawing,
+                    neighbor: (Int) -> PKDrawing?) -> PKDrawing {
+        guard pages.indices.contains(index), !pages[index].isBoard else { return own }
+        let frames = frames ?? Self.frames(pages)
+        guard frames.indices.contains(index), !frames[index].isEmpty else { return own }
+        let host = frames[index]
+        let localHost = CGRect(origin: .zero, size: host.size)
+        var visiting: [PKStroke] = []
+        for other in [index - 1, index + 1]
+        where pages.indices.contains(other) && !pages[other].isBoard && frames.indices.contains(other) && !frames[other].isEmpty {
+            guard let otherInk = neighbor(other), !otherInk.strokes.isEmpty else { continue }
+            let shift = CGVector(dx: frames[other].minX - host.minX, dy: frames[other].minY - host.minY)
+            guard otherInk.bounds.offsetBy(dx: shift.dx, dy: shift.dy).intersects(localHost) else { continue }
+            for stroke in otherInk.strokes where stroke.renderBounds.offsetBy(dx: shift.dx, dy: shift.dy).intersects(localHost) {
+                visiting.append(StackInk.translated(stroke, by: shift))
+            }
+        }
+        return visiting.isEmpty ? own : PKDrawing(strokes: visiting + own.strokes)
+    }
+
+    /// Async counterpart of `ink(for:in:frames:own:neighbor:)` for `@MainActor` callers loading neighbouring ink from disk.
+    @MainActor
+    static func ink(for index: Int, in pages: [NotebookPage], frames: [CGRect]? = nil, own: PKDrawing,
+                    load: @MainActor (Int) async -> PKDrawing?) async -> PKDrawing {
+        guard pages.indices.contains(index), !pages[index].isBoard else { return own }
+        let frames = frames ?? Self.frames(pages)
+        guard frames.indices.contains(index), !frames[index].isEmpty else { return own }
+        let host = frames[index]
+        let localHost = CGRect(origin: .zero, size: host.size)
+        var visiting: [PKStroke] = []
+        for other in [index - 1, index + 1]
+        where pages.indices.contains(other) && !pages[other].isBoard && frames.indices.contains(other) && !frames[other].isEmpty {
+            guard let otherInk = await load(other), !otherInk.strokes.isEmpty else { continue }
+            let shift = CGVector(dx: frames[other].minX - host.minX, dy: frames[other].minY - host.minY)
+            guard otherInk.bounds.offsetBy(dx: shift.dx, dy: shift.dy).intersects(localHost) else { continue }
+            for stroke in otherInk.strokes where stroke.renderBounds.offsetBy(dx: shift.dx, dy: shift.dy).intersects(localHost) {
+                visiting.append(StackInk.translated(stroke, by: shift))
+            }
+        }
+        return visiting.isEmpty ? own : PKDrawing(strokes: visiting + own.strokes)
     }
 
     /// How far past its page an item of `page` can reach: its middle stays on the page, and its longest side is held

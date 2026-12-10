@@ -4,6 +4,8 @@ import PencilKit
 /// A canvas bound to one page. Its undo manager is a proxy so PencilKit never writes to the document stack.
 final class PageCanvasView: PKCanvasView {
     var pageID: UUID?
+    /// True when this canvas covers the continuous page stack rather than a single page slot.
+    var isStackCanvas = false
     var isLoaded = false
     weak var undoProxy: UndoManager?
     /// Counted lazily, only when an assistive technology asks, and reset whenever the drawing changes.
@@ -779,6 +781,271 @@ final class BoardCardView: UIView {
     }
 }
 
+/// A transparent container that passes bare-area touches through to views underneath.
+final class PassThroughContainerView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = false
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
+/// Paired over-ink overlay for a `PageSlotView` in continuous stack mode.
+///
+/// Sits above `StackInkView` with the exact same `frame` as its `PageSlotView`, so study tape, whiteboard cards,
+/// item selection handles, picture cropping, text editing, find highlights, and tutor marks stay in page-local
+/// coordinates while rendering and receiving touches above handwriting.
+final class PageOverlaySlotView: UIView {
+    weak var slot: PageSlotView?
+    /// Dims non-current pages while presenting, covering both the paper and the stack ink over this page.
+    private var dimVeil: UIView?
+
+    init(slot: PageSlotView) {
+        self.slot = slot
+        super.init(frame: slot.frame)
+        backgroundColor = .clear
+        isOpaque = false
+        clipsToBounds = true
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Shows or hides a translucent desk veil over this page while presenting another page.
+    func setDimmed(_ dimmed: Bool) {
+        guard dimmed != (dimVeil != nil) else { return }
+        if dimmed {
+            let veil = UIView(frame: bounds)
+            veil.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            veil.backgroundColor = UIColor.desk.withAlphaComponent(0.75)
+            veil.isUserInteractionEnabled = false
+            veil.isAccessibilityElement = false
+            addSubview(veil)
+            dimVeil = veil
+        } else {
+            dimVeil?.removeFromSuperview()
+            dimVeil = nil
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
+        if let hit = super.hitTest(point, with: event), hit !== self, hit !== dimVeil { return hit }
+        guard !clipsToBounds else { return nil }
+        for view in subviews.reversed() where view is ItemSelectionView || view is ItemCropView {
+            if let hit = view.hitTest(convert(point, to: view), with: event) { return hit }
+        }
+        return nil
+    }
+}
+
+/// Per-page handwriting accessibility proxy used in continuous stack mode, where multiple pages share one canvas.
+final class PageInkAccessibilityView: UIView {
+    var pageID: UUID
+    var pageActions: [UIAccessibilityCustomAction]?
+    var pasteAction: (() -> UIAccessibilityCustomAction?)?
+    var strokeCountProvider: (() -> Int)?
+
+    init(pageID: UUID, frame: CGRect) {
+        self.pageID = pageID
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        isAccessibilityElement = true
+        accessibilityTraits = .allowsDirectInteraction
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            let all = (pageActions ?? []) + [pasteAction?()].compactMap { $0 }
+            return all.isEmpty ? nil : all
+        }
+        set { pageActions = newValue }
+    }
+
+    override var accessibilityValue: String? {
+        get {
+            let count = strokeCountProvider?() ?? 0
+            return count == 0 ? String(localized: "canvas.empty", defaultValue: "Empty") : String(localized: "\(count) strokes")
+        }
+        set {}
+    }
+}
+
+/// `contentView` for the page stack. In continuous stack mode (`stackInkView != nil`), routes touches in the ink
+/// layer through `stackInkView` while keeping `PageCanvasView`s (and their `ground`/`wash` subviews) as direct
+/// subviews of `contentView` so `multiplyBlendMode` composites directly against the `PageSlotView`s underneath.
+final class StackContentView: UIView {
+    weak var stackInk: StackInkCoordinator?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
+        var testedStackInk = false
+        for subview in subviews.reversed() {
+            if let canvas = subview as? PageCanvasView, let stackInk, stackInk.owns(canvas) {
+                if !testedStackInk {
+                    testedStackInk = true
+                    if let hit = stackInk.hitTest(point, in: self, with: event) { return hit }
+                }
+                continue
+            }
+            if let hit = subview.hitTest(convert(point, to: subview), with: event) {
+                return hit
+            }
+        }
+        return nil
+    }
+}
+
+/// Manages the continuous stack's handwriting canvas(es), attaching them (with their `ground` and `wash`) directly
+/// to `contentView` so CoreAnimation's `multiplyBlendMode` blends highlights directly into the `PageSlotView`s beneath.
+@MainActor
+final class StackInkCoordinator {
+    private(set) var lightCanvas: PageCanvasView?
+    private(set) var darkCanvas: PageCanvasView?
+    var lightProjection = StackInkProjection()
+    var darkProjection = StackInkProjection()
+    /// Pages whose ink has loaded from disk and been projected into their appearance canvas.
+    var loadedPages: Set<UUID> = []
+    var isEnabled = false
+
+    weak var hostView: UIView?
+    weak var overInkContainer: UIView?
+
+    /// Maps a point in `contentView` coordinates to the laid-out non-board page under it and its ink appearance.
+    var targetAtPoint: ((CGPoint) -> (pageID: UUID, appearance: UIUserInterfaceStyle)?)?
+    /// Returns true when the point falls on a whiteboard card (touches should fall through to open the card).
+    var isOnBoardCard: ((CGPoint) -> Bool)?
+    /// Returns true while an eraser tool is active, enabling smart routing onto overhanging opposite-appearance tails.
+    var isErasing: (() -> Bool)?
+
+    var activeCanvases: [PageCanvasView] { [lightCanvas, darkCanvas].compactMap { $0 } }
+
+    /// The lowest view belonging to the stack ink layer (`wash`, `ground`, or `canvas`), used to keep slots below ink.
+    var lowestInkView: UIView? {
+        guard let hostView else { return nil }
+        let lows = Set(activeCanvases.map { ObjectIdentifier($0.lowest) })
+        return hostView.subviews.first { lows.contains(ObjectIdentifier($0)) }
+    }
+
+    func owns(_ canvas: PageCanvasView) -> Bool {
+        let owner = canvas.owner
+        return owner === lightCanvas || owner === darkCanvas
+    }
+
+    func canvas(for appearance: UIUserInterfaceStyle) -> PageCanvasView? {
+        appearance == .dark ? darkCanvas : lightCanvas
+    }
+
+    func appearance(of canvas: PageCanvasView) -> UIUserInterfaceStyle? {
+        let owner = canvas.owner
+        if owner === lightCanvas { return .light }
+        if owner === darkCanvas { return .dark }
+        return nil
+    }
+
+    func setCanvas(_ canvas: PageCanvasView?, for appearance: UIUserInterfaceStyle) {
+        let previous = self.canvas(for: appearance)
+        if previous === canvas { return }
+        previous?.removeFromSuperview()
+        if appearance == .dark {
+            darkCanvas = canvas
+            if canvas == nil { darkProjection = StackInkProjection() }
+        } else {
+            lightCanvas = canvas
+            if canvas == nil { lightProjection = StackInkProjection() }
+        }
+        if let canvas {
+            canvas.isStackCanvas = true
+            canvas.pageID = nil
+            canvas.isAccessibilityElement = false
+            canvas.accessibilityElementsHidden = true
+            canvas.overrideUserInterfaceStyle = appearance
+            if let hostView {
+                if let overInkContainer, overInkContainer.superview === hostView {
+                    hostView.insertSubview(canvas, belowSubview: overInkContainer)
+                } else {
+                    hostView.addSubview(canvas)
+                }
+            }
+        }
+    }
+
+    func withProjection<T>(for canvas: PageCanvasView, _ body: (inout StackInkProjection) -> T) -> T? {
+        let owner = canvas.owner
+        if owner === lightCanvas { return body(&lightProjection) }
+        if owner === darkCanvas { return body(&darkProjection) }
+        return nil
+    }
+
+    func projection(for canvas: PageCanvasView) -> StackInkProjection? {
+        let owner = canvas.owner
+        if owner === lightCanvas { return lightProjection }
+        if owner === darkCanvas { return darkProjection }
+        return nil
+    }
+
+    func projection(for appearance: UIUserInterfaceStyle) -> StackInkProjection {
+        appearance == .dark ? darkProjection : lightProjection
+    }
+
+    func canvas(containingPage id: UUID) -> PageCanvasView? {
+        if let lightCanvas, lightProjection.pageFrames[id] != nil { return lightCanvas }
+        if let darkCanvas, darkProjection.pageFrames[id] != nil { return darkCanvas }
+        return nil
+    }
+
+    func hitTest(_ point: CGPoint, in container: UIView, with event: UIEvent?) -> UIView? {
+        guard isEnabled else { return nil }
+        if isOnBoardCard?(point) == true { return nil }
+        let target = targetAtPoint?(point)
+        if let target, !loadedPages.contains(target.pageID) { return nil }
+
+        let primary: PageCanvasView?
+        let opposite: PageCanvasView?
+        if let target {
+            primary = canvas(for: target.appearance)
+            opposite = canvas(for: target.appearance == .dark ? .light : .dark)
+        } else {
+            primary = lightCanvas ?? darkCanvas
+            opposite = primary === lightCanvas ? darkCanvas : lightCanvas
+        }
+
+        var chosen = primary ?? opposite
+        // Mixed light/dark seam: when erasing on a page with no local stroke under the tip, route to an overhanging opposite-appearance stroke.
+        if isErasing?() == true, let primary, let opposite,
+           !hasStroke(near: point, in: primary, from: container), hasStroke(near: point, in: opposite, from: container) {
+            chosen = opposite
+        }
+        guard let chosen else { return nil }
+        if let hit = chosen.hitTest(container.convert(point, to: chosen), with: event) { return hit }
+        if let ground = chosen.ground, let hit = ground.hitTest(container.convert(point, to: ground), with: event) { return hit }
+        return nil
+    }
+
+    private func hasStroke(near pointInContainer: CGPoint, in canvas: PageCanvasView, from container: UIView) -> Bool {
+        let scale = max(canvas.zoomScale, 0.01)
+        let inCanvas = container.convert(pointInContainer, to: canvas)
+        let canvasPoint = CGPoint(x: inCanvas.x / scale, y: inCanvas.y / scale)
+        let margin = 24 / scale
+        let probe = CGRect(x: canvasPoint.x - margin, y: canvasPoint.y - margin, width: margin * 2, height: margin * 2)
+        return canvas.ink.strokes.contains { $0.renderBounds.intersects(probe) }
+    }
+}
+
 final class PageSlotView: UIView {
     var page: NotebookPage
     /// Whether the app is showing light paper dark. The slot is made again when that changes.
@@ -786,6 +1053,12 @@ final class PageSlotView: UIView {
     var paper: PagePaperView?
     var card: BoardCardView?
     weak var canvas: PageCanvasView?
+    /// Paired overlay above `StackInkView` in continuous stack mode; nil in solo/single mode.
+    var overInk: PageOverlaySlotView?
+    /// Where over-ink per-page views live: `overInk` in continuous stack mode, or `self` in solo/single mode.
+    var overlayHost: UIView { overInk ?? self }
+    /// Per-page VoiceOver proxy in continuous stack mode.
+    var inkAccessibility: PageInkAccessibilityView?
     var findView: FindHighlightView?
     var agentView: AgentMarksView?
     private(set) var itemViews: [UUID: PageItemView] = [:]
@@ -826,12 +1099,19 @@ final class PageSlotView: UIView {
         raiseTape()
     }
 
-    /// Puts the tape back over the canvas, after either was added. Each goes in just above the canvas, so the last
-    /// strip in the page's list ends on top and whatever is selected stays above them all. Tape reaching onto the page
-    /// from another lies under the page's own.
+    /// Puts the tape back over the ink, after either was added. In single/solo mode each goes just above the canvas;
+    /// in continuous stack mode each goes in `overInk` (which already sits above `StackInkView`), below selection,
+    /// crop, typing, find and tutor views. Tape reaching onto the page from another lies under the page's own.
     func raiseTape() {
         let own = page.items.reversed().filter(\.isOverInk).compactMap { itemViews[$0.id] }
         let visiting = visitors.reversed().filter(\.item.isOverInk).compactMap { visitorViews[$0.item.id] }
+        let host = overlayHost
+        if host === overInk {
+            // Inserting top-to-bottom at index 0 leaves visiting tape at the back, own tape above it,
+            // and all tape below selection, crop, text editing, find highlights, and tutor marks.
+            for view in own + visiting { host.insertSubview(view, at: 0) }
+            return
+        }
         for view in own + visiting {
             if let canvas, canvas.superview === self { insertSubview(view, aboveSubview: canvas) } else { addSubview(view) }
         }

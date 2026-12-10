@@ -154,9 +154,9 @@ final class ReplayTests: XCTestCase {
         XCTAssertTrue(began)
         XCTAssertFalse(session.recorder.isPaused)
         let timeline = try XCTUnwrap(session.replay), page = manifest.pages[0].id
-        let canvas = try XCTUnwrap(controller.canvas(forPage: 0))
+        func shown() -> PKDrawing { controller.displayedInk(forPage: 0) ?? PKDrawing() }
         func shows(_ time: TimeInterval) -> Bool {
-            faintness(canvas.drawing) == faintness(ReplayInk.drawing(ink, pending: timeline.pending(onPage: page, at: time)))
+            faintness(shown()) == faintness(ReplayInk.drawing(ink, pending: timeline.pending(onPage: page, at: time)))
         }
 
         session.scrubReplay(to: 7)
@@ -181,7 +181,7 @@ final class ReplayTests: XCTestCase {
         session.scrubReplay(to: 5)
         session.enter(.writing)
         XCTAssertNil(session.scrubbing)
-        XCTAssertEqual(faintness(canvas.drawing), [false, false, false])
+        XCTAssertEqual(faintness(shown()), [false, false, false])
     }
 
     func testARecordingRemembersWhenItBeganAndWhereItWasWrittenOn() throws {

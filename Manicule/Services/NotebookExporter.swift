@@ -107,8 +107,12 @@ enum NotebookExporter {
                     autoreleasepool {
                         let unsaved = input.inMemoryInk[page.id]
                         let ink = unsaved ?? savedInk(page, in: input.package)
+                        let allIndex = input.allPages.firstIndex { $0.id == page.id }
+                        let shownInk = allIndex.map {
+                            PageReach.ink(for: $0, in: input.allPages, frames: frames, own: ink) { input.ink(for: input.allPages[$0]) }
+                        } ?? ink
                         // A whiteboard goes out as one sheet, as large as what is on it. A page carries the parts of the
-                        // items of the pages beside it that reach onto it, as the editor shows them; its words are its own.
+                        // items and ink of the pages beside it that reach onto it, as the editor shows them; its words are its own.
                         let alone = Whiteboard.whole(page, ink: ink)
                         let page = PageReach.shown(alone, in: input.allPages, frames: frames)
                         let bounds = CGRect(origin: .zero, size: page.size)
@@ -131,8 +135,8 @@ enum NotebookExporter {
                         if options.searchable {
                             PageWords.draw(PageWords.read(alone, ink: ink, package: input.package, unsaved: unsaved != nil), in: context.cgContext)
                         }
-                        if !ink.strokes.isEmpty {
-                            InkVectors.draw(ink, from: page.inkRect, in: context.cgContext, size: page.size, style: inkStyle(for: page, options: options))
+                        if !shownInk.strokes.isEmpty {
+                            InkVectors.draw(shownInk, from: page.inkRect, in: context.cgContext, size: page.size, style: inkStyle(for: page, options: options))
                         }
                         PageRenderer.drawOverInk(page, assets: assets, in: context.cgContext, size: page.size)
                     }
@@ -191,9 +195,13 @@ enum NotebookExporter {
                 try Task.checkCancellation()
                 let url = directory.appending(path: fileName(input.title, number: pageNumber(index, of: input.pages.count), extension: "png"))
                 let ink = input.ink(for: page)
+                let allIndex = input.allPages.firstIndex { $0.id == page.id }
+                let shownInk = allIndex.map {
+                    PageReach.ink(for: $0, in: input.allPages, frames: frames, own: ink) { input.ink(for: input.allPages[$0]) }
+                } ?? ink
                 let data = autoreleasepool {
                     let page = PageReach.shown(Whiteboard.whole(page, ink: ink), in: input.allPages, frames: frames)
-                    return PageRenderer.image(of: page, ink: ink, assets: assets, width: page.size.width, scale: Whiteboard.scale(for: page.size, wanted: 2), links: links,
+                    return PageRenderer.image(of: page, ink: shownInk, assets: assets, width: page.size.width, scale: Whiteboard.scale(for: page.size, wanted: 2), links: links,
                                               paper: options.paper, evenHighlights: options.evenHighlights).pngData()
                 }
                 guard let data else { throw ImportError.unreadable }
@@ -219,7 +227,12 @@ enum NotebookExporter {
                 let url = directory.appending(path: fileName(input.title, number: pageNumber(index, of: input.pages.count), extension: "svg"))
                 let title = input.allPages.count == 1 ? input.title : input.title + ", " + page.bookmarkTitle(number: numbers[page.id] ?? index + 1)
                 let shown = PageReach.shown(page, in: input.allPages, frames: frames)
-                let data = autoreleasepool { PageSVG.data(for: shown, ink: input.ink(for: page), assets: assets, title: title, options: options, links: links) }
+                let ownInk = input.ink(for: page)
+                let allIndex = input.allPages.firstIndex { $0.id == page.id }
+                let shownInk = allIndex.map {
+                    PageReach.ink(for: $0, in: input.allPages, frames: frames, own: ownInk) { input.ink(for: input.allPages[$0]) }
+                } ?? ownInk
+                let data = autoreleasepool { PageSVG.data(for: shown, ink: shownInk, assets: assets, title: title, options: options, links: links) }
                 try data.write(to: url, options: .atomic)
                 urls.append(url)
                 await progress(Double(index + 1) / count)

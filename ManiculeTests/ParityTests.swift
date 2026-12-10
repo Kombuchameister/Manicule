@@ -238,7 +238,7 @@ final class ParityTests: XCTestCase {
         session.go(to: 1, animated: false)
 
         func a5OnScreen() throws -> CGRect {
-            let slot = try XCTUnwrap(controller.canvas(forPage: 1)?.superview)
+            let slot = try XCTUnwrap(controller.slotView(forPage: 1))
             return slot.convert(slot.bounds, to: controller.view)
         }
         let before = try a5OnScreen()

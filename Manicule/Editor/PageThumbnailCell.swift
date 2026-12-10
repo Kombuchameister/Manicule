@@ -1,4 +1,5 @@
 import SwiftUI
+import PencilKit
 
 /// A grid tile, or a row at accessibility sizes; the current page is stitched and wears the notebook's ribbon.
 struct PageThumbnailCell: View {
@@ -135,14 +136,36 @@ extension NotebookDocument {
     /// The page as it is drawn: with the parts of other pages' items that reach onto it.
     func shown(_ page: NotebookPage) -> NotebookPage { PageReach.shown(page, in: pages) }
 
-    /// Thumbnail reflecting unsaved ink when the page is in memory, otherwise the cached saved one. Items of the pages
-    /// beside it that reach onto it show on it too.
+    /// Thumbnail reflecting unsaved ink when the page is in memory, otherwise the cached saved one. Items and ink of the
+    /// pages beside it that reach onto it show on it too.
     func thumbnail(for page: NotebookPage, night: Bool = false) async -> UIImage? {
-        let page = shown(page)
-        if hasUnsavedInk(page.id), let ink = loadedInk(page.id) {
-            let assets = package.assetsDirectory
-            return await Task.detached(priority: .utility) { PageThumbnailer.render(page: page, ink: ink, assets: assets, night: night) }.value
+        let shownPage = shown(page)
+        let index = pages.firstIndex { $0.id == page.id }
+        let neighborHasInk = index.map { i in
+            [i - 1, i + 1].contains { pages.indices.contains($0) && !pages[$0].isBoard && (pages[$0].inkHash != nil || loadedInk(pages[$0].id) != nil) }
+        } ?? false
+        if hasUnsavedInk(page.id) || neighborHasInk {
+            let own: PKDrawing
+            if let loaded = loadedInk(page.id) {
+                own = loaded
+            } else {
+                own = await ink(page.id)
+            }
+            let combined: PKDrawing
+            if let index, !page.isBoard {
+                combined = await PageReach.ink(for: index, in: pages, own: own) { other in
+                    guard pages[other].inkHash != nil || loadedInk(pages[other].id) != nil else { return nil }
+                    if let loaded = loadedInk(pages[other].id) { return loaded }
+                    return await ink(pages[other].id)
+                }
+            } else {
+                combined = own
+            }
+            if hasUnsavedInk(page.id) || combined.strokes.count != own.strokes.count {
+                let assets = package.assetsDirectory
+                return await Task.detached(priority: .utility) { PageThumbnailer.render(page: shownPage, ink: combined, assets: assets, night: night) }.value
+            }
         }
-        return await PageThumbnailer.thumbnail(package: package, page: page, night: night)
+        return await PageThumbnailer.thumbnail(package: package, page: shownPage, night: night)
     }
 }

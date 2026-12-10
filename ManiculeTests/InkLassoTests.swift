@@ -262,7 +262,7 @@ final class InkLassoTests: XCTestCase {
         XCTAssertEqual(landed.renderBounds.midY, 400, accuracy: 2)
         XCTAssertEqual(session.inkSelectionCount, 1)
 
-        let action = try XCTUnwrap(controller.canvas(forPage: 0)?.accessibilityCustomActions?.first { $0.name == "Paste" }, "VoiceOver pastes from the page itself")
+        let action = try XCTUnwrap(controller.pageAccessibilityElement(forPage: 0)?.accessibilityCustomActions?.first { $0.name == "Paste" }, "VoiceOver pastes from the page itself")
         XCTAssertTrue(action.actionHandler?(action) ?? false)
         XCTAssertEqual(document.loadedInk(first)?.strokes.count, 3)
 
@@ -283,7 +283,7 @@ final class InkLassoTests: XCTestCase {
         let document = session.document, first = document.pages[0].id, second = document.pages[1].id
         let held = CGPoint(x: 16 + 300, y: 16 + 400)
         func pasteAction() -> UIAccessibilityCustomAction? {
-            controller.canvas(forPage: 0)?.accessibilityCustomActions?.first { $0.name == "Paste Picture" }
+            controller.pageAccessibilityElement(forPage: 0)?.accessibilityCustomActions?.first { $0.name == "Paste Picture" }
         }
         XCTAssertFalse(controller.pastePicture(at: held), "nothing is on the clipboard yet")
         XCTAssertNil(pasteAction())
@@ -554,7 +554,7 @@ final class InkLassoTests: XCTestCase {
 
     /// Whether the screen shows ink at a point of the first page, by how far it is from the colour of bare paper.
     private func showsInk(at place: CGPoint, in controller: PageStackController) throws -> Bool {
-        let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), slot = try XCTUnwrap(canvas.superview), window = try XCTUnwrap(controller.view.window)
+        let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), slot = try XCTUnwrap(controller.slotView(forPage: 0)), window = try XCTUnwrap(controller.view.window)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in

@@ -47,8 +47,7 @@ final class InkArrivalTests: XCTestCase {
     }
 
     /// The points along the strokes where the screen shows only paper.
-    private func missing(_ strokes: [PKStroke], on canvas: PageCanvasView, in window: UIWindow) throws -> [CGPoint] {
-        let slot = try XCTUnwrap(canvas.superview)
+    private func missing(_ strokes: [PKStroke], on canvas: PageCanvasView, slot: UIView, in window: UIWindow) throws -> [CGPoint] {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
@@ -77,10 +76,10 @@ final class InkArrivalTests: XCTestCase {
     }
 
     /// Waits for the strokes to show in full, and returns what is still missing after fifteen seconds.
-    private func drawn(_ strokes: [PKStroke], on canvas: PageCanvasView, in window: UIWindow) async throws -> [CGPoint] {
+    private func drawn(_ strokes: [PKStroke], on canvas: PageCanvasView, slot: UIView, in window: UIWindow) async throws -> [CGPoint] {
         var missed: [CGPoint] = []
         for _ in 0..<150 {
-            missed = try missing(strokes, on: canvas, in: window)
+            missed = try missing(strokes, on: canvas, slot: slot, in: window)
             if missed.isEmpty { break }
             await pause(0.1)
         }
@@ -104,8 +103,8 @@ final class InkArrivalTests: XCTestCase {
             let added = shapes()
             XCTAssertTrue(document.updateInk([page: PKDrawing(strokes: ink.strokes + added)], actionName: "Draw Shape"))
 
-            let canvas = try XCTUnwrap(controller.canvas(forPage: 0))
-            let missed = try await drawn(added, on: canvas, in: window)
+            let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), slot = try XCTUnwrap(controller.slotView(forPage: 0))
+            let missed = try await drawn(added, on: canvas, slot: slot, in: window)
             XCTAssertEqual(canvas.drawing.strokes.count, added.count, "attempt \(attempt): the page loading doesn't put its old ink back")
             XCTAssertEqual(document.loadedInk(page)?.strokes.count, added.count)
             XCTAssertTrue(missed.isEmpty, "attempt \(attempt): \(missed.count) points of the shapes don't show, e.g. \(missed.prefix(3))")
@@ -119,21 +118,22 @@ final class InkArrivalTests: XCTestCase {
         _ = await document.ink(page)
         let added = shapes()
         XCTAssertTrue(document.updateInk([page: PKDrawing(strokes: added)], actionName: "Draw Shape"))
-        let canvas = try XCTUnwrap(controller.canvas(forPage: 0))
-        let firstMissed = try await drawn(added, on: canvas, in: window)
+        let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), slot = try XCTUnwrap(controller.slotView(forPage: 0))
+        let firstMissed = try await drawn(added, on: canvas, slot: slot, in: window)
         XCTAssertTrue(firstMissed.isEmpty)
         XCTAssertFalse(canvas.hasBlankInkTile)
 
         // What PencilKit leaves when memory runs short between drawing a tile and showing it.
-        let scale = canvas.zoomScale, rectangle = CGPoint(x: 320 * scale, y: 340 * scale)
+        let scale = canvas.zoomScale, offset = controller.canvasOffset(forPage: 0)
+        let rectangle = CGPoint(x: (320 + offset.dx) * scale, y: (340 + offset.dy) * scale)
         let tile = try XCTUnwrap(tileLayers(in: canvas).first { $0.contents != nil && $0.convert($0.bounds, to: canvas.layer).contains(rectangle) })
         tile.contents = nil
         XCTAssertTrue(canvas.hasBlankInkTile)
-        XCTAssertFalse(try missing(added, on: canvas, in: window).isEmpty, "the lost tile shows as missing ink")
+        XCTAssertFalse(try missing(added, on: canvas, slot: slot, in: window).isEmpty, "the lost tile shows as missing ink")
 
         canvas.tileChecks = 1
         controller.canvasViewDidFinishRendering(canvas)
-        let missed = try await drawn(added, on: canvas, in: window)
+        let missed = try await drawn(added, on: canvas, slot: slot, in: window)
         XCTAssertTrue(missed.isEmpty, "\(missed.count) points still missing, e.g. \(missed.prefix(3))")
         XCTAssertFalse(canvas.hasBlankInkTile)
         XCTAssertEqual(canvas.drawing.strokes.count, added.count)
@@ -147,11 +147,12 @@ final class InkArrivalTests: XCTestCase {
         _ = await document.ink(page)
         let ring = ShapeSnap.stroke(ShapeKind.circle.shape(from: CGPoint(x: 20, y: 60), to: CGPoint(x: 600, y: 640)), tool: PKInkingTool(.pen, color: .black, width: 3), startingNear: CGPoint(x: 20, y: 60))
         XCTAssertTrue(document.updateInk([page: PKDrawing(strokes: [ring])], actionName: "Draw Shape"))
-        let canvas = try XCTUnwrap(controller.canvas(forPage: 0))
-        let missed = try await drawn([ring], on: canvas, in: window)
+        let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), slot = try XCTUnwrap(controller.slotView(forPage: 0))
+        let missed = try await drawn([ring], on: canvas, slot: slot, in: window)
         XCTAssertTrue(missed.isEmpty)
         XCTAssertFalse(canvas.hasBlankInkTile)
-        let scale = canvas.zoomScale, middle = CGPoint(x: 310 * scale, y: 350 * scale)
+        let scale = canvas.zoomScale, offset = controller.canvasOffset(forPage: 0)
+        let middle = CGPoint(x: (310 + offset.dx) * scale, y: (350 + offset.dy) * scale)
         let tile = try XCTUnwrap(tileLayers(in: canvas).first { $0.convert($0.bounds, to: canvas.layer).contains(middle) })
         tile.contents = nil
         XCTAssertFalse(canvas.hasBlankInkTile, "no stroke runs through the middle of the ring, so its tile is meant to be empty")

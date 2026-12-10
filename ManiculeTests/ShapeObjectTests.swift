@@ -178,8 +178,7 @@ final class ShapeObjectTests: XCTestCase {
 
     /// Where a point of the first page lies in the stack.
     private func onFirstPage(_ controller: PageStackController, _ point: CGPoint) throws -> CGPoint {
-        let canvas = try XCTUnwrap(controller.canvas(forPage: 0))
-        let slot = try XCTUnwrap(canvas.superview)
+        let slot = try XCTUnwrap(controller.slotView(forPage: 0))
         let scale = slot.bounds.width / 612
         return CGPoint(x: slot.frame.minX / scale + point.x, y: slot.frame.minY / scale + point.y)
     }

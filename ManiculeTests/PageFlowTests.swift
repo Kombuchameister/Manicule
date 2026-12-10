@@ -173,7 +173,7 @@ final class PageFlowTests: XCTestCase {
         XCTAssertEqual(controller.liveCanvasCount, 1)
 
         session.enter(.selecting)
-        XCTAssertGreaterThan(controller.liveCanvasCount, 1, "selecting ink across pages lays the stack out")
+        XCTAssertGreaterThan(controller.liveSlotCount, 1, "selecting ink across pages lays the stack out")
         XCTAssertEqual(controller.currentPage, 3)
         XCTAssertFalse(scroll.alwaysBounceHorizontal)
         session.enter(.writing)

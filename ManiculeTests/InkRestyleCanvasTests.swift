@@ -172,7 +172,7 @@ final class InkRestyleCanvasTests: XCTestCase {
     func testATintedStrokeIsDrawnInItsNewColour() async throws {
         let editor = try await openEditor(ink: [PKDrawing(strokes: [stroke(from: CGPoint(x: 100, y: 300), to: CGPoint(x: 400, y: 300), width: 12)])])
         let controller = editor.controller
-        let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), slot = try XCTUnwrap(canvas.superview), window = try XCTUnwrap(controller.view.window)
+        let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), slot = try XCTUnwrap(controller.slotView(forPage: 0)), window = try XCTUnwrap(controller.view.window)
         func colour() -> (red: Int, green: Int, blue: Int) {
             let point = slot.convert(CGPoint(x: 250 * canvas.zoomScale, y: 300 * canvas.zoomScale), to: window)
             let format = UIGraphicsImageRendererFormat()

@@ -777,7 +777,8 @@ final class TutorSession: AudioSessionUser {
         var pages: [(label: String, jpeg: Data)] = [], skipped = 0
         let all = document.pages, frames = PageReach.frames(all)
         for (index, page) in all.enumerated() {
-            let ink = await document.ink(page.id)
+            let own = await document.ink(page.id)
+            let ink = await PageReach.ink(for: index, in: all, frames: frames, own: own) { await self.document.ink(all[$0].id) }
             guard Self.hasSomething(page, ink: ink) else { continue }
             // As the user sees it, with what reaches onto it from the pages beside it.
             let page = PageReach.shown(page, in: all, frames: frames)
@@ -840,9 +841,14 @@ final class TutorSession: AudioSessionUser {
 
     private func picture() async -> (jpeg: Data, frame: Frame, key: String)? {
         guard let (seen, rect) = looked() else { return nil }
+        let all = document.pages
         // As the user sees it, with what reaches onto it from the pages beside it.
-        let page = PageReach.shown(seen, in: document.pages)
-        let ink = await document.ink(page.id)
+        let page = PageReach.shown(seen, in: all)
+        let own = await document.ink(page.id)
+        let pageIndex = all.firstIndex { $0.id == page.id }
+        let ink = if let pageIndex {
+            await PageReach.ink(for: pageIndex, in: all, own: own) { await self.document.ink(all[$0].id) }
+        } else { own }
         let marks = layer.marks(on: page.id)
         let assets = document.package.assetsDirectory
         let number = (document.pages.firstIndex { $0.id == page.id } ?? 0) + 1

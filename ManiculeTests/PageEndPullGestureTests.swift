@@ -258,7 +258,7 @@ final class PageEndPullGestureTests: XCTestCase {
         try pull(lockedController, past: reach * 2)
         await pause(0.6)
         XCTAssertEqual(locked.document.pages.count, 2)
-        XCTAssertFalse(lockedController.canvas(forPage: 1)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false)
+        XCTAssertFalse(lockedController.pageAccessibilityElement(forPage: 1)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false)
 
         let (boarded, boardController, _) = try await open([letter(), .board(template: .grid, color: .white)])
         XCTAssertNotNil(boardController.openBoardID)
@@ -273,15 +273,15 @@ final class PageEndPullGestureTests: XCTestCase {
 
     func testVoiceOverAddsAPageFromTheLastPage() async throws {
         let (session, controller, _) = try await open([letter(), letter(.dotted, .sage)])
-        XCTAssertFalse(controller.canvas(forPage: 0)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false)
-        let action = try XCTUnwrap(controller.canvas(forPage: 1)?.accessibilityCustomActions?.first { $0.name == "Add Page" })
+        XCTAssertFalse(controller.pageAccessibilityElement(forPage: 0)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false)
+        let action = try XCTUnwrap(controller.pageAccessibilityElement(forPage: 1)?.accessibilityCustomActions?.first { $0.name == "Add Page" })
         XCTAssertTrue(action.actionHandler?(action) ?? false)
         XCTAssertEqual(session.document.pages.count, 3)
         XCTAssertEqual(session.document.pages[2].template, .dotted)
         XCTAssertEqual(session.currentPage, 2)
         await pause(0.5)
-        XCTAssertFalse(controller.canvas(forPage: 1)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false, "the old last page gives it up")
-        XCTAssertTrue(controller.canvas(forPage: 2)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false)
+        XCTAssertFalse(controller.pageAccessibilityElement(forPage: 1)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false, "the old last page gives it up")
+        XCTAssertTrue(controller.pageAccessibilityElement(forPage: 2)?.accessibilityCustomActions?.contains { $0.name == "Add Page" } ?? false)
     }
 
     // MARK: One page at a time
