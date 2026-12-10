@@ -2323,7 +2323,7 @@ final class TutorSession: AudioSessionUser {
                      "y_min": number("Optional. Bottom of y; fitted to the curves by default."), "y_max": number("Optional. Top of y.")],
                     required: ["functions"]),
         ] + (computes ? [
-            declare(.wolfram, "Have the Wolfram Engine on the user's Mac compute or plot something, when the user asks for Wolfram or for a graph plot_graph can't draw. You don't write the code: a stronger model reads the page and your request, writes the code and runs it, and the app puts the result, with its code attached, where deliver says; a plot always goes on the page, as a graph the user keeps. Takes some seconds. Returns the result, or why there is none.",
+            declare(.wolfram, "Have the Wolfram Engine on the user's Mac compute or plot something, when the user asks for Wolfram, for a graph plot_graph can't draw, or for a 3D plot. Call it in the same turn you say you will. You don't write the code: a stronger model reads the page and your request, writes the code and runs it, and the app puts the result, with its code attached, where deliver says; a plot always goes on the page, as a graph the user keeps. Takes some seconds. Returns the result, or why there is none.",
                     ["request": .object(["type": .string("STRING"), "description": .string("What to compute, in words: what the user asked for, as they put it, and which of their writing it is about, such as \"the integral on their last line, finishing it after their equals sign\", with any choice they made, such as an assumption or the form of the result. Not Wolfram Language.")]),
                      "replaces": .object(["type": .string("STRING"), "description": .string("Optional. The id of a Wolfram result on the page the user handed you, to change it where it is instead of adding a new one.")]),
                      "deliver": .object(["type": .string("STRING"), "enum": .array([.string("panel"), .string("page")]),
@@ -2370,7 +2370,11 @@ final class TutorSession: AudioSessionUser {
     page as a model the user can turn; otherwise work things out yourself as usual. You don't write \
     the code: say in request what to compute and \
     which of their writing it is about, and a stronger model reads the page, writes the code and runs it, which takes \
-    some seconds, so say in a few words that you're on it. A Wolfram result exists only when run_wolfram returned one: \
+    some seconds. Call run_wolfram as soon as you know what to ask for, in the same turn, and say in a few words that \
+    you're on it while it runs: a turn that only says you will compute or plot something does nothing. Never say you \
+    are working something out, plotting it or placing it unless you have called the tool for it in that turn. If you \
+    find you said so without calling it, tell the user plainly that you didn't start it, and call it now; don't give \
+    another reason for the delay. A Wolfram result exists only when run_wolfram returned one: \
     never say you used Wolfram or placed a Wolfram result otherwise. It carries its code, so it goes in the note or the \
     panel only through run_wolfram's deliver, never copied with show_math, write_math or write_text. If run_wolfram \
     returns an error, tell the user what it says.

@@ -193,4 +193,14 @@ final class WolframPlotTests: XCTestCase {
     func testTheAssistantIsToldWhichGraphsGoToWolfram() {
         XCTAssertTrue(TutorSession.wolframInstructions.contains("plot_graph can't draw"))
     }
+
+    /// On 2026-12-10 the voice model said "I will calculate and plot the vector field" and ended its turn without
+    /// calling run_wolfram, then blamed the wait on 3D plots taking time. It is told to call first, and to own up.
+    func testTheAssistantIsToldToCallWolframInTheTurnItPromisesIt() {
+        let instructions = TutorSession.wolframInstructions
+        XCTAssertTrue(instructions.contains("Call run_wolfram as soon as you know what to ask for, in the same turn"))
+        XCTAssertTrue(instructions.contains("unless you have called the tool for it in that turn"))
+        XCTAssertTrue(instructions.contains("tell the user plainly that you didn't start it"))
+        XCTAssertFalse(instructions.contains("so say in a few words that you're on it"), "no longer told to speak first")
+    }
 }
