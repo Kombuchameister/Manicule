@@ -246,6 +246,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         openInterval = signposter.beginInterval("Open to first ink")
         document.inkObserver = self
         document.onStructureChange = { [weak self] in self?.pagesDidChange() }
+        document.onInkChange = { [weak self] id in self?.inkChanged(onPage: id) }
         pages = document.pages
         linkTitles = LinkTitles(pages: pages, notebooks: session.notebookTitles)
         pageFlow = session.pageFlow
@@ -1037,8 +1038,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             slot.card = card
             nameCard(in: slot, at: index)
             drawCard(in: slot)
-        } else if page.hasItems {
-            syncItems(in: slot)
+        } else {
+            if page.hasItems { syncItems(in: slot) }
+            syncVisitors(in: slot, at: index)
         }
         showFind(in: slot)
         showAgentMarks(in: slot)
@@ -1097,6 +1099,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             canvas.clipsToBounds = true
             canvas.scrollsToTop = false
             canvas.maximumSupportedContentVersion = .latest
+            let follower = StrokeFollower()
+            follower.onChange = { [weak self] follower, ended in self?.followStroke(follower, ended: ended) }
+            canvas.addGestureRecognizer(follower)
         }
         canvas.overrideUserInterfaceStyle = .light
         canvas.evens = EvenHighlights.isOn
@@ -1150,6 +1155,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         canvas.isLoaded = true
         for canvas in canvas.both { canvas.tileChecks = 2 }
         setDrawingEnabled(canDraw, canvas)
+        if canvas !== zoomCanvas, let id = canvas.pageID, let index = index(of: id) { syncGuests(at: index) }
         if !firstInkReported, canvas.pageID == firstInkPage, ink.strokes.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.reportFirstInk() }
         }
@@ -1176,7 +1182,10 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         canvas.overrideUserInterfaceStyle = .light
         slots[id]?.canvas = nil
         canvas.pageActions = nil
-        applyingDrawing { canvas.ink = PKDrawing() }
+        applyingDrawing {
+            canvas.setGuests([])
+            canvas.ink = PKDrawing()
+        }
         if pool.count < 3 { pool.append(canvas) }
     }
 
@@ -1203,11 +1212,16 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
 
     // MARK: PKCanvasViewDelegate
 
-    /// The stroke-end path. Ink past the page edge is kept but never shown: the slot clips it, and every
-    /// renderer draws only the page rectangle.
+    /// The stroke-end path. Ink past the page's edge is kept with the page; the page beside it holds that part too,
+    /// with the rest of its ink near the edge, so an eraser or the lasso there changes the ink on both sides of the
+    /// line, and each page takes back what changed of its own.
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard let canvas = (canvasView as? PageCanvasView)?.owner, canvas.inkDidChange(), !isApplyingDrawing, canvas.isLoaded,
               let id = canvas.pageID else { return }
+        if canvas.guestsChanged {
+            returnGuests(from: canvas)
+            if let before = document.loadedInk(id), InkLasso.sameStrokes(before, canvas.ink) { return }
+        }
         canvas.strokeCount = nil
         // Ink written in the zoom window renumbers the strokes the lasso holds on that page.
         if inkSelection[id] != nil { setInkSelection([:]) }
@@ -1574,6 +1588,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// After any change to the pages: slots pick up their page's current items, and the selection follows its item.
     /// A page that moved or was renamed changes what the links to it say, so then every slot is gone over.
     private func refreshItems(all: Bool = false) {
+        let frames = PageReach.frames(pages)
         for (id, slot) in slots {
             guard let index = index(of: id) else { continue }
             let page = pages[index]
@@ -1582,11 +1597,177 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             if let card = slot.card {
                 if all { card.shownKey = nil }
                 drawCard(in: slot)
+                continue
             } else if changed || (all && page.hasItems) {
                 syncItems(in: slot)
             }
+            syncVisitors(in: slot, at: index, frames: frames, force: all)
+            syncGuests(at: index, frames: frames)
         }
         showSelection()
+    }
+
+    /// Pages whose ink changed since the pages beside them last showed what of it runs onto them.
+    private var inkChangedPages: Set<UUID> = []
+
+    /// A page's ink changed, by a stroke, an undo or a load: the pages near it show again what of it runs onto them,
+    /// once this turn of the run loop is over.
+    private func inkChanged(onPage id: UUID) {
+        guard inkChangedPages.insert(id).inserted, inkChangedPages.count == 1 else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let changed = inkChangedPages
+            inkChangedPages = []
+            let frames = PageReach.frames(pages)
+            let near = Set(changed.compactMap { index(of: $0) }.flatMap { PageReach.inkNeighbours(of: $0, in: pages, frames: frames) })
+            for index in near { syncGuests(at: index, frames: frames) }
+        }
+    }
+
+    /// The page a stroke is being drawn on whose part past the page's edge is drawn on the pages beside it, and
+    /// whether that drawing waits for the next turn of the run loop.
+    private var strokeMirrored: UUID?
+    private var mirrorWaits = false
+
+    /// A stroke being drawn runs past its page's edge: the page beside it draws that part from the touch until the
+    /// stroke lands, when its canvas is given it (see `syncGuests`).
+    private func followStroke(_ follower: StrokeFollower, ended: Bool) {
+        guard let touched = follower.view as? PageCanvasView, touched.owner !== zoomCanvas, let id = touched.owner.pageID else { return }
+        if ended {
+            guard strokeMirrored == id else { return }
+            strokeMirrored = nil
+            // Should the stroke not land as ink, as a scribble that erases doesn't, what was drawn of it goes.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, strokeMirrored == nil else { return }
+                for slot in slots.values where slot.strokeMirror != nil { slot.showStrokeMirror(nil, in: .zero) }
+            }
+            return
+        }
+        guard let tool = touched.tool as? PKInkingTool, touched.owner.isInUse, !touched.owner.rulerIsOut, let index = index(of: id),
+              StrokeMirror.leavesPage(follower.samples, size: pages[index].size, width: tool.width) else { return }
+        strokeMirrored = id
+        guard !mirrorWaits else { return }
+        mirrorWaits = true
+        DispatchQueue.main.async { [weak self, weak follower] in
+            guard let self else { return }
+            mirrorWaits = false
+            guard let follower, strokeMirrored == id, let index = self.index(of: id) else { return }
+            mirrorStroke(StrokeMirror.stroke(along: follower.samples, tool: tool), from: index)
+        }
+    }
+
+    private func mirrorStroke(_ stroke: PKStroke?, from index: Int) {
+        guard let stroke else { return }
+        let frames = PageReach.frames(pages), from = frames[index]
+        for other in PageReach.inkNeighbours(of: index, in: pages, frames: frames) {
+            let page = pages[other]
+            guard let slot = slots[page.id], slot.card == nil else { continue }
+            var placed = stroke
+            placed.transform = CGAffineTransform(translationX: from.minX - frames[other].minX, y: from.minY - frames[other].minY)
+            let drawing = PKDrawing(strokes: [placed])
+            let rect = drawing.bounds.intersection(CGRect(origin: .zero, size: page.size)).integral
+            guard !rect.isNull, !rect.isEmpty else {
+                slot.showStrokeMirror(nil, in: .zero)
+                continue
+            }
+            let scale = PageItemView.drawingScale(for: CGSize(width: rect.width * bakedScale, height: rect.height * bakedScale),
+                                                  screen: max(traitCollection.displayScale, 1)) * bakedScale
+            var image: UIImage?
+            UITraitCollection(userInterfaceStyle: page.inkAppearance(night: night)).performAsCurrent { image = drawing.image(from: rect, scale: scale) }
+            slot.showStrokeMirror(image, in: rect.scaled(by: bakedScale))
+        }
+    }
+
+    /// Pages whose canvas waits for the pen to lift before it is given the ink of the pages beside it again.
+    private var guestsWaiting: Set<UUID> = []
+
+    /// Lays on a page's canvas the ink of the pages beside it that lies near it (see `PageCanvasView.guests`), from
+    /// their ink in memory. Ink not yet read is read, and laid once it has been. A canvas being drawn on, or showing a
+    /// stroke as drawn while the page holds it reshaped, is given it when it is at rest.
+    private func syncGuests(at index: Int, frames: [CGRect]? = nil) {
+        guard pages.indices.contains(index) else { return }
+        let page = pages[index]
+        guard let canvas = canvases[page.id], canvas.isLoaded else { return }
+        guard !canvas.isInUse, !canvas.isHolding else {
+            guard guestsWaiting.insert(page.id).inserted else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self, guestsWaiting.remove(page.id) != nil, let index = self.index(of: page.id) else { return }
+                syncGuests(at: index)
+            }
+            return
+        }
+        let frames = frames ?? PageReach.frames(pages)
+        var near: [PageReach.NearInk] = []
+        if replay == nil, !page.isBoard {
+            for other in PageReach.inkNeighbours(of: index, in: pages, frames: frames) where document.loadedInk(pages[other].id) == nil {
+                let id = pages[other].id
+                Task { [weak self] in _ = await self?.document.ink(id) }
+            }
+            near = PageReach.nearInk(onto: index, in: pages, frames: frames) { document.loadedInk($0.id) }
+        }
+        applyingDrawing { canvas.setGuests(near) }
+        guard slots[page.id]?.strokeMirror != nil else { return }
+        // Once PencilKit has drawn what it was given.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, strokeMirrored == nil else { return }
+            slots[page.id]?.showStrokeMirror(nil, in: .zero)
+        }
+    }
+
+    /// PencilKit changed the ink of the pages beside this one that the canvas holds, with an eraser or its lasso:
+    /// each page whose ink it is takes the change, in the same undo step as whatever changed on this page.
+    private func returnGuests(from canvas: PageCanvasView) {
+        let laid = canvas.guests, now = canvas.guestStrokes, origins = canvas.guestOrigins
+        canvas.acceptGuests()
+        func back(_ stroke: PKStroke) -> (page: UUID, stroke: PKStroke)? {
+            guard let origin = origins[PageCanvasView.StrokeKey(stroke)] else { return nil }
+            var placed = stroke
+            placed.transform = stroke.transform.concatenating(CGAffineTransform(translationX: -origin.shift.dx, y: -origin.shift.dy))
+            return (origin.page, placed)
+        }
+        var gone: [UUID: [PKStroke]] = [:], come: [UUID: [PKStroke]] = [:]
+        for stroke in laid { if let found = back(stroke) { gone[found.page, default: []].append(found.stroke) } }
+        for stroke in now { if let found = back(stroke) { come[found.page, default: []].append(found.stroke) } }
+        var changes: [UUID: PKDrawing] = [:]
+        for page in Set(gone.keys).union(come.keys) {
+            guard let ink = document.loadedInk(page) else { continue }
+            let changed = Self.replacing(gone[page] ?? [], with: come[page] ?? [], in: ink.strokes)
+            if !InkLasso.sameStrokes(ink, changed) { changes[page] = changed }
+        }
+        guard !changes.isEmpty else { return }
+        document.updateInk(changes, actionName: String(localized: "Ink"))
+    }
+
+    /// `strokes` with each of `gone` that it holds taken out, and `come` put where the first of them was.
+    static func replacing(_ gone: [PKStroke], with come: [PKStroke], in strokes: [PKStroke]) -> PKDrawing {
+        func print(_ stroke: PKStroke) -> [CGFloat] {
+            let path = stroke.path, t = stroke.transform
+            var parts: [CGFloat] = [CGFloat(path.creationDate.timeIntervalSinceReferenceDate), CGFloat(stroke.randomSeed), CGFloat(path.count),
+                                    t.a, t.b, t.c, t.d, (t.tx * 64).rounded(), (t.ty * 64).rounded()]
+            if let first = path.first { parts += [first.location.x, first.location.y] }
+            return parts
+        }
+        var left = gone.reduce(into: [[CGFloat]: Int]()) { $0[print($1), default: 0] += 1 }
+        var kept: [PKStroke] = [], at: Int?
+        for stroke in strokes {
+            let key = print(stroke)
+            if let count = left[key], count > 0 {
+                left[key] = count - 1
+                if at == nil { at = kept.count }
+            } else {
+                kept.append(stroke)
+            }
+        }
+        kept.insert(contentsOf: come, at: at ?? kept.count)
+        return PKDrawing(strokes: kept)
+    }
+
+    /// The items of the pages beside a page that reach onto it are drawn on it too, under its own, so the pages read as
+    /// one sheet (see `PageReach`).
+    private func syncVisitors(in slot: PageSlotView, at index: Int, frames: [CGRect]? = nil, force: Bool = false) {
+        guard slot.card == nil else { return }
+        let visitors = PageReach.visitors(onto: index, in: pages, frames: frames)
+        slot.syncVisitors(visitors, assets: document.package.assetsDirectory, scale: bakedScale, links: linkTitles, lifted: session.liftedTapes, force: force)
     }
 
     private func item(_ selection: ItemSelection) -> PageItem? {
@@ -1655,6 +1836,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             cropView.scale = bakedScale
             slot.bringSubviewToFront(cropView)
         }
+        // In the stack, an item reaching past its page shows whole while it is selected, with its outline and handles, so
+        // it can be taken from the page it reaches as well as from its own. A page laid out alone has nothing beside it.
+        if !view.isChanging { liftSlot(item.overhangs(slot.page.size) && layout.alone == nil ? slot : nil) }
         layoutTextEditor()
     }
 
@@ -1718,15 +1902,14 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         slot.itemViews[item.id]?.update(item, onDark: slot.page.isDark(night: night), links: linkTitles, lifted: session.liftedTapes.contains(item.id))
         slot.itemViews[item.id]?.layout(scale: bakedScale)
         selectionView?.show(item)
-        // While it is being changed the item may be dragged past its page's edge: it shows over the next page instead of
-        // being cut off there.
+        // While it is being changed the item may be dragged past its page's edge: its page draws it whole over the pages
+        // beside it, which put away the part of it they showed until it is let go.
         liftSlot(final ? nil : slot)
+        for other in slots.values { other.hiddenVisitor = final ? nil : item.id }
         guard final else { return }
         let landed = Self.landing(of: item, from: selection.pageID, frames: stackFrames)
         if let (target, moved) = landed, target != selection.pageID {
-            let actionName = String(localized: "Move to Another Page")
-            document.updateItems(onPage: selection.pageID, actionName: actionName) { items in items.removeAll { $0.id == item.id } }
-            document.updateItems(onPage: target, actionName: actionName) { items in items.append(moved) }
+            document.moveItem(item.id, from: selection.pageID, to: target, as: moved)
             session.selection = ItemSelection(pageID: target, itemID: item.id)
             return
         }
@@ -1766,16 +1949,25 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// The topmost thing under a point in the scroll view: tape first, since it lies over the rest.
     private func item(at point: CGPoint, tapeOnly: Bool = false) -> ItemSelection? {
         guard bakedScale > 0 else { return nil }
-        for slot in slots.values where slot.page.hasItems && slot.card == nil {
+        for slot in slots.values where slot.card == nil {
             let local = contentView.convert(point, from: scrollView)
             guard slot.frame.contains(local) else { continue }
             let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
-            let items = slot.page.items
-            let hit = items.last { $0.isOverInk && $0.contains(onPage, slop: tapeOnly ? 0 : 6) }
-                ?? (tapeOnly ? nil : items.last { $0.content != .unknown && $0.contains(onPage, slop: 6) })
-            if let hit { return ItemSelection(pageID: slot.page.id, itemID: hit.id) }
+            let items = shownItems(in: slot)
+            let hit = items.last { $0.item.isOverInk && $0.item.contains(onPage, slop: tapeOnly ? 0 : 6) }
+                ?? (tapeOnly ? nil : items.last { $0.item.content != .unknown && $0.item.contains(onPage, slop: 6) })
+            if let hit { return hit.selection }
         }
         return nil
+    }
+
+    /// Everything a page shows, back to front, as it lies on that page: the parts of other pages' items that reach onto
+    /// it, then its own; each with the selection that picks it up on the page that holds it. A part whose page isn't
+    /// laid out, as in One Page at a Time, is only shown: the item is picked up on its own page.
+    private func shownItems(in slot: PageSlotView) -> [(item: PageItem, selection: ItemSelection)] {
+        let visiting = slot.visitors.filter { slots[$0.owner] != nil }.map { ($0.item, ItemSelection(pageID: $0.owner, itemID: $0.item.id)) }
+        guard slot.page.hasItems else { return visiting }
+        return visiting + slot.page.items.map { ($0, ItemSelection(pageID: slot.page.id, itemID: $0.id)) }
     }
 
     // MARK: Wolfram results
@@ -1785,12 +1977,12 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func wolframCode(at point: CGPoint) -> WolframSource? {
         guard bakedScale > 0 else { return nil }
         let local = contentView.convert(point, from: scrollView)
-        for slot in slots.values where slot.page.hasItems && slot.card == nil && slot.frame.insetBy(dx: -30, dy: -30).contains(local) {
+        for slot in slots.values where slot.card == nil && slot.frame.insetBy(dx: -30, dy: -30).contains(local) {
             let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
-            for item in slot.page.items.reversed() {
+            for (item, selection) in shownItems(in: slot).reversed() {
                 guard let code = item.wolframCode else { continue }
                 let source = WolframSource(code: code, lhs: item.text?.wolframLHS, finishesLine: item.text?.wolframFinishesLine == true,
-                                           isPlot: item.isWolframPlot, item: ItemSelection(pageID: slot.page.id, itemID: item.id))
+                                           isPlot: item.isWolframPlot, item: selection)
                 let dx = onPage.x - item.center.x, dy = onPage.y - item.center.y
                 let x = dx * cos(-item.rotation) - dy * sin(-item.rotation) + item.size.width / 2
                 let y = dx * sin(-item.rotation) + dy * cos(-item.rotation) + item.size.height / 2
@@ -1838,7 +2030,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     }
 
     func tapesDidChange() {
-        for slot in slots.values where slot.page.hasItems { slot.showLifted(session.liftedTapes, links: linkTitles) }
+        for slot in slots.values where slot.page.hasItems || !slot.visitors.isEmpty { slot.showLifted(session.liftedTapes, links: linkTitles) }
         mirrored = nil
         mirrorPresentation()
     }
@@ -2049,6 +2241,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         slot.insertSubview(markers, belowSubview: view)
         typingMarkers = markers
         slot.itemViews[item.id]?.isHidden = true
+        // The words being typed show over the page beside it too; the part it showed there waits until typing ends.
+        for other in slots.values { other.hiddenVisitor = item.id }
         selectionView?.isEditing = true
         session.isEditingText = true
         layoutTextEditor()
@@ -2239,6 +2433,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         typingMarkers?.removeFromSuperview()
         typingMarkers = nil
         if let typing { slots[typing.pageID]?.itemViews[typing.itemID]?.isHidden = false }
+        for other in slots.values where other.hiddenVisitor == typing?.itemID { other.hiddenVisitor = nil }
         typing = nil
         typed = nil
         pendingEdit = nil
@@ -3243,7 +3438,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         caughtItems = [:]
         var caught: InkSelection = [:]
         let box = ShapeRecognizer.bounds(of: outline)
-        for (id, frame) in stackFrames where frame.intersects(box) {
+        // A page's ink can run over the line onto the next, so the pages beside the lasso are looked through too.
+        for (id, frame) in stackFrames where frame.insetBy(dx: 0, dy: -frame.height / 2).intersects(box) {
             guard let ink = document.loadedInk(id), !ink.strokes.isEmpty else { continue }
             let local = outline.map { CGPoint(x: $0.x - frame.minX, y: $0.y - frame.minY) }
             caught[id] = InkLasso.strokes(in: ink, inside: local)
@@ -4994,8 +5190,9 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func mirrorPresentation() {
         guard let index = presentedPage, effectiveScale > 0, let pixels = ExternalDisplay.shared.pixelSize(for: self) else { return }
         let frame = presentedFrame(index), area = readableArea
-        // A whiteboard is shown as the part of it that has something on it.
-        let page = layout.solo == index ? Whiteboard.piece(of: pages[index], in: frame) : pages[index]
+        // A whiteboard is shown as the part of it that has something on it; a page with what reaches onto it from the
+        // pages beside it.
+        let page = layout.solo == index ? Whiteboard.piece(of: pages[index], in: frame) : PageReach.shown(pages[index], in: pages)
         let visible = CGRect(x: (scrollView.contentOffset.x + area.minX) / effectiveScale, y: (scrollView.contentOffset.y + area.minY) / effectiveScale,
                              width: area.width / effectiveScale, height: area.height / effectiveScale).intersection(frame)
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -5012,7 +5209,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         let width = PresentationStage.renderWidth(pageSize: page.size, pixels: pixels)
         Task { [weak self] in
             guard let self else { return }
-            let ink = await self.document.ink(page.id)
+            let ink = await self.document.shownInk(of: page)
             let image = await Task.detached(priority: .userInitiated) {
                 PageRenderer.image(of: page, ink: ink, assets: assets, width: width, links: titles, lifted: lifted, evenHighlights: even)
             }.value
