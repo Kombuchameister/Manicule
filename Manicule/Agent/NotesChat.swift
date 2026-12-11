@@ -315,7 +315,7 @@ final class NotesChat {
     private(set) var reading: (done: Int, total: Int)?
     /// Pages that weren't read in time for the last reading of the notes, and are being read in the background.
     private(set) var stillReading = 0
-    var provider: AIProvider = AISettings.chatProvider
+    var provider: AIProvider = AISettings.provider(for: .notes)
 
     @ObservationIgnored private var notebooks: [NotesRetrieval.Notebook]
     @ObservationIgnored private let root: StorageRoot
@@ -414,7 +414,7 @@ final class NotesChat {
             let earlier = index > 0 ? self.turns[index - 1].question : ""
             let sources = NotesRetrieval.best(all, for: question + " " + earlier, budget: self.budget,
                                               broadly: self.notebooks.count <= 1)
-            let client = AIClient(self.provider)
+            let client = AIClient(self.provider, use: .notes)
             self.turns[index].sources = sources
             self.turns[index].unread = self.stillReading
             self.turns[index].model = client.label

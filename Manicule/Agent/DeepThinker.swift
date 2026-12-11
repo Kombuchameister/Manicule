@@ -43,12 +43,12 @@ struct DeepThinker: Sendable {
     - code: Wolfram Language that stands alone and ends in the expression whose value is the answer: a formula or value, or, \
     when a graph or plot is asked for, the plot. Name symbols as the user writes them, so the result reads like their notes: a Greek letter as the \
     letter itself, such as \\[CapitalLambda] or \\[Lambda], and a subscripted symbol as Subscript[k, "E"], its label in \
-    quotes. Wolfram takes every variable to be possibly complex, which is slow and buries the result in conditions: active \
-    page/notebook assumptions listed in the prompt are already in $Assumptions (keep their exact symbol names), and put in \
-    Assumptions only what additional domain conditions a physicist would take for granted here, such as a mass or a cut-off being real and positive, and no \
-    more, since Wolfram adds whatever conditions the result still needs.
-    - assumptions: optional list of any new domain assumptions your code relies on (that were not already listed as active), \
-    each with "label" (TeX without $, like "m > 0" or "n \\\\in \\\\mathbb{Z}") and "wolfram" (WL predicate, like "m > 0" or "Element[n, Integers]"). Omit or leave empty when none are needed.
+    quotes. Active page/notebook assumptions listed in the prompt are already in $Assumptions (keep their exact symbol names). \
+    Do not invent or inject unstated Assumptions -> ... into code unless the user explicitly wrote or asked for those conditions \
+    (or a previous attempt returned unevaluated without them): let Wolfram evaluate under $Assumptions alone so it returns a \
+    ConditionalExpression whenever an answer depends on unstated domain conditions, and the app displays them to the user.
+    - assumptions: optional list of any extra domain assumptions your code explicitly assumes (beyond those already listed as active), \
+    each with "label" (TeX without $, like "m > 0" or "n \\\\in \\\\mathbb{Z}") and "wolfram" (WL predicate, like "m > 0" or "Element[n, Integers]"). Leave empty whenever Wolfram can return a ConditionalExpression instead.
     - A plot: end the code in one plot, never a row, grid or list of them. A 2D plot of curves and points alone (Plot, ParametricPlot, PolarPlot, \
     ContourPlot of equations written with ==, ListPlot, ListLinePlot) is redrawn by the app in its own style from its \
     lines and points, as a graph; any other 2D plot (ContourPlot or DensityPlot of a function, RegionPlot, VectorPlot, \
@@ -179,7 +179,7 @@ struct DeepThinker: Sendable {
 
     /// The request for one question: the brief, the question with what the live model knows of the conversation, the
     /// pictures of the notes (`seen` says which they are), and as much thinking as the model allows.
-    static func request(question: String, context: String, pictures: [Data], seen: String = "", brief: String = Self.brief, thinks: Bool = true) -> JSONValue {
+    static func request(question: String, context: String, pictures: [Data], seen: String = "", brief: String = Self.brief, thinks: Bool = true, thinkingLevel: String? = nil) -> JSONValue {
         var parts: [JSONValue] = pictures.map {
             .object(["inlineData": .object(["mimeType": .string("image/jpeg"), "data": .string($0.base64EncodedString())])])
         }
@@ -188,7 +188,7 @@ struct DeepThinker: Sendable {
         if !pictures.isEmpty, !seen.isEmpty { asked += "\n\n\(seen)" }
         parts.append(.object(["text": .string(asked)]))
         var generation: [String: JSONValue] = [:]
-        if thinks { generation["thinkingConfig"] = .object(["thinkingLevel": .string("HIGH")]) }
+        if thinks { generation["thinkingConfig"] = .object(["thinkingLevel": .string(thinkingLevel ?? "HIGH")]) }
         return .object([
             "systemInstruction": .object(["parts": .array([.object(["text": .string(brief)])])]),
             "contents": .array([.object(["role": .string("user"), "parts": .array(parts)])]),
@@ -236,16 +236,36 @@ struct DeepThinker: Sendable {
 
     /// Asks one model. A model that won't take the thinking setting is asked again without it.
     private func ask(_ model: String, question: String, context: String, pictures: [Data], seen: String, brief: String) async throws -> (text: String, model: String) {
-        guard let url = URL(string: Self.base + model + ":generateContent") else { throw Failure(message: "Bad model name \(model)") }
-        do {
-            let reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen, brief: brief))
-            guard let text = Self.text(of: reply) else { throw Failure(message: "\(model) gave no answer.") }
-            return (text, model)
-        } catch let failure as Failure where failure.message.localizedCaseInsensitiveContains("thinking") {
-            let reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen, brief: brief, thinks: false))
-            guard let text = Self.text(of: reply) else { throw Failure(message: "\(model) gave no answer.") }
-            return (text, model)
+        let res = try await askWithUsage(model, question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        return (res.text, res.model)
+    }
+
+    /// Asks a specific Gemini model (bare ID or `models/...`), falling back without thinking if rejected.
+    func answer(model: String, question: String, context: String, pictures: [Data], seen: String,
+                brief: String = Self.brief, thinkingLevel: GeminiThinkingLevel = .high) async throws -> (text: String, model: String, inputTokens: Int?, outputTokens: Int?) {
+        let clean = AIModelCatalog.normalizeGeminiID(model)
+        guard !clean.isEmpty else {
+            let res = try await answer(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+            return (res.text, res.model, nil, nil)
         }
+        return try await askWithUsage("models/\(clean)", question: question, context: context, pictures: pictures, seen: seen, brief: brief, thinkingLevel: thinkingLevel)
+    }
+
+    private func askWithUsage(_ model: String, question: String, context: String, pictures: [Data], seen: String,
+                              brief: String, thinkingLevel: GeminiThinkingLevel = .high) async throws -> (text: String, model: String, inputTokens: Int?, outputTokens: Int?) {
+        guard let url = URL(string: Self.base + model + ":generateContent") else { throw Failure(message: "Bad model name \(model)") }
+        let apiLevel = thinkingLevel.apiLevel
+        let reply: JSONValue
+        do {
+            reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen, brief: brief,
+                                                     thinks: apiLevel != nil, thinkingLevel: apiLevel))
+        } catch let failure as Failure where apiLevel != nil && failure.message.localizedCaseInsensitiveContains("thinking") {
+            reply = try await post(url, Self.request(question: question, context: context, pictures: pictures, seen: seen, brief: brief, thinks: false))
+        }
+        guard let text = Self.text(of: reply) else { throw Failure(message: "\(model) gave no answer.") }
+        let resolved = reply["modelVersion"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? model
+        let usage = reply["usageMetadata"]
+        return (text, resolved, usage?["promptTokenCount"]?.intValue, usage?["candidatesTokenCount"]?.intValue)
     }
 
     // MARK: On a ChatGPT plan
@@ -296,56 +316,151 @@ struct DeepThinker: Sendable {
         return (model, effort)
     }
 
-    /// Asks the model pinned for Think Harder, at its effort, once Codex's list shows the plan has it.
-    static func answerWithChatGPT(question: String, context: String, pictures: [Data], seen: String, brief: String = Self.brief) async throws -> (text: String, model: String) {
-        let pin = ChatGPTPin.thinkHarder
-        let headers = try await ChatGPTAuth.headers()
-        try await pin.check(headers: headers)
-
-        var request = URLRequest(url: URL(string: ChatGPTAuth.responsesEndpoint)!, timeoutInterval: 240)
-        request.httpMethod = "POST"
-        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONEncoder().encode(chatGPTRequest(pin, question: question, context: context, pictures: pictures, seen: seen, brief: brief))
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw Failure(message: pin.refusal(AIClient.problem(in: data, status: 0), status: status)) }
-        let stream = String(decoding: data, as: UTF8.self)
-        guard let text = chatGPTText(ofStream: stream) else { throw Failure(message: "\(pin.model) gave no answer.") }
-        let said = chatGPTModel(ofStream: stream)
-        return (text, "\(said.model ?? pin.model), \(said.effort ?? pin.effort) reasoning")
+    /// Token counts reported in Codex's stream, when present.
+    static func chatGPTUsage(ofStream stream: String) -> (inputTokens: Int?, outputTokens: Int?) {
+        var input: Int?, output: Int?
+        for line in stream.split(whereSeparator: \.isNewline) where line.hasPrefix("data: ") {
+            guard let data = line.dropFirst(6).data(using: .utf8), let event = try? JSONDecoder().decode(JSONValue.self, from: data),
+                  let usage = event["response"]?["usage"] else { continue }
+            if let i = usage["input_tokens"]?.intValue { input = i }
+            if let o = usage["output_tokens"]?.intValue { output = o }
+        }
+        return (input, output)
     }
 
-    /// Asks whichever thinking model is configured in Settings › Assistant or AI Models, usable outside a voice session.
-    @MainActor
-    static func ask(question: String, context: String = "", pictures: [Data] = [], seen: String = "",
-                    brief: String = Self.brief) async throws -> (text: String, model: String) {
-        switch TutorSettings.thinker {
-        case .chatGPT:
-            return try await answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
-        case .gemini:
-            if let key = TutorKey.read() {
-                return try await DeepThinker(apiKey: key).answer(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
-            }
-            if AISettings.chatProvider != .onDevice, AISettings.chatProvider.isConfigured {
-                return try await answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
-            }
-            throw Failure(message: String(localized: "Set up a Gemini API key or an AI provider in Settings › Assistant or AI Models."))
-        case .chatModel:
-            return try await answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+    /// Asks the model pinned for `use`, at its effort, once Codex's list shows the plan has it.
+    static func answerWithChatGPT(pin: ChatGPTPin = .thinkHarder, feature: String = AIUse.thinkHarder.title,
+                                  question: String, context: String, pictures: [Data], seen: String,
+                                  brief: String = Self.brief) async throws -> (text: String, model: String) {
+        let started = Date.now
+        do {
+            let headers = try await ChatGPTAuth.headers()
+            try await pin.check(headers: headers)
+
+            var request = URLRequest(url: URL(string: ChatGPTAuth.responsesEndpoint)!, timeoutInterval: 240)
+            request.httpMethod = "POST"
+            for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            request.httpBody = try JSONEncoder().encode(chatGPTRequest(pin, question: question, context: context, pictures: pictures, seen: seen, brief: brief))
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else { throw Failure(message: pin.refusal(AIClient.problem(in: data, status: 0), status: status)) }
+            let stream = String(decoding: data, as: UTF8.self)
+            guard let text = chatGPTText(ofStream: stream) else { throw Failure(message: "\(pin.model) gave no answer.") }
+            let said = chatGPTModel(ofStream: stream)
+            let usage = chatGPTUsage(ofStream: stream)
+            let resolvedModel = said.model ?? pin.model
+            let resolvedEffort = said.effort ?? pin.effort
+            AIUsageLog.log(AIUsageEntry(
+                feature: feature,
+                provider: AIProvider.chatGPT.title,
+                model: resolvedModel,
+                durationSeconds: Date.now.timeIntervalSince(started),
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                outcome: .succeeded
+            ))
+            return (text, "\(AIProvider.chatGPT.title) · \(resolvedModel), \(resolvedEffort) reasoning")
+        } catch {
+            AIUsageLog.log(AIUsageEntry(
+                feature: feature,
+                provider: AIProvider.chatGPT.title,
+                model: pin.model,
+                durationSeconds: Date.now.timeIntervalSince(started),
+                outcome: .failed,
+                error: error.localizedDescription
+            ))
+            throw error
         }
     }
 
-    /// Asks the model chosen for chatting in Settings › AI Models.
-    static func answerWithChatModel(question: String, context: String, pictures: [Data], seen: String, brief: String = Self.brief) async throws -> (text: String, model: String) {
-        let client = AIClient(AISettings.chatProvider)
+    /// Asks whichever thinking model is configured in Settings › AI Models, usable outside a voice session.
+    @MainActor
+    static func ask(question: String, context: String = "", pictures: [Data] = [], seen: String = "",
+                    brief: String = Self.brief) async throws -> (text: String, model: String) {
+        let provider = AISettings.provider(for: .thinkHarder)
+        let model = AISettings.model(for: .thinkHarder, provider: provider)
+        switch provider {
+        case .chatGPT:
+            return try await answerWithChatGPT(pin: .thinkHarder, feature: AIUse.thinkHarder.title,
+                                               question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        case .gemini:
+            guard let key = TutorKey.read() else {
+                throw Failure(message: String(localized: "Add a Gemini API key in Settings › AI Providers."))
+            }
+            let started = Date.now
+            let level = AISettings.geminiThinkingLevel(for: .thinkHarder)
+            do {
+                let res = try await DeepThinker(apiKey: key).answer(
+                    model: model, question: question, context: context, pictures: pictures, seen: seen, brief: brief, thinkingLevel: level
+                )
+                let cleanModel = AIModelCatalog.normalizeGeminiID(res.model)
+                AIUsageLog.log(AIUsageEntry(
+                    feature: AIUse.thinkHarder.title,
+                    provider: AIProvider.gemini.title,
+                    model: cleanModel,
+                    durationSeconds: Date.now.timeIntervalSince(started),
+                    inputTokens: res.inputTokens,
+                    outputTokens: res.outputTokens,
+                    outcome: .succeeded
+                ))
+                return (res.text, AIClient.label(.gemini, model: cleanModel))
+            } catch {
+                AIUsageLog.log(AIUsageEntry(
+                    feature: AIUse.thinkHarder.title,
+                    provider: AIProvider.gemini.title,
+                    model: AIModelCatalog.normalizeGeminiID(model),
+                    durationSeconds: Date.now.timeIntervalSince(started),
+                    outcome: .failed,
+                    error: error.localizedDescription
+                ))
+                throw error
+            }
+        case .openAI, .anthropic, .custom:
+            return try await answerWithProvider(provider, model: model, use: .thinkHarder,
+                                                question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        case .onDevice:
+            throw Failure(message: String(localized: "Choose a cloud AI provider for Think Harder in Settings › AI Models."))
+        }
+    }
+
+    /// Asks the model chosen under Settings › AI Models › Wolfram Tasks.
+    @MainActor
+    static func askForWolfram(question: String, context: String = "", pictures: [Data] = [], seen: String = "",
+                              brief: String = Self.wolframBrief) async throws -> (text: String, model: String) {
+        let provider = AISettings.provider(for: .wolfram)
+        let model = AISettings.model(for: .wolfram, provider: provider)
+        switch provider {
+        case .chatGPT:
+            return try await answerWithChatGPT(pin: .wolfram, feature: AIUse.wolfram.title,
+                                               question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        case .gemini, .openAI, .anthropic, .custom:
+            return try await answerWithProvider(provider, model: model, use: .wolfram,
+                                                question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+        case .onDevice:
+            throw Failure(message: String(localized: "Choose a cloud AI provider for Wolfram Tasks in Settings › AI Models."))
+        }
+    }
+
+    /// Asks a specific `AIProvider` using `AIClient`.
+    static func answerWithProvider(_ provider: AIProvider, model: String? = nil, use: AIUse = .notes,
+                                   question: String, context: String, pictures: [Data], seen: String,
+                                   brief: String = Self.brief) async throws -> (text: String, model: String) {
+        let client = AIClient(provider, model: model, use: use)
         var asked = question
         if !context.isEmpty { asked += "\n\nWhat the conversation so far makes relevant:\n\(context)" }
         if !pictures.isEmpty, !seen.isEmpty, client.provider.seesPictures { asked += "\n\n\(seen)" }
         let shown = client.provider.seesPictures ? pictures : []
-        let text = try await client.reply(system: brief, messages: [AIMessage(role: .user, text: asked, pictures: shown)], maxTokens: 16_000)
-        return (text, client.label)
+        let reply = try await client.answer(system: brief, messages: [AIMessage(role: .user, text: asked, pictures: shown)], maxTokens: 16_000)
+        return (reply.text, AIClient.label(provider, model: reply.model))
+    }
+
+    /// Asks the model chosen for chatting in Settings › AI Models.
+    static func answerWithChatModel(question: String, context: String, pictures: [Data], seen: String, brief: String = Self.brief) async throws -> (text: String, model: String) {
+        let provider = AISettings.provider(for: .notes)
+        return try await answerWithProvider(provider, model: AISettings.model(for: .notes, provider: provider), use: .notes,
+                                            question: question, context: context, pictures: pictures, seen: seen, brief: brief)
     }
 
     private func get(_ url: URL) async throws -> JSONValue {

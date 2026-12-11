@@ -62,6 +62,20 @@ final class MathAssumptionsTests: XCTestCase {
 
         let local = MathAssumptions.parseLocal("Let m, ω > 0; n ∈ ℤ\na ≠ 0")
         XCTAssertEqual(local.map(\.wolfram), ["m > 0", "\\[Omega] > 0", "Element[n, Integers]", "a != 0"])
+
+        let latexWrapped = MathAssumptions.parseLocal("\\text{Let } m, \\omega > 0 ; n \\in \\mathbb{Z}")
+        XCTAssertEqual(latexWrapped.map(\.wolfram), ["m > 0", "\\[Omega] > 0", "Element[n, Integers]"])
+        XCTAssertEqual(
+            MathAssumptions.parseLocalStrict("\\text{Let } m, \\omega > 0 ; n \\in \\mathbb{Z}")?.map(\.wolfram),
+            ["m > 0", "\\[Omega] > 0", "Element[n, Integers]"]
+        )
+
+        let multiLine = MathAssumptions.parseLocal("\\text{Assume } x, y \\ge 0 \\\\ \\text{and } k_E \\in \\mathbb{R}_{>0}")
+        XCTAssertEqual(multiLine.map(\.wolfram), ["x >= 0", "y >= 0", "Subscript[k, \"E\"] > 0"])
+
+        XCTAssertNil(MathAssumptions.parseLocalStrict("foo bar, \\omega > 0"),
+                     "strict parser must not silently drop unrecognized tokens")
+        XCTAssertEqual(MathAssumptions.fromFreeform("0 < \\omega < 1")?.wolfram, "0 < \\[Omega] < 1")
     }
 
     func testEffectiveDeduplicationAndCopyWrapper() {

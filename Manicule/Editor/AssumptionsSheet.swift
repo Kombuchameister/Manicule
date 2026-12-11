@@ -119,6 +119,7 @@ struct AssumptionsSheet: View {
     @State private var customWolfram = ""
     @State private var loaded = false
     @State private var finished = false
+    @State private var detent: PresentationDetent = .large
     @FocusState private var focused: Bool
 
     private var pageID: UUID? { target.pageID }
@@ -217,6 +218,8 @@ struct AssumptionsSheet: View {
             }
         }
         .onDisappear(perform: commit)
+        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationBackground(Color.surface)
     }
 
     private var inputSection: some View {

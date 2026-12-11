@@ -202,7 +202,7 @@ struct ToolTray: View {
             .foregroundStyle(Color.textSecondary)
             .frame(width: sideways ? Self.button : Self.grip, height: sideways ? Self.grip : Self.button)
             .contentShape(Rectangle())
-            .hoverPlate(RoundedRectangle.plate.inset(by: 1), behind: true)
+            .hoverPlate(RoundedRectangle.plate.inset(by: 1), behind: true, tip: "Move Tools")
             // In the window's space: the tray moves under the finger, so its own space would move with it.
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { move.changed($0.translation) }
@@ -286,6 +286,7 @@ struct ToolTray: View {
             ToolSwatch(preset: pen, inUse: inHand, onDark: session.inkIsLight, turned: session.paperIsNight)
         }
         .buttonStyle(ToolSwatchButtonStyle(turned: turned))
+        .hoverTip(pen.name)
         .panel("Pen Options", isPresented: Binding(get: { editing == pen.id }, set: { if !$0, editing == pen.id { editing = nil } })) {
             ScrollView { PenOptions(id: pen.id, toolbox: toolbox, onDark: session.inkIsLight, turned: session.paperIsNight) { remove(pen) } }
                 .scrollBounceBehavior(.basedOnSize)
@@ -446,7 +447,7 @@ private struct NewPenButtonStyle: ButtonStyle {
                 .overlay {
                     ToolSwatch.shape.strokeBorder(Color.ink.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 }
-                .hoverPlate(ToolSwatch.shape)
+                .hoverPlate(ToolSwatch.shape, tip: { AnyView(configuration.label.labelStyle(.titleOnly)) })
                 .frame(width: turned ? ToolTray.button : ToolTray.slot, height: turned ? ToolTray.slot : ToolTray.button)
                 .contentShape(Rectangle())
                 .accessibilityShowsLargeContentViewer { configuration.label.labelStyle(.titleAndIcon) }

@@ -2418,11 +2418,21 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             for (item, selection) in shownItems(in: slot).reversed() {
                 guard let code = item.wolframCode else { continue }
                 let source = WolframSource(code: code, lhs: item.text?.wolframLHS, finishesLine: item.text?.wolframFinishesLine == true,
-                                           isPlot: item.isWolframPlot, item: selection)
+                                           isPlot: item.isWolframPlot, item: selection,
+                                           suggestedAssumptions: item.wolframAssumptions,
+                                           disabledAssumptions: item.wolframDisabledAssumptions)
                 let dx = onPage.x - item.center.x, dy = onPage.y - item.center.y
                 let x = dx * cos(-item.rotation) - dy * sin(-item.rotation) + item.size.width / 2
                 let y = dx * sin(-item.rotation) + dy * cos(-item.rotation) + item.size.height / 2
-                if WolframFlagArt.rect(itemSize: item.size).insetBy(dx: -8, dy: -8).contains(CGPoint(x: x, y: y)) { return source }
+                let flag = WolframFlagArt.rect(itemSize: item.size)
+                let pad = max(10, (36 / max(bakedScale, 0.25) - flag.width) / 2)
+                let hit = CGRect(
+                    x: flag.minX - min(pad, 6),
+                    y: flag.minY - pad,
+                    width: flag.width + min(pad, 6) + pad,
+                    height: flag.height + pad * 2
+                )
+                if hit.contains(CGPoint(x: x, y: y)) { return source }
             }
         }
         return nil
@@ -2442,7 +2452,8 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         for slot in slots.values where slot.card == nil && slot.frame.insetBy(dx: -12, dy: -12).contains(local) {
             let onPage = CGPoint(x: (local.x - slot.frame.minX) / bakedScale, y: (local.y - slot.frame.minY) / bakedScale)
             for (item, selection) in shownItems(in: slot).reversed() where item.check != nil {
-                if item.contains(onPage, slop: 8) { return selection }
+                let slop = max(10, (36 / max(bakedScale, 0.25) - item.size.height) / 2)
+                if item.contains(onPage, slop: slop) { return selection }
             }
         }
         return nil
@@ -2456,8 +2467,10 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     private func refreshCheckBadges(on pageIDs: some Sequence<UUID>) {
         for id in pageIDs {
             guard let slot = slots[id], slot.card == nil,
-                  slot.page.items.contains(where: { $0.check != nil }) else { continue }
-            slot.refreshCheckStaleness(drawing: document.loadedInk(id), links: linkTitles, lifted: session.liftedTapes)
+                  let page = document.pages.first(where: { $0.id == id }),
+                  page.items.contains(where: { $0.check != nil }) else { continue }
+            slot.refreshCheckStaleness(items: page.items, drawing: document.loadedInk(id),
+                                       links: linkTitles, lifted: session.liftedTapes, scale: bakedScale)
         }
     }
 
@@ -4097,24 +4110,51 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
     /// whatever turn the ink has been given.
     private func changeInkSelection(by change: CGAffineTransform, copying: Bool = false, actionName: String) {
         guard !inkSelection.isEmpty else { return restoreLiftedInk() }
-        var changed = InkLasso.changed(inkSelection, by: change, copying: copying, drawings: liveInk, frames: stackFrames)
+        let frames = stackFrames
+        var changed = InkLasso.changed(inkSelection, by: change, copying: copying, drawings: liveInk, frames: frames)
         let following = followingRecords(of: inkSelection, into: changed, copying: copying)
         if let following { changed.drawings = following.drawings }
         let turn = InkBox(center: .zero, size: CGSize(width: 1, height: 1), turn: inkTurn).applying(change).turn
         let moved = change.a == 1 && change.b == 0 && change.c == 0 && change.d == 1
-        var checkAnchors: [UUID: CGRect] = [:]
+        struct MovedCheck {
+            let fromPage: UUID
+            let itemID: UUID
+            let toPage: UUID
+            let localDelta: CGSize
+            let wasFresh: Bool
+        }
+        var movedChecks: [MovedCheck] = []
         if moved, !copying {
             for (pageID, indices) in inkSelection {
                 guard changed.selection[pageID] != nil,
-                      let drawing = liveInk[pageID],
+                      let beforeDrawing = liveInk[pageID],
                       let page = document.pages.first(where: { $0.id == pageID }),
-                      page.items.contains(where: { $0.check != nil }) else { continue }
-                let movedBounds = drawing.keepingStrokes(at: Set(indices)).bounds
-                if !movedBounds.isNull { checkAnchors[pageID] = movedBounds }
+                      let fromFrame = frames[pageID] else { continue }
+                let movedSet = Set(indices)
+                let movedStrokes = beforeDrawing.keepingStrokes(at: movedSet)
+                let remainingStrokes = beforeDrawing.removingStrokes(at: movedSet)
+                for item in page.items {
+                    guard let check = item.check,
+                          !DerivationCheck.strokes(of: movedStrokes, in: check.inkRegion).strokes.isEmpty,
+                          DerivationCheck.strokes(of: remainingStrokes, in: check.inkRegion).strokes.isEmpty else { continue }
+                    let newRegionMid = CGPoint(x: check.inkRegion.midX + fromFrame.minX + change.tx,
+                                               y: check.inkRegion.midY + fromFrame.minY + change.ty)
+                    let toPage = InkLasso.page(at: newRegionMid, frames: frames) ?? pageID
+                    let toFrame = frames[toPage] ?? fromFrame
+                    let localDelta = CGSize(width: change.tx + fromFrame.minX - toFrame.minX,
+                                            height: change.ty + fromFrame.minY - toFrame.minY)
+                    movedChecks.append(MovedCheck(
+                        fromPage: pageID,
+                        itemID: item.id,
+                        toPage: toPage,
+                        localDelta: localDelta,
+                        wasFresh: !check.isStale(for: beforeDrawing)
+                    ))
+                }
             }
         }
         let undo = document.undoManager
-        let withItems = !caughtItems.isEmpty, grouped = withItems || following != nil || !checkAnchors.isEmpty
+        let withItems = !caughtItems.isEmpty, grouped = withItems || following != nil || !movedChecks.isEmpty
         if grouped { undo.beginUndoGrouping() }
         isMovingInk = true
         let done = document.updateInk(changed.drawings, actionName: actionName)
@@ -4124,18 +4164,70 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
         if done, let following {
             for (pageID, shapes) in following.records(items) { document.updatePage(pageID, actionName: actionName) { $0.shapes = shapes } }
         }
-        if done, !checkAnchors.isEmpty {
-            let delta = CGSize(width: change.tx, height: change.ty)
-            for (pageID, beforeBounds) in checkAnchors {
-                let updatedInk = document.loadedInk(pageID) ?? PKDrawing()
-                document.updateItems(onPage: pageID, actionName: actionName) { pageItems in
-                    for i in pageItems.indices {
-                        guard var check = pageItems[i].check,
-                              check.inkRegion.insetBy(dx: -4, dy: -4).intersects(beforeBounds) else { continue }
-                        check.inkRegion = check.inkRegion.offsetBy(dx: delta.width, dy: delta.height)
-                        check.inkFingerprint = DerivationCheck.fingerprint(of: updatedInk, in: check.inkRegion)
-                        pageItems[i].content = .check(check)
+        if done, !movedChecks.isEmpty {
+            func clampedCenter(_ center: CGPoint, itemSize: CGSize, pageSize: CGSize) -> CGPoint {
+                let halfW = itemSize.width / 2 + 6
+                let halfH = itemSize.height / 2 + 6
+                return CGPoint(
+                    x: min(max(center.x, halfW), max(halfW, pageSize.width - halfW)),
+                    y: min(max(center.y, halfH), max(halfH, pageSize.height - halfH))
+                )
+            }
+            var leaving: [UUID: Set<UUID>] = [:]
+            var arriving: [UUID: [PageItem]] = [:]
+            var samePage: [UUID: [MovedCheck]] = [:]
+            for move in movedChecks {
+                if move.toPage == move.fromPage {
+                    samePage[move.fromPage, default: []].append(move)
+                } else if let sourcePage = document.pages.first(where: { $0.id == move.fromPage }),
+                          let targetPage = document.pages.first(where: { $0.id == move.toPage }),
+                          var item = sourcePage.items.first(where: { $0.id == move.itemID }),
+                          var check = item.check {
+                    check.inkRegion = check.inkRegion.offsetBy(dx: move.localDelta.width, dy: move.localDelta.height)
+                    if move.wasFresh {
+                        let targetInk = document.loadedInk(move.toPage) ?? PKDrawing()
+                        check.inkFingerprint = DerivationCheck.fingerprint(of: targetInk, in: check.inkRegion)
                     }
+                    item.content = .check(check)
+                    if caughtItems[move.fromPage]?.contains(item.id) != true {
+                        item.center = clampedCenter(
+                            CGPoint(x: item.center.x + move.localDelta.width, y: item.center.y + move.localDelta.height),
+                            itemSize: item.size,
+                            pageSize: targetPage.size
+                        )
+                    }
+                    leaving[move.fromPage, default: []].insert(item.id)
+                    arriving[move.toPage, default: []].append(item)
+                }
+            }
+            for (pageID, moves) in samePage {
+                let updatedInk = document.loadedInk(pageID) ?? PKDrawing()
+                let pageSize = document.pages.first(where: { $0.id == pageID })?.size ?? .zero
+                document.updateItems(onPage: pageID, actionName: actionName) { pageItems in
+                    for move in moves {
+                        guard let idx = pageItems.firstIndex(where: { $0.id == move.itemID }),
+                              var check = pageItems[idx].check else { continue }
+                        check.inkRegion = check.inkRegion.offsetBy(dx: move.localDelta.width, dy: move.localDelta.height)
+                        if move.wasFresh {
+                            check.inkFingerprint = DerivationCheck.fingerprint(of: updatedInk, in: check.inkRegion)
+                        }
+                        pageItems[idx].content = .check(check)
+                        if caughtItems[pageID]?.contains(pageItems[idx].id) != true, pageSize != .zero {
+                            pageItems[idx].center = clampedCenter(
+                                CGPoint(x: pageItems[idx].center.x + move.localDelta.width,
+                                        y: pageItems[idx].center.y + move.localDelta.height),
+                                itemSize: pageItems[idx].size,
+                                pageSize: pageSize
+                            )
+                        }
+                    }
+                }
+            }
+            for pageID in Set(leaving.keys).union(arriving.keys) {
+                let gone = leaving[pageID] ?? []
+                let added = arriving[pageID] ?? []
+                document.updateItems(onPage: pageID, actionName: actionName) { pageItems in
+                    pageItems = pageItems.filter { !gone.contains($0.id) } + added
                 }
             }
         }
@@ -4143,7 +4235,7 @@ final class PageStackController: UIViewController, UIScrollViewDelegate, PKCanva
             undo.endUndoGrouping()
             undo.setActionName(actionName)
         }
-        if done { refreshCheckBadges(on: changed.drawings.keys) }
+        if done { refreshCheckBadges(on: Set(changed.drawings.keys).union(movedChecks.map(\.toPage))) }
         // A picked shape is still picked where it went, or, copied, its copy is.
         if done, pickedShape != nil, let (pageID, places) = changed.selection.first, let place = places.first,
            let strokes = document.loadedInk(pageID)?.strokes, strokes.indices.contains(place), case let stroke = strokes[place],

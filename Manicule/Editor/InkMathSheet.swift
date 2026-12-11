@@ -36,6 +36,7 @@ struct InkMathSheet: View {
     @State private var latex = ""
     @State private var listed: [String] = []
     @State private var model = ""
+    @State private var wolframModel = ""
     @State private var phase = Phase.reading
     @State private var problem = ""
     @State private var copied = false
@@ -46,6 +47,7 @@ struct InkMathSheet: View {
     @State private var extractedAssumptions: [MathAssumption]?
     @State private var wolframCode: WolframSource?
     @State private var editingAssumptions: AssumptionsTarget?
+    @State private var detent: PresentationDetent = .large
     @FocusState private var editing: Bool
 
     private enum Phase { case reading, ready, failed }
@@ -86,7 +88,7 @@ struct InkMathSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CancelToolbarItem { dismiss() } }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationBackground(Color.surface)
         .task { await read() }
         .sheet(item: $wolframCode) { source in
@@ -97,86 +99,131 @@ struct InkMathSheet: View {
         .sheet(item: $editingAssumptions) { target in
             AssumptionsSheet(document: document, target: target)
                 .presentationCornerRadius(Radius.sheet)
-                .presentationDetents([.medium, .large])
                 .presentationBackground(Color.surface)
         }
         .interactiveDismissDisabled(busyLabel != nil)
     }
 
     private var ready: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.x4) {
-                TeXText(text: InkMath.boxText(latex), size: 20)
-                    .padding(Space.x3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .well(in: RoundedRectangle.plate)
-                    .accessibilityLabel(Text(MathRun.spoken(InkMath.boxText(latex))))
-                    .accessibilityIdentifier("inkmath.preview")
-                Text("TeX").font(.headline).foregroundStyle(Color.ink)
-                TextEditor(text: $latex)
-                    .font(.body.monospaced())
-                    .foregroundStyle(Color.ink)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 80)
-                    .padding(Space.x2)
-                    .focused($editing)
-                    .well(in: RoundedRectangle.plate, focused: editing)
-                    .accessibilityLabel(Text("TeX"))
-                    .accessibilityIdentifier("inkmath.editor")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.x4) {
+                    TeXText(text: InkMath.boxText(latex), size: 20)
+                        .padding(Space.x3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .well(in: RoundedRectangle.plate)
+                        .accessibilityLabel(Text(MathRun.spoken(InkMath.boxText(latex))))
+                        .accessibilityIdentifier("inkmath.preview")
+                    Text("TeX").font(.headline).foregroundStyle(Color.ink)
+                    TextEditor(text: $latex)
+                        .font(.body.monospaced())
+                        .foregroundStyle(Color.ink)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 68, maxHeight: 140)
+                        .padding(Space.x2)
+                        .focused($editing)
+                        .well(in: RoundedRectangle.plate, focused: editing)
+                        .accessibilityLabel(Text("TeX"))
+                        .accessibilityIdentifier("inkmath.editor")
 
-                assumptionsStrip
+                    assumptionsStrip
 
-                if mode == .plot, functions.isEmpty {
-                    Text("There's no function of x here to plot. Write one like y = x^2 or f(x) = 2x + 1, or correct the TeX.")
-                        .font(.footnote)
-                        .foregroundStyle(Color.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("inkmath.nothingToPlot")
-                }
-                if !functions.isEmpty {
-                    Text(functions.count == 1 ? "Function to plot: \(functions[0])" : "Functions to plot: \(functions.joined(separator: ", "))")
-                        .font(.footnote)
-                        .foregroundStyle(Color.textSecondary)
-                }
-                if !model.isEmpty {
-                    Text("Read by \(model).").font(.footnote).foregroundStyle(Color.textSecondary)
-                }
-
-                actionButtons
-
-                if let busyLabel {
-                    HStack(spacing: Space.x2) {
-                        ProgressView().controlSize(.small)
-                        Text(busyLabel).font(.subheadline).foregroundStyle(Color.textSecondary)
+                    if mode == .plot, functions.isEmpty {
+                        Text("There's no function of x here to plot. Write one like y = x^2 or f(x) = 2x + 1, or correct the TeX.")
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("inkmath.nothingToPlot")
                     }
-                    .padding(.vertical, Space.x2)
-                }
-
-                if let actionError {
-                    Text(actionError)
+                    if !functions.isEmpty {
+                        Text(functions.count == 1 ? "Function to plot: \(functions[0])" : "Functions to plot: \(functions.joined(separator: ", "))")
+                            .font(.footnote)
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                    if !model.isEmpty || !wolframModel.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if !model.isEmpty {
+                                Text("Read by \(model).")
+                            }
+                            if !wolframModel.isEmpty {
+                                Text("Wolfram orchestrated by \(wolframModel).")
+                            }
+                        }
                         .font(.footnote)
-                        .foregroundStyle(Color.tomato)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("inkmath.actionError")
-                }
+                        .foregroundStyle(Color.textSecondary)
+                        .accessibilityIdentifier("inkmath.models")
+                    }
 
-                if let checkResult {
-                    checkResultView(checkResult)
-                }
+                    actionButtons
 
-                if let computeResult {
-                    computeResultView(computeResult)
-                }
+                    VStack(alignment: .leading, spacing: Space.x3) {
+                        if let busyLabel {
+                            HStack(spacing: Space.x2) {
+                                ProgressView().controlSize(.small)
+                                Text(busyLabel).font(.subheadline).foregroundStyle(Color.textSecondary)
+                            }
+                            .padding(.vertical, Space.x2)
+                        }
 
-                if let extractedAssumptions {
-                    extractedAssumptionsView(extractedAssumptions)
+                        if let actionError {
+                            HStack(alignment: .top, spacing: Space.x2) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(Color.tomato)
+                                Text(actionError)
+                                    .font(.footnote)
+                                    .foregroundStyle(Color.tomato)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(Space.x3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.tomato.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.tomato.opacity(0.3)))
+                            .accessibilityIdentifier("inkmath.actionError")
+                        }
+
+                        if let checkResult {
+                            checkResultView(checkResult)
+                        }
+
+                        if let computeResult {
+                            computeResultView(computeResult)
+                        }
+
+                        if let extractedAssumptions {
+                            extractedAssumptionsView(extractedAssumptions)
+                        }
+                    }
+                    .id("inkmath.outcome")
                 }
+                .padding(Space.x4)
             }
-            .padding(Space.x4)
+            .onChange(of: latex) { copied = false }
+            .onChange(of: busyLabel != nil) { _, active in
+                if active { scrollOutcome(proxy) }
+            }
+            .onChange(of: actionError) { _, error in
+                if error != nil { scrollOutcome(proxy) }
+            }
+            .onChange(of: checkResult != nil) { _, shown in
+                if shown { scrollOutcome(proxy) }
+            }
+            .onChange(of: computeResult != nil) { _, shown in
+                if shown { scrollOutcome(proxy) }
+            }
+            .onChange(of: extractedAssumptions != nil) { _, shown in
+                if shown { scrollOutcome(proxy) }
+            }
         }
-        .onChange(of: latex) { copied = false }
+    }
+
+    private func scrollOutcome(_ proxy: ScrollViewProxy) {
+        detent = .large
+        withAnimation {
+            proxy.scrollTo("inkmath.outcome", anchor: .bottom)
+        }
     }
 
     private var assumptionsStrip: some View {
@@ -337,6 +384,11 @@ struct InkMathSheet: View {
                 .background(Color.ink.opacity(0.03), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.hairline))
             }
+            if let orchestrationModel = check.wolframModel, !orchestrationModel.isEmpty {
+                Text("Wolfram orchestrated by \(orchestrationModel).")
+                    .font(.caption)
+                    .foregroundStyle(Color.textSecondary)
+            }
         }
         .padding(Space.x3)
         .background(tone.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -377,11 +429,13 @@ struct InkMathSheet: View {
                     .foregroundStyle(Color.textSecondary)
             }
 
-            if !output.newAssumptions.isEmpty {
+            let activeKeys = Set(activeAssumptions.map { MathAssumptions.normalizedKey($0.wolfram) })
+            let pendingAssumptions = output.newAssumptions.filter { !activeKeys.contains(MathAssumptions.normalizedKey($0.wolfram)) }
+            if !pendingAssumptions.isEmpty {
                 VStack(alignment: .leading, spacing: Space.x1) {
                     Text("Remember for page").font(.caption.weight(.medium)).foregroundStyle(Color.textSecondary)
                     FlowLayout(spacing: Space.x1) {
-                        ForEach(output.newAssumptions) { item in
+                        ForEach(pendingAssumptions) { item in
                             Button {
                                 document.addAssumptions([item], scope: .page, pageID: pageID)
                             } label: {
@@ -398,6 +452,11 @@ struct InkMathSheet: View {
                         }
                     }
                 }
+            }
+            if !output.model.isEmpty {
+                Text("Wolfram orchestrated by \(output.model).")
+                    .font(.caption)
+                    .foregroundStyle(Color.textSecondary)
             }
         }
         .padding(Space.x3)
@@ -479,24 +538,29 @@ struct InkMathSheet: View {
             }
         } catch {
             problem = error.localizedDescription
+            detent = .large
             phase = .failed
         }
     }
 
     private func runCheck() {
+        detent = .large
         busyLabel = String(localized: "Checking with Wolfram…")
         actionError = nil
         checkResult = nil
         computeResult = nil
         extractedAssumptions = nil
+        wolframModel = ""
         let tex = latex, drawings = ink, assum = activeAssumptions, reg = region, fp = fingerprint
         Task {
             defer { busyLabel = nil }
             do {
                 let pictures = await Task.detached(priority: .userInitiated) { InkMath.pictures(of: drawings) }.value
-                checkResult = try await MathCheckService.checkDerivation(
+                let result = try await MathCheckService.checkDerivation(
                     latex: tex, ink: pictures, assumptions: assum, region: reg, fingerprint: fp
                 )
+                checkResult = result
+                wolframModel = result.wolframModel ?? ""
             } catch {
                 actionError = error.localizedDescription
             }
@@ -504,17 +568,21 @@ struct InkMathSheet: View {
     }
 
     private func runCompute() {
+        detent = .large
         busyLabel = String(localized: "Computing with Wolfram…")
         actionError = nil
         checkResult = nil
         computeResult = nil
         extractedAssumptions = nil
+        wolframModel = ""
         let tex = latex, drawings = ink, assum = activeAssumptions
         Task {
             defer { busyLabel = nil }
             do {
                 let pictures = await Task.detached(priority: .userInitiated) { InkMath.pictures(of: drawings) }.value
-                computeResult = try await MathCheckService.compute(latex: tex, ink: pictures, assumptions: assum)
+                let result = try await MathCheckService.compute(latex: tex, ink: pictures, assumptions: assum)
+                computeResult = result
+                wolframModel = result.model
             } catch {
                 actionError = error.localizedDescription
             }
@@ -522,17 +590,21 @@ struct InkMathSheet: View {
     }
 
     private func runExtractAssumptions() {
+        detent = .large
         busyLabel = String(localized: "Reading assumptions…")
         actionError = nil
         checkResult = nil
         computeResult = nil
         extractedAssumptions = nil
+        wolframModel = ""
         let tex = latex, drawings = ink
         Task {
             defer { busyLabel = nil }
             do {
                 let pictures = await Task.detached(priority: .userInitiated) { InkMath.pictures(of: drawings) }.value
-                extractedAssumptions = try await MathCheckService.extractAssumptions(latex: tex, ink: pictures)
+                let output = try await MathCheckService.extractAssumptions(latex: tex, ink: pictures)
+                extractedAssumptions = output.assumptions
+                wolframModel = output.model ?? ""
             } catch {
                 actionError = error.localizedDescription
             }

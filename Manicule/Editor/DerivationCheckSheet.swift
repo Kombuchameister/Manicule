@@ -15,6 +15,7 @@ struct DerivationCheckSheet: View {
     @State private var copied = false
     @State private var wolframCode: WolframSource?
     @State private var editingAssumptions: AssumptionsTarget?
+    @State private var detent: PresentationDetent = .large
 
     private var document: NotebookDocument { session.document }
 
@@ -74,7 +75,7 @@ struct DerivationCheckSheet: View {
                 .boardBackground()
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
         .presentationBackground(Color.surface)
         .task {
             currentInk = await document.ink(selection.pageID)
@@ -87,7 +88,6 @@ struct DerivationCheckSheet: View {
         .sheet(item: $editingAssumptions) { target in
             AssumptionsSheet(document: document, target: target)
                 .presentationCornerRadius(Radius.sheet)
-                .presentationDetents([.medium, .large])
                 .presentationBackground(Color.surface)
         }
         .interactiveDismissDisabled(rechecking)
@@ -106,6 +106,11 @@ struct DerivationCheckSheet: View {
                 Text("Checked \(check.checkedAt.formatted(date: .abbreviated, time: .shortened))")
                     .font(.caption)
                     .foregroundStyle(Color.textSecondary)
+                if let wolframModel = check.wolframModel, !wolframModel.isEmpty {
+                    Text("Wolfram orchestrated by \(wolframModel)")
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                }
             }
             Spacer()
             Button {

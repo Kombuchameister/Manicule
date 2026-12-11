@@ -185,18 +185,29 @@ struct AssistantPanel: View {
             iconButton("gearshape", label: "Assistant Settings") { showsSettings = true }
                 .accessibilityIdentifier("assistant.settings")
                 .popover(isPresented: $showsSettings) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: Space.x4) { TutorSettingsSection() }
+                    NavigationStack {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: Space.x4) {
+                                AIProvidersSettingsSection()
+                                WolframSettingsSection()
+                                AIModelsSettingsSection()
+                                TutorSettingsSection()
+                            }
                             .padding(Space.x4)
+                        }
+                        .background(Color.paper)
+                        .navigationTitle("Assistant Settings")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .barGround(.paper)
                     }
-                    .frame(idealWidth: 420, idealHeight: 560)
+                    .toggleStyle(.manicule)
+                    .frame(idealWidth: 460, idealHeight: 620)
                     .presentationCompactAdaptation(.sheet)
                 }
                 .sheet(item: $wolframCode) { source in WolframCodeSheet(source: source, tutor: tutor).presentationCornerRadius(Radius.sheet) }
                 .sheet(item: $editingAssumptions) { target in
                     AssumptionsSheet(document: tutor.notebookDocument, target: target)
                         .presentationCornerRadius(Radius.sheet)
-                        .presentationDetents([.medium, .large])
                         .presentationBackground(Color.surface)
                 }
             layoutMenu
@@ -237,6 +248,7 @@ struct AssistantPanel: View {
                 .frame(width: 36, height: 36)
                 .background(Color.ink.opacity(docked ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .contentShape(Rectangle())
+                .hoverPlate(RoundedRectangle(cornerRadius: 9, style: .continuous), tip: "Assistant Layout")
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -396,6 +408,7 @@ struct AssistantPanel: View {
                 .frame(width: 36, height: 36)
                 .background(fill ?? Color.ink.opacity(on ? 0.12 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .contentShape(Rectangle())
+                .hoverPlate(RoundedRectangle(cornerRadius: 9, style: .continuous), tip: label)
         }
         .buttonStyle(.plain)
         .help(Text(label))
@@ -484,7 +497,8 @@ struct AssistantPanel: View {
                         if let code = line.code {
                             Button {
                                 wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id,
-                                                            pageID: tutor.currentPageID, suggestedAssumptions: line.suggestedAssumptions)
+                                                            pageID: tutor.currentPageID, suggestedAssumptions: line.suggestedAssumptions,
+                                                            disabledAssumptions: line.disabledAssumptions)
                             } label: { WolframFlag() }
                                 .buttonStyle(.plain)
                                 .padding(Space.x2)
@@ -497,7 +511,8 @@ struct AssistantPanel: View {
                         if let code = line.code {
                             Button {
                                 wolframCode = WolframSource(code: code, lhs: line.lhs, line: line.id,
-                                                            pageID: tutor.currentPageID, suggestedAssumptions: line.suggestedAssumptions)
+                                                            pageID: tutor.currentPageID, suggestedAssumptions: line.suggestedAssumptions,
+                                                            disabledAssumptions: line.disabledAssumptions)
                             } label: { Label("Show the Wolfram Code", systemImage: "function") }
                             Button { tutor.addWolframLineToNote(line.id) } label: { Label("Add to Note", systemImage: "square.and.arrow.down") }
                                 .accessibilityIdentifier("assistant.wolframToNote")
@@ -694,6 +709,7 @@ struct AssumptionsChip: View {
             .frame(height: 26)
             .background(Color.ink.opacity(count > 0 ? 0.1 : 0.06), in: Capsule())
             .contentShape(Capsule())
+            .hoverPlate(Capsule(), tip: "Assumptions")
         }
         .buttonStyle(.plain)
         .help(Text("Page and Notebook Assumptions"))

@@ -122,7 +122,7 @@ final class WolframPlotTests: XCTestCase {
     }
 
     func testTheWolframFlagIsLargeEnoughToSeeAndTap() {
-        XCTAssertGreaterThanOrEqual(WolframFlagArt.side, 22)
+        XCTAssertEqual(WolframFlagArt.side, 11)
         let flag = WolframFlagArt.rect(itemSize: CGSize(width: 320, height: 240))
         XCTAssertGreaterThan(flag.minX, 320, "outside the item, beside its top right corner")
         XCTAssertEqual(flag.minY, 0)

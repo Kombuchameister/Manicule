@@ -177,4 +177,55 @@ final class WolframHostTests: XCTestCase {
         XCTAssertGreaterThan(sign.minX, 90, "not the writing before it")
         XCTAssertLessThan(sign.maxY, 120, "not a line further down")
     }
+
+    @MainActor
+    func testWolframModelSettingIsIndependentFromThinkHarder() {
+        let defaults = UserDefaults.standard
+        let keys = [
+            AIUse.wolfram.providerKey,
+            AIUse.thinkHarder.providerKey,
+            AIUse.wolfram.modelKey(for: .gemini),
+            AIUse.thinkHarder.modelKey(for: .gemini),
+            "tutor.thinker",
+            "tutor.wolfram.model",
+        ]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for use in ChatGPTPin.Use.allCases {
+                defaults.removeObject(forKey: use.modelKey)
+                defaults.removeObject(forKey: use.effortKey)
+            }
+            for (key, value) in zip(keys, saved) {
+                if let value { defaults.set(value, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+        }
+
+        XCTAssertEqual(ChatGPTPin.wolfram, ChatGPTPin(model: "gpt-6-luna", effort: "medium"))
+        XCTAssertEqual(ChatGPTPin.thinkHarder, ChatGPTPin(model: "gpt-6.2-sol", effort: "high"))
+
+        defaults.set("gpt-6-luna", forKey: ChatGPTPin.Use.wolfram.modelKey)
+        defaults.set("low", forKey: ChatGPTPin.Use.wolfram.effortKey)
+        XCTAssertEqual(ChatGPTPin.wolfram, ChatGPTPin(model: "gpt-6-luna", effort: "low"))
+        XCTAssertEqual(ChatGPTPin.thinkHarder, ChatGPTPin(model: "gpt-6.2-sol", effort: "high"))
+
+        AISettings.setProvider(.gemini, for: .thinkHarder)
+        AISettings.setModel("gemini-4-hydrogen", for: .thinkHarder, provider: .gemini)
+        AISettings.setProvider(.openAI, for: .wolfram)
+        AISettings.setModel("gpt-5-mini", for: .wolfram, provider: .openAI)
+        XCTAssertEqual(AISettings.provider(for: .thinkHarder), .gemini)
+        XCTAssertEqual(AISettings.model(for: .thinkHarder, provider: .gemini), "gemini-4-hydrogen")
+        XCTAssertEqual(AISettings.provider(for: .wolfram), .openAI)
+        XCTAssertEqual(AISettings.model(for: .wolfram, provider: .openAI), "gpt-5-mini")
+
+        // Legacy migration fallback when new keys are absent.
+        defaults.removeObject(forKey: AIUse.wolfram.providerKey)
+        defaults.removeObject(forKey: AIUse.thinkHarder.providerKey)
+        defaults.removeObject(forKey: AIUse.wolfram.modelKey(for: .gemini))
+        defaults.set("gemini", forKey: "tutor.thinker")
+        defaults.set("geminiPro", forKey: "tutor.wolfram.model")
+        XCTAssertEqual(AISettings.provider(for: .thinkHarder), .gemini)
+        XCTAssertEqual(AISettings.provider(for: .wolfram), .gemini)
+        XCTAssertEqual(AISettings.model(for: .wolfram, provider: .gemini), "gemini-4-hydrogen")
+    }
 }

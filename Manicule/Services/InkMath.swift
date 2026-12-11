@@ -34,7 +34,7 @@ enum InkMath {
         }
         #endif
         guard let provider = AISettings.mathProvider else {
-            throw AIFailure(message: String(localized: "Reading maths needs the provider chosen under Read Maths With in Settings › AI Models to be set up first."))
+            throw AIFailure(message: String(localized: "Reading maths needs the provider chosen under Read Maths in Settings › AI Models to be set up in Settings › AI Providers."))
         }
         let shots = await Task.detached(priority: .userInitiated) { Self.pictures(of: pieces) }.value
         guard !shots.isEmpty else { throw AIFailure(message: String(localized: "There's no ink to read.")) }
@@ -47,7 +47,7 @@ enum InkMath {
         for (index, provider) in attempts.enumerated() {
             try Task.checkCancellation()
             if index > 0, provider == attempts[index - 1] { try await Task.sleep(for: .seconds(2)) }
-            let client = AIClient(provider)
+            let client = AIClient(provider, use: .math)
             do {
                 let answer = try await client.answer(system: instructions, messages: messages, json: true, maxTokens: 2048)
                 return parse(answer.text, model: AIClient.label(provider, model: answer.model))

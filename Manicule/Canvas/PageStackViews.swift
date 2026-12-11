@@ -1144,12 +1144,13 @@ final class PageSlotView: UIView {
         raiseTape()
     }
 
-    func refreshCheckStaleness(drawing: PKDrawing?, links: LinkTitles, lifted: Set<UUID>) {
+    func refreshCheckStaleness(items: [PageItem], drawing: PKDrawing?, links: LinkTitles, lifted: Set<UUID>, scale: CGFloat) {
         guard let drawing else { return }
-        for item in page.items {
-            guard let check = item.check else { continue }
-            itemViews[item.id]?.update(item, onDark: page.isDark(night: night), links: links,
-                                       lifted: lifted.contains(item.id), stale: check.isStale(for: drawing))
+        for item in items {
+            guard let check = item.check, let view = itemViews[item.id] else { continue }
+            view.update(item, onDark: page.isDark(night: night), links: links,
+                        lifted: lifted.contains(item.id), stale: check.isStale(for: drawing))
+            view.layout(scale: scale)
         }
     }
 

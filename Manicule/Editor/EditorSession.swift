@@ -489,18 +489,24 @@ final class EditorSession {
 
     /// Places a graph: beside `ink` on its page when given (to its right if there is room, else below it), else in the
     /// middle of what shows of the current page.
-    func addGraph(_ graph: FunctionGraph, size wanted: CGSize = FunctionGraph.defaultSize, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
-        addBeside(.graph(graph), size: wanted, beside: ink, actionName: String(localized: "Add Graph"))
+    func addGraph(_ graph: FunctionGraph, size wanted: CGSize = FunctionGraph.defaultSize,
+                  beside ink: (pageID: UUID, bounds: CGRect)? = nil, wolframAssumptions: [MathAssumption] = []) {
+        addBeside(.graph(graph), size: wanted, beside: ink, actionName: String(localized: "Add Graph"),
+                  wolframAssumptions: wolframAssumptions)
     }
 
     /// Puts a Wolfram figure on the page, beside the writing it is about when there is some.
-    func addFigure(_ figure: WolframFigure, size: CGSize, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
-        addBeside(.figure(figure), size: size, beside: ink, actionName: String(localized: "Add Wolfram Plot"))
+    func addFigure(_ figure: WolframFigure, size: CGSize, beside ink: (pageID: UUID, bounds: CGRect)? = nil,
+                   wolframAssumptions: [MathAssumption] = []) {
+        addBeside(.figure(figure), size: size, beside: ink, actionName: String(localized: "Add Wolfram Plot"),
+                  wolframAssumptions: wolframAssumptions)
     }
 
     /// Puts a Wolfram 3D plot on the page, beside the writing it is about when there is some.
-    func addModel(_ model: WolframModel, beside ink: (pageID: UUID, bounds: CGRect)? = nil) {
-        addBeside(.model(model), size: WolframModel.defaultSize, beside: ink, actionName: String(localized: "Add Wolfram Plot"))
+    func addModel(_ model: WolframModel, beside ink: (pageID: UUID, bounds: CGRect)? = nil,
+                  wolframAssumptions: [MathAssumption] = []) {
+        addBeside(.model(model), size: WolframModel.defaultSize, beside: ink, actionName: String(localized: "Add Wolfram Plot"),
+                  wolframAssumptions: wolframAssumptions)
     }
 
     /// Pins a derivation check badge beside its ink region without selecting it, as one undo step.
@@ -528,19 +534,20 @@ final class EditorSession {
         let plan = output.plan, result = output.result
         if let plot = result.plot {
             let graph = FunctionGraph(wolfram: plot, labels: plan.labels, code: plan.code)
-            addGraph(graph, size: FunctionGraph.size(aspect: plot.aspect), beside: ink)
+            addGraph(graph, size: FunctionGraph.size(aspect: plot.aspect), beside: ink, wolframAssumptions: output.newAssumptions)
             return true
         }
         if let picture = result.picture {
             guard let light = try? await document.package.writeAsset(picture.light, ext: "pdf"),
                   let dark = try? await document.package.writeAsset(picture.dark, ext: "pdf") else { return false }
             let figure = WolframFigure(light: light, dark: dark, code: plan.code)
-            addFigure(figure, size: CGSize(width: 300, height: (300 * picture.aspect).rounded()), beside: ink)
+            addFigure(figure, size: CGSize(width: 300, height: (300 * picture.aspect).rounded()), beside: ink,
+                      wolframAssumptions: output.newAssumptions)
             return true
         }
         if let sent = result.model {
             guard let file = try? await document.package.writeAsset(sent.json, ext: "json") else { return false }
-            addModel(WolframModel(file: file, code: plan.code), beside: ink)
+            addModel(WolframModel(file: file, code: plan.code), beside: ink, wolframAssumptions: output.newAssumptions)
             return true
         }
         var box = AgentMark.box("$$\(TutorSession.wolframEquation(lhs: plan.lhs, result: result.tex))$$", size: 22, tint: TutorSettings.keptColor)
@@ -549,7 +556,8 @@ final class EditorSession {
         let limit = min(pageSize.width * 0.75, 560)
         let width = max(min(box.naturalWidth(limit: limit) + 6, limit), PageItem.minimumWidth)
         let size = CGSize(width: width, height: box.height(width: width))
-        addBeside(.text(box), size: size, beside: ink, actionName: String(localized: "Add Wolfram Result"))
+        addBeside(.text(box), size: size, beside: ink, actionName: String(localized: "Add Wolfram Result"),
+                  wolframAssumptions: output.newAssumptions)
         return true
     }
 
@@ -565,9 +573,10 @@ final class EditorSession {
 
     /// Adds something about as large as `wanted`, keeping its proportions, to the right of `ink` when it fits there and
     /// below it when not; in the middle of what the user sees with no ink.
-    private func addBeside(_ content: PageItem.Content, size wanted: CGSize, beside ink: (pageID: UUID, bounds: CGRect)?, actionName: String) {
+    private func addBeside(_ content: PageItem.Content, size wanted: CGSize, beside ink: (pageID: UUID, bounds: CGRect)?,
+                           actionName: String, wolframAssumptions: [MathAssumption] = []) {
         guard let ink, let index = document.index(of: ink.pageID) else {
-            return addItem(content, size: wanted, actionName: actionName)
+            return addItem(content, size: wanted, actionName: actionName, wolframAssumptions: wolframAssumptions)
         }
         let page = document.pages[index].size
         let width = min(wanted.width, page.width - 24)
@@ -576,7 +585,7 @@ final class EditorSession {
         let centre = right ? CGPoint(x: ink.bounds.maxX + 16 + size.width / 2, y: min(max(ink.bounds.midY, size.height / 2 + 12), page.height - size.height / 2 - 12))
                            : CGPoint(x: min(max(ink.bounds.minX + size.width / 2, size.width / 2 + 12), page.width - size.width / 2 - 12),
                                      y: min(ink.bounds.maxY + 16 + size.height / 2, page.height - size.height / 2 - 12))
-        addItem(content, size: size, onPage: index, at: centre, actionName: actionName)
+        addItem(content, size: size, onPage: index, at: centre, actionName: actionName, wolframAssumptions: wolframAssumptions)
     }
 
     func updateGraph(_ graph: FunctionGraph) {
@@ -639,7 +648,8 @@ final class EditorSession {
 
     /// Places a new item and selects it: where it was dropped, or in the middle of what's showing of the current page.
     func addItem(_ content: PageItem.Content, size: CGSize, onPage index: Int? = nil, at point: CGPoint? = nil,
-                 actionName: String = String(localized: "Add to Page"), source: String? = nil) {
+                 actionName: String = String(localized: "Add to Page"), source: String? = nil,
+                 wolframAssumptions: [MathAssumption] = [], wolframDisabledAssumptions: [String] = []) {
         let index = index ?? currentPage
         guard !document.isReadOnly, document.pages.indices.contains(index) else { return }
         let page = document.pages[index]
@@ -653,6 +663,8 @@ final class EditorSession {
         }
         var item = PageItem(content: content, center: centre, size: size)
         item.source = source
+        if !wolframAssumptions.isEmpty { item.wolframAssumptions = wolframAssumptions }
+        if !wolframDisabledAssumptions.isEmpty { item.wolframDisabledAssumptions = wolframDisabledAssumptions }
         document.updateItems(onPage: page.id, actionName: actionName) { $0.append(item) }
         canvas?.select(ItemSelection(pageID: page.id, itemID: item.id))
     }

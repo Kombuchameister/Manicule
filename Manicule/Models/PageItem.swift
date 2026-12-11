@@ -355,6 +355,32 @@ struct PageItem: Sendable, Hashable, Identifiable {
         set { raw["source"] = newValue.map(JSONValue.string) }
     }
 
+    /// Suggested or conditional domain assumptions produced alongside a Wolfram result, offered to save in hindsight.
+    var wolframAssumptions: [MathAssumption] {
+        get {
+            guard let values = raw["wolframAssumptions"]?.arrayValue else { return [] }
+            return MathAssumptions.merged(values.compactMap(MathAssumption.init(json:)))
+        }
+        set {
+            let merged = MathAssumptions.merged(newValue)
+            raw["wolframAssumptions"] = merged.isEmpty ? nil : .array(merged.map(\.json))
+        }
+    }
+
+    /// Normalized Wolfram predicate keys explicitly toggled off on this item's last run.
+    var wolframDisabledAssumptions: [String] {
+        get {
+            let keys = raw["wolframDisabledAssumptions"]?.arrayValue?.compactMap(\.stringValue)
+                .map(MathAssumptions.normalizedKey)
+                .filter { !$0.isEmpty } ?? []
+            return Array(Set(keys)).sorted()
+        }
+        set {
+            let cleaned = Array(Set(newValue.map(MathAssumptions.normalizedKey).filter { !$0.isEmpty })).sorted()
+            raw["wolframDisabledAssumptions"] = cleaned.isEmpty ? nil : .array(cleaned.map(JSONValue.string))
+        }
+    }
+
     static let wholePicture = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     /// The part of a picture that shows, in its unit square from the top left. Nil shows all of it; the file is never cut.

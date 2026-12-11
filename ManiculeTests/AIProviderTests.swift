@@ -15,7 +15,16 @@ final class AIProviderTests: XCTestCase {
         XCTAssertEqual(contents.map { $0["role"]?.stringValue }, ["user", "model", "user"])
         XCTAssertEqual(contents.first?["parts"]?.arrayValue?.first?["inlineData"]?["data"]?.stringValue, Data([1, 2, 3]).base64EncodedString())
         XCTAssertEqual(body["generationConfig"]?["responseMimeType"]?.stringValue, "application/json")
+        XCTAssertNil(body["generationConfig"]?["thinkingConfig"])
         XCTAssertEqual(body["systemInstruction"]?["parts"]?.arrayValue?.first?["text"]?.stringValue, "Be brief.")
+
+        let mediumBody = AIClient.geminiRequest(system: "Be brief.", messages: conversation, json: false, maxTokens: 100, thinkingLevel: "MEDIUM")
+        XCTAssertEqual(mediumBody["generationConfig"]?["thinkingConfig"]?["thinkingLevel"]?.stringValue, "MEDIUM")
+
+        let thinkerLow = DeepThinker.request(question: "Q", context: "", pictures: [], thinks: true, thinkingLevel: "LOW")
+        XCTAssertEqual(thinkerLow["generationConfig"]?["thinkingConfig"]?["thinkingLevel"]?.stringValue, "LOW")
+        let thinkerAuto = DeepThinker.request(question: "Q", context: "", pictures: [], thinks: false)
+        XCTAssertNil(thinkerAuto["generationConfig"]?["thinkingConfig"])
     }
 
     func testChatCompletionsCarryTheSystemAndPicturesAsDataAddresses() {

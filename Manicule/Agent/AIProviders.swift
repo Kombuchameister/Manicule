@@ -62,7 +62,7 @@ enum AIProvider: String, CaseIterable, Identifiable, Sendable {
     var isConfigured: Bool {
         switch self {
         case .gemini, .openAI, .anthropic: AIKeys.read(self) != nil
-        case .custom: AISettings.customBaseURL != nil && !AISettings.model(for: .custom).isEmpty
+        case .custom: AISettings.customBaseURL != nil
         case .chatGPT: ChatGPTAuth.isOffered && ChatGPTAuth.saved != nil
         case .onDevice: StudyGuide.status == .ready
         }
@@ -126,10 +126,60 @@ enum AISettings {
     static let customBaseURLKey = "ai.custom.baseURL"
     static func modelKey(_ provider: AIProvider) -> String { "ai.model.\(provider.rawValue)" }
 
-    /// Who answers questions about the notes. Gemini by default, since the assistant's key is usually there already.
-    static var chatProvider: AIProvider {
-        UserDefaults.standard.string(forKey: chatProviderKey).flatMap(AIProvider.init) ?? .gemini
+    /// Eligible providers for `use` (whether configured or not).
+    static func eligibleProviders(for use: AIUse) -> [AIProvider] {
+        AIProvider.offered.filter { use.requiresPictures ? $0.seesPictures : true }
     }
+
+    /// Providers configured in Settings › AI Providers that support `use`.
+    static func configuredProviders(for use: AIUse) -> [AIProvider] {
+        eligibleProviders(for: use).filter(\.isConfigured)
+    }
+
+    /// The provider chosen for `use`, migrating legacy settings or picking the first configured provider when unset.
+    static func provider(for use: AIUse) -> AIProvider {
+        let eligible = eligibleProviders(for: use)
+        if let raw = UserDefaults.standard.string(forKey: use.providerKey),
+           let stored = AIProvider(rawValue: raw),
+           eligible.contains(stored) {
+            return stored
+        }
+        if use == .math {
+            return defaultMathProvider
+        }
+        if use == .thinkHarder, let legacy = UserDefaults.standard.string(forKey: "tutor.thinker") {
+            switch legacy {
+            case "gemini": return .gemini
+            case "chatGPT": return ChatGPTAuth.isOffered ? .chatGPT : .gemini
+            case "chatModel":
+                let chat = provider(for: .notes)
+                if chat.seesPictures { return chat }
+            default: break
+            }
+        }
+        if use == .wolfram, let legacy = UserDefaults.standard.string(forKey: "tutor.wolfram.model") {
+            switch legacy {
+            case "geminiFlash", "geminiPro": return .gemini
+            case "chatGPT": return ChatGPTAuth.isOffered ? .chatGPT : .gemini
+            case "chatModel":
+                let chat = provider(for: .notes)
+                if chat.seesPictures { return chat }
+            default: break
+            }
+        }
+        let configured = eligible.filter(\.isConfigured)
+        if configured.contains(.gemini) { return .gemini }
+        if configured.contains(.chatGPT) { return .chatGPT }
+        if let first = configured.first { return first }
+        return .gemini
+    }
+
+    static func setProvider(_ provider: AIProvider, for use: AIUse) {
+        UserDefaults.standard.set(provider.rawValue, forKey: use.providerKey)
+    }
+
+    /// Who answers questions about the notes.
+    static var chatProvider: AIProvider { provider(for: .notes) }
 
     /// Who reads handwritten maths when none is chosen: the ChatGPT plan where the build offers it, as it reads maths best
     /// and isn't throttled like Gemini's free tier; Gemini otherwise.
@@ -142,12 +192,61 @@ enum AISettings {
         return chosen.seesPictures && chosen.isConfigured ? chosen : nil
     }
 
-    /// The model set for a provider, or its default.
+    /// The model set for `use` under `provider`, or its default.
+    static func model(for use: AIUse, provider: AIProvider? = nil) -> String {
+        let chosen = provider ?? Self.provider(for: use)
+        if chosen == .onDevice { return "" }
+        if chosen == .chatGPT { return use.chatGPTUse.pin.model }
+        func clean(_ key: String) -> String? {
+            let value = UserDefaults.standard.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !value.isEmpty else { return nil }
+            return chosen == .gemini ? AIModelCatalog.normalizeGeminiID(value) : value
+        }
+        if let set = clean(use.modelKey(for: chosen)) { return set }
+        if (use == .notes || use == .math), let legacy = clean(modelKey(chosen)) { return legacy }
+        if use == .wolfram, chosen == .gemini {
+            if UserDefaults.standard.string(forKey: "tutor.wolfram.model") == "geminiPro" {
+                return "gemini-4-hydrogen"
+            }
+            if let legacy = clean(modelKey(.gemini)) { return legacy }
+        }
+        return use.defaultModel(for: chosen)
+    }
+
+    static func setModel(_ model: String, for use: AIUse, provider: AIProvider) {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = provider == .gemini ? AIModelCatalog.normalizeGeminiID(trimmed) : trimmed
+        if provider == .chatGPT {
+            let key = use.chatGPTUse.modelKey
+            UserDefaults.standard.set(normalized == use.chatGPTUse.standard.model || normalized.isEmpty ? nil : normalized, forKey: key)
+            return
+        }
+        UserDefaults.standard.set(normalized.isEmpty ? nil : normalized, forKey: use.modelKey(for: provider))
+    }
+
+    /// The model set for a provider (for Ask Your Notes), or its default.
     static func model(for provider: AIProvider) -> String {
-        // A ChatGPT plan's model is pinned in the app, not set.
-        if provider == .chatGPT { return ChatGPTPin.notes.model }
-        let set = UserDefaults.standard.string(forKey: modelKey(provider))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return set.isEmpty ? provider.defaultModel : set
+        model(for: .notes, provider: provider)
+    }
+
+    static func geminiThinkingKey(for use: AIUse) -> String {
+        "ai.use.\(use.rawValue).gemini.thinking"
+    }
+
+    static func defaultGeminiThinkingLevel(for use: AIUse) -> GeminiThinkingLevel {
+        use == .thinkHarder ? .high : .automatic
+    }
+
+    static func geminiThinkingLevel(for use: AIUse) -> GeminiThinkingLevel {
+        UserDefaults.standard.string(forKey: geminiThinkingKey(for: use))
+            .flatMap(GeminiThinkingLevel.init) ?? defaultGeminiThinkingLevel(for: use)
+    }
+
+    static func setGeminiThinkingLevel(_ level: GeminiThinkingLevel, for use: AIUse) {
+        UserDefaults.standard.set(
+            level == defaultGeminiThinkingLevel(for: use) ? nil : level.rawValue,
+            forKey: geminiThinkingKey(for: use)
+        )
     }
 
     /// The base address of an OpenAI-compatible server, such as https://openrouter.ai/api/v1 or http://192.168.1.5:11434/v1.
@@ -187,10 +286,14 @@ struct AIFailure: LocalizedError {
 struct AIClient: Sendable {
     let provider: AIProvider
     var model: String
+    let use: AIUse
+    let chatGPTPin: ChatGPTPin
 
-    init(_ provider: AIProvider, model: String? = nil) {
+    init(_ provider: AIProvider, model: String? = nil, use: AIUse = .notes) {
         self.provider = provider
-        self.model = model ?? AISettings.model(for: provider)
+        self.use = use
+        self.chatGPTPin = use.chatGPTUse.pin
+        self.model = model ?? AISettings.model(for: use, provider: provider)
     }
 
     /// A short name for the model, to show beside its answers.
@@ -203,9 +306,8 @@ struct AIClient: Sendable {
     /// What the app sets, or leaves to the provider, for how hard the model reasons, before a reply says more.
     var reasoning: String? {
         switch provider {
-        case .chatGPT: String(localized: "\(ChatGPTPin.notes.effort) reasoning")
-        // Neither is sent a level, so each thinks as its model does by default.
-        case .gemini: String(localized: "default thinking")
+        case .chatGPT: String(localized: "\(chatGPTPin.effort) reasoning")
+        case .gemini: AISettings.geminiThinkingLevel(for: use).reasoningDescription
         case .openAI: Self.reasons(model) ? String(localized: "default reasoning") : nil
         case .anthropic, .custom, .onDevice: nil
         }
@@ -230,20 +332,46 @@ struct AIClient: Sendable {
         }
         #endif
         guard messages.last?.role == .user else { throw AIFailure(message: "Nothing to answer.") }
-        let reply: AIAnswer? = switch provider {
-        case .gemini: try await gemini(system: system, messages: messages, json: json, maxTokens: maxTokens)
-        case .chatGPT: try await chatGPT(system: system, messages: messages)
-        case .openAI: try await chatCompletions(base: URL(string: "https://api.openai.com/v1")!, key: AIKeys.read(.openAI),
-                                                system: system, messages: messages, json: json, maxTokens: maxTokens)
-        case .custom:
-            try await chatCompletions(base: AISettings.customBaseURL, key: AIKeys.read(.custom), system: system, messages: messages, json: false, maxTokens: maxTokens)
-        case .anthropic: try await anthropic(system: system, messages: messages, maxTokens: maxTokens)
-        case .onDevice: try await onDevice(system: system, messages: messages)
+        let started = Date.now
+        do {
+            let outcome: (answer: AIAnswer?, inputTokens: Int?, outputTokens: Int?) = switch provider {
+            case .gemini: try await gemini(system: system, messages: messages, json: json, maxTokens: maxTokens)
+            case .chatGPT: try await chatGPT(system: system, messages: messages)
+            case .openAI: try await chatCompletions(base: URL(string: "https://api.openai.com/v1")!, key: AIKeys.read(.openAI),
+                                                    system: system, messages: messages, json: json, maxTokens: maxTokens)
+            case .custom:
+                try await chatCompletions(base: AISettings.customBaseURL, key: AIKeys.read(.custom), system: system, messages: messages, json: false, maxTokens: maxTokens)
+            case .anthropic: try await anthropic(system: system, messages: messages, maxTokens: maxTokens)
+            case .onDevice: (try await onDevice(system: system, messages: messages), nil, nil)
+            }
+            guard var reply = outcome.answer else {
+                throw AIFailure(message: String(localized: "\(label) gave no answer."))
+            }
+            reply.text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !reply.text.isEmpty else {
+                throw AIFailure(message: String(localized: "\(label) gave no answer."))
+            }
+            AIUsageLog.log(AIUsageEntry(
+                feature: use.title,
+                provider: provider.title,
+                model: AIModelCatalog.normalizeGeminiID(reply.model),
+                durationSeconds: Date.now.timeIntervalSince(started),
+                inputTokens: outcome.inputTokens,
+                outputTokens: outcome.outputTokens,
+                outcome: .succeeded
+            ))
+            return reply
+        } catch {
+            AIUsageLog.log(AIUsageEntry(
+                feature: use.title,
+                provider: provider.title,
+                model: AIModelCatalog.normalizeGeminiID(model),
+                durationSeconds: Date.now.timeIntervalSince(started),
+                outcome: .failed,
+                error: error.localizedDescription
+            ))
+            throw error
         }
-        guard var reply else { throw AIFailure(message: String(localized: "\(label) gave no answer.")) }
-        reply.text = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reply.text.isEmpty else { throw AIFailure(message: String(localized: "\(label) gave no answer.")) }
-        return reply
     }
 
     /// An answer from `text`, named for the model the reply says answered, or the one asked for.
@@ -253,7 +381,7 @@ struct AIClient: Sendable {
 
     // MARK: Gemini
 
-    static func geminiRequest(system: String, messages: [AIMessage], json: Bool, maxTokens: Int) -> JSONValue {
+    static func geminiRequest(system: String, messages: [AIMessage], json: Bool, maxTokens: Int, thinkingLevel: String? = nil) -> JSONValue {
         let contents: [JSONValue] = messages.map { message in
             let pictures: [JSONValue] = message.pictures.map {
                 .object(["inlineData": .object(["mimeType": .string("image/jpeg"), "data": .string($0.base64EncodedString())])])
@@ -263,6 +391,7 @@ struct AIClient: Sendable {
         }
         var generation: [String: JSONValue] = ["maxOutputTokens": .number(Double(maxTokens))]
         if json { generation["responseMimeType"] = .string("application/json") }
+        if let thinkingLevel { generation["thinkingConfig"] = .object(["thinkingLevel": .string(thinkingLevel)]) }
         return .object([
             "systemInstruction": .object(["parts": .array([.object(["text": .string(system)])])]),
             "contents": .array(contents),
@@ -270,14 +399,30 @@ struct AIClient: Sendable {
         ])
     }
 
-    private func gemini(system: String, messages: [AIMessage], json: Bool, maxTokens: Int) async throws -> AIAnswer? {
-        guard let key = AIKeys.read(.gemini) else { throw AIFailure(message: String(localized: "Add a Gemini API key in Settings › Assistant.")) }
+    private func gemini(system: String, messages: [AIMessage], json: Bool, maxTokens: Int) async throws -> (AIAnswer?, Int?, Int?) {
+        guard let key = AIKeys.read(.gemini) else { throw AIFailure(message: String(localized: "Add a Gemini API key in Settings › AI Providers.")) }
         let name = model.hasPrefix("models/") ? model : "models/" + model
         guard let url = URL(string: DeepThinker.base + name + ":generateContent") else { throw AIFailure(message: "Bad model name \(model)") }
-        let reply = try await Self.post(url, Self.geminiRequest(system: system, messages: messages, json: json, maxTokens: maxTokens),
-                                        headers: ["x-goog-api-key": key])
+        let thinkingLevel = AISettings.geminiThinkingLevel(for: use).apiLevel
+        let reply: JSONValue
+        do {
+            reply = try await Self.post(
+                url,
+                Self.geminiRequest(system: system, messages: messages, json: json, maxTokens: maxTokens, thinkingLevel: thinkingLevel),
+                headers: ["x-goog-api-key": key]
+            )
+        } catch let failure as AIFailure where thinkingLevel != nil && failure.message.localizedCaseInsensitiveContains("thinking") {
+            reply = try await Self.post(
+                url,
+                Self.geminiRequest(system: system, messages: messages, json: json, maxTokens: maxTokens, thinkingLevel: nil),
+                headers: ["x-goog-api-key": key]
+            )
+        }
+        let usage = reply["usageMetadata"]
+        let inputTokens = usage?["promptTokenCount"]?.intValue
+        let outputTokens = usage?["candidatesTokenCount"]?.intValue
         // An alias such as gemini-flash-latest is answered by a release the reply names.
-        return answered(DeepThinker.text(of: reply), by: reply["modelVersion"]?.stringValue)
+        return (answered(DeepThinker.text(of: reply), by: reply["modelVersion"]?.stringValue), inputTokens, outputTokens)
     }
 
     // MARK: ChatGPT plan
@@ -301,9 +446,9 @@ struct AIClient: Sendable {
         ])
     }
 
-    /// Asks the model pinned for Ask Your Notes and Maths to TeX, at its effort, once Codex's list shows the plan has it.
-    private func chatGPT(system: String, messages: [AIMessage]) async throws -> AIAnswer? {
-        let pin = ChatGPTPin.notes
+    /// Asks the model pinned for the current use, at its effort, once Codex's list shows the plan has it.
+    private func chatGPT(system: String, messages: [AIMessage]) async throws -> (AIAnswer?, Int?, Int?) {
+        let pin = chatGPTPin
         let headers = try await ChatGPTAuth.headers()
         try await pin.check(headers: headers)
         var request = URLRequest(url: URL(string: ChatGPTAuth.responsesEndpoint)!, timeoutInterval: 180)
@@ -317,9 +462,11 @@ struct AIClient: Sendable {
         guard status == 200 else { throw AIFailure(message: pin.refusal(Self.problem(in: data, status: 0), status: status)) }
         let stream = String(decoding: data, as: UTF8.self)
         let said = DeepThinker.chatGPTModel(ofStream: stream)
-        return DeepThinker.chatGPTText(ofStream: stream).map {
+        let usage = DeepThinker.chatGPTUsage(ofStream: stream)
+        let answer = DeepThinker.chatGPTText(ofStream: stream).map {
             AIAnswer(text: $0, model: said.model ?? pin.model, reasoning: String(localized: "\(said.effort ?? pin.effort) reasoning"))
         }
+        return (answer, usage.inputTokens, usage.outputTokens)
     }
 
     // MARK: OpenAI and compatible servers
@@ -343,18 +490,22 @@ struct AIClient: Sendable {
         return .object(body)
     }
 
-    private func chatCompletions(base: URL?, key: String?, system: String, messages: [AIMessage], json: Bool, maxTokens: Int) async throws -> AIAnswer? {
-        guard let base else { throw AIFailure(message: String(localized: "Set the server's address in Settings › AI Models.")) }
-        if provider == .openAI, key == nil { throw AIFailure(message: String(localized: "Add an OpenAI API key in Settings › AI Models.")) }
-        guard !model.isEmpty else { throw AIFailure(message: String(localized: "Name the model to use in Settings › AI Models.")) }
+    private func chatCompletions(base: URL?, key: String?, system: String, messages: [AIMessage], json: Bool, maxTokens: Int) async throws -> (AIAnswer?, Int?, Int?) {
+        guard let base else { throw AIFailure(message: String(localized: "Set the server's address in Settings › AI Providers.")) }
+        if provider == .openAI, key == nil { throw AIFailure(message: String(localized: "Add an OpenAI API key in Settings › AI Providers.")) }
+        guard !model.isEmpty else { throw AIFailure(message: String(localized: "Choose a model in Settings › AI Models.")) }
         var headers: [String: String] = [:]
         if let key { headers["Authorization"] = "Bearer \(key)" }
         let url = base.appending(path: "chat/completions")
         var body = Self.chatCompletionsRequest(model: model, system: system, messages: messages, json: json, maxTokens: maxTokens)
-        func answer(_ reply: JSONValue) -> AIAnswer? {
+        func answer(_ reply: JSONValue) -> (AIAnswer?, Int?, Int?) {
             let named = reply["model"]?.stringValue
-            return answered(Self.chatCompletionsText(reply), by: named,
-                            reasoning: provider == .openAI && Self.reasons(named ?? model) ? String(localized: "default reasoning") : nil)
+            let usage = reply["usage"]
+            let inputTokens = usage?["prompt_tokens"]?.intValue ?? usage?["input_tokens"]?.intValue
+            let outputTokens = usage?["completion_tokens"]?.intValue ?? usage?["output_tokens"]?.intValue
+            return (answered(Self.chatCompletionsText(reply), by: named,
+                             reasoning: provider == .openAI && Self.reasons(named ?? model) ? String(localized: "default reasoning") : nil),
+                    inputTokens, outputTokens)
         }
         do {
             return answer(try await Self.post(url, body, headers: headers))
@@ -390,13 +541,14 @@ struct AIClient: Sendable {
         return .object(["model": .string(model), "max_tokens": .number(Double(maxTokens)), "system": .string(system), "messages": .array(list)])
     }
 
-    private func anthropic(system: String, messages: [AIMessage], maxTokens: Int) async throws -> AIAnswer? {
-        guard let key = AIKeys.read(.anthropic) else { throw AIFailure(message: String(localized: "Add an Anthropic API key in Settings › AI Models.")) }
+    private func anthropic(system: String, messages: [AIMessage], maxTokens: Int) async throws -> (AIAnswer?, Int?, Int?) {
+        guard let key = AIKeys.read(.anthropic) else { throw AIFailure(message: String(localized: "Add an Anthropic API key in Settings › AI Providers.")) }
         let reply = try await Self.post(URL(string: "https://api.anthropic.com/v1/messages")!,
                                         Self.anthropicRequest(model: model, system: system, messages: messages, maxTokens: maxTokens),
                                         headers: ["x-api-key": key, "anthropic-version": "2023-06-01"])
         let text = reply["content"]?.arrayValue?.compactMap { $0["type"]?.stringValue == "text" ? $0["text"]?.stringValue : nil }.joined()
-        return answered(text, by: reply["model"]?.stringValue)
+        let usage = reply["usage"]
+        return (answered(text, by: reply["model"]?.stringValue), usage?["input_tokens"]?.intValue, usage?["output_tokens"]?.intValue)
     }
 
     // MARK: On the device
@@ -463,17 +615,22 @@ struct ChatGPTPin: Sendable, Hashable {
     let model: String
     let effort: String
 
-    /// The two uses of the plan, each with its own model and effort.
+    /// The uses of the plan, each with its own model and effort.
     enum Use: String, CaseIterable, Sendable {
-        /// Ask Your Notes, on Home and as Ask This Notebook…, and Maths to TeX.
+        /// Ask Your Notes, on Home and as Ask This Notebook….
         case notes
+        /// Read Maths (handwriting to TeX).
+        case math
         /// Think Harder, when the live assistant hands it a problem.
         case thinkHarder
+        /// Wolfram code generation, maths checks, and assumption extraction.
+        case wolfram
 
         var standard: ChatGPTPin {
             switch self {
-            case .notes: ChatGPTPin(model: "gpt-6-luna", effort: "medium")
+            case .notes, .math: ChatGPTPin(model: "gpt-6-luna", effort: "medium")
             case .thinkHarder: ChatGPTPin(model: "gpt-6.2-sol", effort: "high")
+            case .wolfram: ChatGPTPin(model: "gpt-6-luna", effort: "medium")
             }
         }
         var modelKey: String { "ai.chatgpt.\(rawValue).model" }
@@ -484,12 +641,18 @@ struct ChatGPTPin: Sendable, Hashable {
             func set(_ key: String) -> String? {
                 UserDefaults.standard.string(forKey: key).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
             }
+            if self == .math {
+                let fallback = Use.notes.pin
+                return ChatGPTPin(model: set(modelKey) ?? fallback.model, effort: set(effortKey) ?? fallback.effort)
+            }
             return ChatGPTPin(model: set(modelKey) ?? standard.model, effort: set(effortKey) ?? standard.effort)
         }
     }
 
     static var notes: ChatGPTPin { Use.notes.pin }
+    static var math: ChatGPTPin { Use.math.pin }
     static var thinkHarder: ChatGPTPin { Use.thinkHarder.pin }
+    static var wolfram: ChatGPTPin { Use.wolfram.pin }
 
     /// A model in the plan's list: its slug, the name to show, and the reasoning efforts it offers.
     struct Offered: Sendable, Hashable, Identifiable {

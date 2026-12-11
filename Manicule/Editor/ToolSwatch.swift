@@ -129,7 +129,7 @@ struct TrayIconStyle: ButtonStyle {
                     }
                 }
                 .overlay { if isOn { ToolSwatch.shape.strokeBorder(Color.accentColor, lineWidth: 2) } }
-                .hoverPlate(ToolSwatch.shape)
+                .hoverPlate(ToolSwatch.shape, tip: { AnyView(configuration.label.labelStyle(.titleOnly)) })
                 .frame(width: width, height: ToolTray.button)
                 .contentShape(Rectangle())
                 // The tray stays one height; its options, opened from here, grow with the text size.

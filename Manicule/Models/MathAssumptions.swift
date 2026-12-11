@@ -184,6 +184,27 @@ enum MathAssumptions {
             .compactMap(parseSingleSymbol)
     }
 
+    /// Strict symbol-list parser: replaces `" and "` / `", and "` with `","` and returns `nil` if any token fails.
+    private static func parseAllSymbols(_ raw: String) -> [(tex: String, wolfram: String)]? {
+        var normalized = raw
+        for pattern in [#"(?i)\s*,\s*and\s+"#, #"(?i)\s+and\s+"#] {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(location: 0, length: (normalized as NSString).length)
+                normalized = regex.stringByReplacingMatches(in: normalized, range: range, withTemplate: ",")
+            }
+        }
+        let segments = normalized.split(omittingEmptySubsequences: false) { $0 == "," || $0 == ";" }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard !segments.isEmpty, segments.allSatisfy({ !$0.isEmpty }) else { return nil }
+        var pairs: [(tex: String, wolfram: String)] = []
+        pairs.reserveCapacity(segments.count)
+        for segment in segments {
+            guard let pair = parseSingleSymbol(segment) else { return nil }
+            pairs.append(pair)
+        }
+        return pairs
+    }
+
     static func parseSingleSymbol(_ token: String) -> (tex: String, wolfram: String)? {
         var s = token.trimmingCharacters(in: .whitespacesAndNewlines)
         while s.hasPrefix("$") && s.hasSuffix("$") && s.count >= 2 {
@@ -229,7 +250,7 @@ enum MathAssumptions {
         while text.hasPrefix("$") && text.hasSuffix("$") && text.count >= 2 {
             text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard !text.isEmpty else { return nil }
+        guard !text.isEmpty, !text.contains(","), !text.contains(";") else { return nil }
 
         // Check `symbols <op> 0` or `symbols ∈ set` shorthand first (e.g. "m, ω > 0", "n ∈ ℤ").
         if let shorthand = parseShorthandStatement(text) {
@@ -259,6 +280,7 @@ enum MathAssumptions {
         for entry in greekTable {
             label = label.replacingOccurrences(of: entry.unicode, with: entry.tex)
             wolfram = wolfram.replacingOccurrences(of: entry.unicode, with: entry.wl)
+            wolfram = replaceLaTeXCommand(entry.word, in: wolfram, with: entry.wl)
             wolfram = replaceStandaloneWord(entry.word, in: wolfram, with: entry.wl)
         }
 
@@ -268,23 +290,28 @@ enum MathAssumptions {
         return MathAssumption(label: label, wolfram: wolfram)
     }
 
-    /// Parses comma- or newline-separated assumption lines locally when no LLM call is needed.
+    /// Parses comma- or newline-separated assumption lines locally; tolerates unparsed trailing/extra clauses.
     static func parseLocal(_ text: String) -> [MathAssumption] {
-        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strip leading "Let" / "Assume" / "Suppose" / "where"
-        for prefix in ["let ", "assume ", "suppose ", "where ", "given "] {
-            if cleaned.lowercased().hasPrefix(prefix) {
-                cleaned = String(cleaned.dropFirst(prefix.count))
-                break
-            }
-        }
-        // Split by newlines or semicolons; also split commas only when each segment itself has a relation.
+        parseLocalCore(text).assumptions
+    }
+
+    /// Strict local parser for `MathCheckService`: returns `nil` unless every non-empty clause parsed completely.
+    static func parseLocalStrict(_ text: String) -> [MathAssumption]? {
+        let result = parseLocalCore(text)
+        return result.complete && !result.assumptions.isEmpty ? result.assumptions : nil
+    }
+
+    private static func parseLocalCore(_ text: String) -> (assumptions: [MathAssumption], complete: Bool) {
+        let cleaned = stripLaTeXBoilerplate(text)
         let roughParts = cleaned
             .components(separatedBy: CharacterSet(charactersIn: "\n;"))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map { stripLeadInWords($0) }
             .filter { !$0.isEmpty }
 
+        guard !roughParts.isEmpty else { return ([], false) }
+
         var out: [MathAssumption] = []
+        var complete = true
         for part in roughParts {
             if let multi = parseShorthandStatement(part) {
                 out.append(contentsOf: multi)
@@ -292,16 +319,106 @@ enum MathAssumptions {
                 out.append(single)
             } else {
                 // Maybe comma-separated standalone statements like "a > 0, b < 1"
-                let commaParts = part.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                if commaParts.count > 1, commaParts.allSatisfy({ parseShorthandStatement($0) != nil || fromFreeform($0) != nil }) {
+                let commaParts = part.split(separator: ",")
+                    .map { stripLeadInWords(String($0)) }
+                    .filter { !$0.isEmpty }
+                if commaParts.count > 1 {
+                    var parsedSub: [MathAssumption] = []
+                    var allOK = true
                     for sub in commaParts {
-                        if let m = parseShorthandStatement(sub) { out.append(contentsOf: m) }
-                        else if let f = fromFreeform(sub) { out.append(f) }
+                        if let m = parseShorthandStatement(sub) {
+                            parsedSub.append(contentsOf: m)
+                        } else if let f = fromFreeform(sub) {
+                            parsedSub.append(f)
+                        } else {
+                            allOK = false
+                        }
                     }
+                    if allOK, !parsedSub.isEmpty {
+                        out.append(contentsOf: parsedSub)
+                    } else {
+                        complete = false
+                    }
+                } else {
+                    complete = false
                 }
             }
         }
-        return merged(out)
+        return (merged(out), complete)
+    }
+
+    private static func stripLaTeXBoilerplate(_ text: String) -> String {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (open, close) in [("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$")] {
+            if s.hasPrefix(open) && s.hasSuffix(close) && s.count > open.count + close.count {
+                s = String(s.dropFirst(open.count).dropLast(close.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        for env in ["\\begin{aligned}", "\\end{aligned}", "\\begin{align*}", "\\end{align*}", "\\begin{align}", "\\end{align}"] {
+            s = s.replacingOccurrences(of: env, with: "\n")
+        }
+        s = s.replacingOccurrences(of: "&", with: " ")
+
+        // Replace LaTeX line breaks (`\\` or `\\[4pt]`) with newlines, without touching single-backslash commands like `\omega`.
+        if let brRegex = try? NSRegularExpression(pattern: #"\\\\(?:\[[^\]]*\])?"#) {
+            let range = NSRange(location: 0, length: (s as NSString).length)
+            s = brRegex.stringByReplacingMatches(in: s, range: range, withTemplate: "\n")
+        }
+
+        // Strip LaTeX spacing commands BEFORE splitting on semicolons so `\;` is not treated as `;`.
+        for spacing in ["\\qquad", "\\quad", "\\;", "\\:", "\\,", "\\!", "~"] {
+            s = s.replacingOccurrences(of: spacing, with: " ")
+        }
+
+        // Unwrap `\text{...}` / `\textrm{...}` / `\mathrm{...}` / `\textbf{...}` / `\mbox{...}` lead-ins and connectors.
+        if let textRegex = try? NSRegularExpression(pattern: #"\\(?:text|textrm|mathrm|textbf|mbox)\{([^{}]*)\}"#) {
+            let ns = s as NSString
+            let matches = textRegex.matches(in: s, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                let leadStarts = ["let ", "assume ", "suppose ", "where ", "given ", "for ", "with ", "take ", "set "]
+                let leadExact = Set(["let", "assume", "suppose", "where", "given", "for", "for all", "with", "take", "set", "such that", ",", ":", ""])
+                let mutable = NSMutableString(string: s)
+                for match in matches.reversed() {
+                    let inner = ns.substring(with: match.range(at: 1))
+                    let trimmed = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = trimmed.lowercased()
+                    if lower == "and" || trimmed == ";" {
+                        mutable.replaceCharacters(in: match.range, with: " ; ")
+                    } else if leadExact.contains(lower) || leadStarts.contains(where: { lower.hasPrefix($0) }) {
+                        mutable.replaceCharacters(in: match.range, with: " \(trimmed) ")
+                    }
+                }
+                s = mutable as String
+            }
+        }
+        return s
+    }
+
+    private static func stripLeadInWords(_ clause: String) -> String {
+        var s = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = ["for all ", "such that ", "let ", "assume ", "suppose ", "where ", "given ", "for ", "with ", "take ", "set ", "and "]
+        var changed = true
+        while changed {
+            changed = false
+            s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            for sym in ["\\forall", "∀", ":", ",", ";"] {
+                if s.hasPrefix(sym) {
+                    s = String(s.dropFirst(sym.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    changed = true
+                }
+            }
+            let lower = s.lowercased()
+            for prefix in prefixes where lower.hasPrefix(prefix) {
+                s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+                break
+            }
+            if s.hasSuffix(".") || s.hasSuffix(",") {
+                s = String(s.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+            }
+        }
+        return s
     }
 
     private static func parseShorthandStatement(_ text: String) -> [MathAssumption]? {
@@ -309,27 +426,39 @@ enum MathAssumptions {
         while s.hasPrefix("$") && s.hasSuffix("$") && s.count >= 2 {
             s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        s = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        s = s.replacingOccurrences(of: "\\in\\mathbb", with: "\\in \\mathbb")
+
         let suffixes: [(patterns: [String], predicate: Predicate)] = [
-            (["> 0", ">0"], .positive),
-            ([">= 0", ">=0", "≥ 0", "≥0", "\\ge 0", "\\geq 0"], .nonNegative),
-            (["< 0", "<0"], .negative),
-            (["!= 0", "!=0", "≠ 0", "≠0", "\\neq 0", "\\ne 0"], .nonZero),
-            (["∈ ℝ", "\\in \\mathbb{R}", "\\in \\mathbb R", "\\in R"], .real),
-            (["∈ ℤ", "\\in \\mathbb{Z}", "\\in \\mathbb Z", "\\in Z"], .integer),
-            (["∈ ℕ", "\\in \\mathbb{N}", "\\in \\mathbb N", "\\in N"], .natural),
+            (["\\in \\mathbb{R}_{> 0}", "\\in \\mathbb{R}_{>0}", "\\in \\mathbb{R}^{+}", "\\in \\mathbb{R}^+", "\\in \\mathbb{R}_{+}", "\\in \\mathbb{R}_+", "> 0", ">0"], .positive),
+            (["\\in \\mathbb{R}_{\\geq 0}", "\\in \\mathbb{R}_{\\ge 0}", "\\geq 0", "\\ge 0", ">= 0", ">=0", "≥ 0", "≥0"], .nonNegative),
+            (["\\in \\mathbb{R}_{< 0}", "\\in \\mathbb{R}_{<0}", "< 0", "<0"], .negative),
+            (["\\neq 0", "\\ne 0", "!= 0", "!=0", "≠ 0", "≠0"], .nonZero),
+            (["\\in \\mathbb{Z}_{> 0}", "\\in \\mathbb{Z}_{>0}", "\\in \\mathbb{Z}^{+}", "\\in \\mathbb{Z}^+", "\\in \\mathbb{N}", "\\in \\mathbb N", "\\in N", "∈ ℕ"], .natural),
+            (["\\in \\mathbb{R}", "\\in \\mathbb R", "\\in R", "∈ ℝ"], .real),
+            (["\\in \\mathbb{Z}", "\\in \\mathbb Z", "\\in Z", "∈ ℤ"], .integer),
         ]
         for (patterns, predicate) in suffixes {
             for pat in patterns where s.hasSuffix(pat) {
                 let head = String(s.dropLast(pat.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                let built = build(symbols: head, predicate: predicate)
-                if !built.isEmpty { return built }
+                if let pairs = parseAllSymbols(head) {
+                    return pairs.map { predicate.assumption(tex: $0.tex, wolfram: $0.wolfram) }
+                }
             }
         }
         return nil
     }
 
+    private static func replaceLaTeXCommand(_ word: String, in text: String, with replacement: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "\\\\\\Q\(word)\\E(?![A-Za-z0-9])") else {
+            return text
+        }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: NSRegularExpression.escapedTemplate(for: replacement))
+    }
+
     private static func replaceStandaloneWord(_ word: String, in text: String, with replacement: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9\\\\])\\Q\(word)\\E(?![A-Za-z0-9])") else {
+        guard let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9\\\\\\[])\\Q\(word)\\E(?![A-Za-z0-9\\]])") else {
             return text
         }
         let range = NSRange(location: 0, length: (text as NSString).length)
@@ -373,6 +502,18 @@ enum MathAssumptions {
         guard !active.isEmpty, !trimmed.isEmpty, !trimmed.hasPrefix("Assuming[") else { return code }
         let preds = active.count == 1 ? active[0] : "{\(active.joined(separator: ", "))}"
         return "Assuming[\(preds), \(trimmed)]"
+    }
+
+    /// Appends unstated plan assumptions onto a result's TeX when Wolfram did not already emit a `ConditionalExpression`.
+    static func appendUnstatedConditions(to tex: String, condition: MathAssumption?,
+                                         planAssumptions: [MathAssumption], active: [MathAssumption]) -> String {
+        let trimmed = tex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, condition == nil, !trimmed.contains("\\text{for ") else { return tex }
+        let activeKeys = Set(active.filter(\.enabled).map { normalizedKey($0.wolfram) })
+        let unstated = merged(planAssumptions).filter { !activeKeys.contains(normalizedKey($0.wolfram)) }
+        guard !unstated.isEmpty else { return tex }
+        let condText = unstated.map(\.label).joined(separator: ",\\; ")
+        return "\(trimmed)\\quad \\text{for } \(condText)"
     }
 }
 

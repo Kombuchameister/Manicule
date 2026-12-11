@@ -59,6 +59,7 @@ private struct RecordButton: View {
                 }
             }
             .buttonStyle(.manicule(.destructive, compact: true, inBar: true))
+            .hoverTip("Stop Recording")
             .padding(.horizontal, Space.x1)
             .accessibilityLabel(Text("Stop Recording"))
             .accessibilityValue(Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide))))
@@ -867,7 +868,6 @@ fileprivate struct EditorContent: View {
             AssumptionsSheet(document: document, target: target)
                 .presentationCornerRadius(Radius.sheet)
                 .appModels()
-                .presentationDetents([.medium, .large])
                 .presentationBackground(Color.surface)
         }
     }
@@ -1050,12 +1050,32 @@ fileprivate struct EditorContent: View {
     /// The title and the page, set in the top margin over the page as a running head.
     private var runningHead: some View {
         let page = min(session.currentPage + 1, document.pages.count), count = document.pages.count
+        let activeAssumptions = document.effectiveAssumptions(forPage: session.shownPage?.id)
         return HStack(spacing: Space.x2) {
             AnyView(titleMenu.environment(\.panelAnchorHeight, Self.headHeight))
                 .padding(.horizontal, Space.x2)
                 .frame(height: Self.headHeight)
                 .plate(in: RoundedRectangle.plate, fill: Color.surface)
             Spacer(minLength: Space.x2)
+            if !activeAssumptions.isEmpty {
+                Button {
+                    editingAssumptions = session.shownPage.map { .page($0.id) } ?? .notebook
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                        Text(activeAssumptions.count, format: .number).monospacedDigit()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.onMustard)
+                    .padding(.horizontal, Space.x2)
+                    .frame(height: Self.headHeight)
+                    .background(Color.mustard, in: RoundedRectangle.plate)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Active assumptions: \(activeAssumptions.map { MathRun.spoken($0.tex) }.joined(separator: ", "))"))
+                .accessibilityHint(Text("Opens assumptions for this page and notebook"))
+                .accessibilityIdentifier("editor.assumptions.badge")
+            }
             Button { showingPages = true } label: {
                 Text("\(page) of \(count)")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
@@ -1092,7 +1112,8 @@ fileprivate struct EditorContent: View {
     }
 
     private var titleMenu: some View {
-        ManiculeMenu(Text(document.title)) {
+        let notebookActive = document.manifest.assumptions.filter(\.enabled)
+        return ManiculeMenu(Text(document.title)) {
             Button { titleText = document.title; renaming = true } label: { Label("Rename…", systemImage: "pencil") }
                 .disabled(document.isReadOnly)
             if !document.isReadOnly {
@@ -1100,7 +1121,12 @@ fileprivate struct EditorContent: View {
                 let locked = document.manifest.library.isLocked
                 Button { toggleLock() } label: { Label(locked ? "Remove Lock…" : "Lock…", systemImage: locked ? "lock.open" : "lock") }
                 Button { tagging = .notebook } label: { Label("Tags…", systemImage: "tag") }
-                Button { editingAssumptions = .notebook } label: { Label("Assumptions…", systemImage: "slider.horizontal.3") }
+                Button { editingAssumptions = .notebook } label: {
+                    Label(notebookActive.isEmpty
+                          ? String(localized: "Assumptions…")
+                          : String(localized: "Assumptions (\(notebookActive.count))…"),
+                          systemImage: "slider.horizontal.3")
+                }
                 MoveToShelfMenu(current: document.manifest.library.folderID, move: moveToShelf)
             }
             if let window, pane != .secondary {
@@ -1120,12 +1146,28 @@ fileprivate struct EditorContent: View {
             HStack(spacing: Space.x2) {
                 SpineChip(cloth: cloth)
                 Text(document.title).font(.headline).foregroundStyle(Color.ink).lineLimit(1)
+                if !notebookActive.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "slider.horizontal.3")
+                        Text(notebookActive.count, format: .number).monospacedDigit()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.onMustard)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.mustard, in: Capsule())
+                    .accessibilityHidden(true)
+                }
                 Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
             }
             .frame(maxWidth: titleRoom)
             .fixedSize(horizontal: true, vertical: false)
         }
-        .accessibilityLabel(Text("\(document.title), notebook options"))
+        .accessibilityLabel(
+            notebookActive.isEmpty
+                ? Text("\(document.title), notebook options")
+                : Text("\(document.title), \(notebookActive.count) notebook assumptions, notebook options")
+        )
         .accessibilityIdentifier("editor.title")
     }
 
@@ -1209,14 +1251,65 @@ fileprivate struct EditorContent: View {
         announce(page.bookmark == nil ? String(localized: "Page bookmarked") : String(localized: "Bookmark removed"))
     }
 
-    /// The page's own ribbon keeps to the edge.
+    /// The page's own ribbon keeps to the edge, with an active assumptions badge below when any apply.
     private var ribbons: some View {
-        HStack(alignment: .top, spacing: Space.x1) {
-            if side == .trailing { AnyView(bookmarkRibbon) }
-            ribbon
-            if side == .leading { AnyView(bookmarkRibbon) }
+        let activeAssumptions = document.effectiveAssumptions(forPage: session.shownPage?.id)
+        return VStack(alignment: side == .leading ? .leading : .trailing, spacing: Space.x2) {
+            HStack(alignment: .top, spacing: Space.x1) {
+                if side == .trailing { AnyView(bookmarkRibbon) }
+                ribbon
+                if side == .leading { AnyView(bookmarkRibbon) }
+            }
+            if !activeAssumptions.isEmpty {
+                assumptionsPill(activeAssumptions)
+            }
         }
         .padding(Edge.Set(side.edge), Space.x8)
+    }
+
+    private func assumptionsPill(_ active: [MathAssumption]) -> some View {
+        Button {
+            editingAssumptions = session.shownPage.map { .page($0.id) } ?? .notebook
+        } label: {
+            HStack(spacing: Space.x1) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Color.ink)
+                if isCompact {
+                    Text(active.count, format: .number)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Color.ink)
+                } else {
+                    let shown = Array(active.prefix(3))
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            Text("·")
+                                .font(.caption2)
+                                .foregroundStyle(Color.textSecondary)
+                        }
+                        CompactTeXText(text: item.tex, size: 12, maxWidth: 85)
+                    }
+                    if active.count > 3 {
+                        Text("+\(active.count - 3)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                }
+            }
+            .padding(.horizontal, Space.x2)
+            .padding(.vertical, 5)
+            .background {
+                RoundedRectangle.plate.fill(Color.surface)
+                RoundedRectangle.plate.fill(Color.mustard.opacity(0.20))
+            }
+            .overlay { RoundedRectangle.plate.strokeBorder(Color.mustard.opacity(0.75), lineWidth: 1) }
+            .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+            .hoverPlate(RoundedRectangle.plate, tip: "Assumptions")
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Active assumptions: \(active.map { MathRun.spoken($0.tex) }.joined(separator: ", "))"))
+        .accessibilityHint(Text("Opens assumptions for this page and notebook"))
+        .accessibilityIdentifier("editor.assumptions.badge")
     }
 
     /// A slim ribbon beside the page number: mustard once the page is bookmarked.
@@ -1235,6 +1328,7 @@ fileprivate struct EditorContent: View {
                 .shadow(color: .black.opacity(marked ? 0.15 : 0.06), radius: 1, y: 1)
                 .frame(width: 44, height: 44, alignment: .top)
                 .contentShape(Rectangle())
+                .hoverPlate(RibbonShape(), tip: marked ? "Remove Bookmark" : "Bookmark Page")
         }
         .buttonStyle(.plain)
         .disabled(document.isReadOnly)
@@ -1273,6 +1367,7 @@ fileprivate struct EditorContent: View {
             .background { cloth.color }
             .clipShape(RibbonShape())
             .shadow(color: .black.opacity(0.15), radius: 1, y: 1)
+            .hoverPlate(RibbonShape(), tip: "Pages")
         }
         .buttonStyle(.plain)
         .keyboardShortcut(shortcut("p", [.command, .shift]))
@@ -1313,7 +1408,9 @@ fileprivate struct EditorContent: View {
             if let code = item?.wolframCode {
                 arrangeButton("Wolfram Code", "function") {
                     wolframCode = WolframSource(code: code, lhs: item?.text?.wolframLHS, finishesLine: item?.text?.wolframFinishesLine == true,
-                                                isPlot: item?.isWolframPlot == true, item: session.selection)
+                                                isPlot: item?.isWolframPlot == true, item: session.selection,
+                                                suggestedAssumptions: item?.wolframAssumptions ?? [],
+                                                disabledAssumptions: item?.wolframDisabledAssumptions ?? [])
                 }
                     .accessibilityIdentifier("editor.arrange.wolfram")
             }
@@ -1467,6 +1564,16 @@ fileprivate struct EditorContent: View {
                     .accessibilityIdentifier("editor.ink.math")
                     arrangeButton("Plot as Graph", "chart.xyaxis.line") { convertInk(.graph) }
                     .accessibilityIdentifier("editor.ink.graph")
+                    if WolframHost.isSetUp {
+                        arrangeButton("Compute Maths", "sum") { convertInk(.compute) }
+                        .accessibilityIdentifier("editor.ink.compute")
+                        arrangeButton("Check Maths", "checkmark.seal") { convertInk(.check) }
+                        .accessibilityIdentifier("editor.ink.check")
+                    }
+                    if !document.isReadOnly {
+                        arrangeButton("Save as Assumptions", "slider.horizontal.3") { convertInk(.assumptions) }
+                        .accessibilityIdentifier("editor.ink.assumptions")
+                    }
                 }
                 if flashcards.canChange(document.id) {
                     arrangeButton("Make Flashcard", "rectangle.on.rectangle.angled", action: makeCardFromInk)
@@ -1907,8 +2014,14 @@ fileprivate struct EditorContent: View {
             Button(action: toggleBookmark) { Label("Bookmark Page", systemImage: "bookmark") }
         }
         if let current {
+            let pageActiveCount = current.assumptions.filter(\.enabled).count
             Button { tagging = .page(current.id) } label: { Label("Tag Page…", systemImage: "tag") }
-            Button { editingAssumptions = .page(current.id) } label: { Label("Page Assumptions…", systemImage: "slider.horizontal.3") }
+            Button { editingAssumptions = .page(current.id) } label: {
+                Label(pageActiveCount == 0
+                      ? String(localized: "Page Assumptions…")
+                      : String(localized: "Page Assumptions (\(pageActiveCount))…"),
+                      systemImage: "slider.horizontal.3")
+            }
         }
         Button { Task { await session.duplicatePage(at: session.currentPage) } } label: {
             Label("Duplicate Page", systemImage: "plus.square.on.square")

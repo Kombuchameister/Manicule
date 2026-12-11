@@ -99,6 +99,7 @@ struct PageGrid: View {
         let isSelected = selection?.contains(page.id) == true
         // One ticked page is dragged as any page is; from two, a ticked page takes the others with it.
         let stacked = isSelected && stack.pages.count > 1
+        let activeCount = page.assumptions.filter(\.enabled).count
         return Button { tap(page, at: index) } label: {
             PageThumbnailCell(document: document, page: page, index: index, isCurrent: isCurrent,
                               isSelecting: isSelecting, isSelected: isSelected, images: images)
@@ -121,7 +122,8 @@ struct PageGrid: View {
         }
         .accessibilityLabel(isCurrent ? Text("Page \(index + 1) of \(document.pages.count), current") : Text("Page \(index + 1) of \(document.pages.count)"))
         .accessibilityValue(Text([page.isBoard ? String(localized: "Whiteboard") : nil, page.bookmark == nil ? nil : String(localized: "Bookmarked"),
-                                  page.tags.isEmpty ? nil : String(localized: "tagged \(page.tags.formatted(.list(type: .and)))")]
+                                  page.tags.isEmpty ? nil : String(localized: "tagged \(page.tags.formatted(.list(type: .and)))"),
+                                  activeCount == 0 ? nil : String(localized: "\(activeCount) page assumptions")]
             .compactMap { $0 }.joined(separator: ", ")))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityHint(isSelecting ? Text("Selects or deselects this page") : Text("Opens this page"))

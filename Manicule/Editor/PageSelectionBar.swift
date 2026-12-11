@@ -84,6 +84,7 @@ struct PageSelectionFootBar: ToolbarContent {
                     .accessibilityIdentifier("navigator.selection.tags")
             }
             .disabled(count == 0)
+            .hoverTipDisabled(words)
             Spacer()
             BarGroup {
                 Button(role: .destructive, action: delete) { PageActionLabel("Delete", systemImage: PageAction.delete, words: words) }
@@ -91,6 +92,7 @@ struct PageSelectionFootBar: ToolbarContent {
                     .accessibilityIdentifier("navigator.selection.delete")
             }
             .disabled(count == 0)
+            .hoverTipDisabled(words)
         }
         .boardBackground()
     }

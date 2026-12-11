@@ -29,13 +29,24 @@ final class DerivationCheckTests: XCTestCase {
             assumptions: [MathAssumption(label: "a \\in \\mathbb{R}", wolfram: "Element[a, Reals]")],
             inkRegion: CGRect(x: 40, y: 80, width: 240, height: 110),
             inkFingerprint: "deadbeef",
-            checkedAt: Date(timeIntervalSinceReferenceDate: 123456)
+            checkedAt: Date(timeIntervalSinceReferenceDate: 123456),
+            wolframModel: "Gemini · gemini-2.5-flash"
         )
         let item = PageItem(content: .check(check), center: CGPoint(x: 340, y: 100), size: CheckBadgeArt.size(for: check))
         let decoded = try XCTUnwrap(PageItem(json: item.json))
         XCTAssertEqual(decoded.check, check)
+        XCTAssertEqual(decoded.check?.wolframModel, "Gemini · gemini-2.5-flash")
         XCTAssertEqual(decoded.check?.overall, .verified)
         XCTAssertEqual(decoded.check?.badgeTitle, "Verified")
+
+        // Legacy JSON without wolframModel still decodes cleanly.
+        var legacyJSON = item.json
+        if case .object(var obj) = legacyJSON {
+            obj["wolframModel"] = nil
+            legacyJSON = .object(obj)
+        }
+        let legacyDecoded = try XCTUnwrap(PageItem(json: legacyJSON))
+        XCTAssertNil(legacyDecoded.check?.wolframModel)
     }
 
     func testFingerprintDetectsEditsInsideRegionOnly() {
@@ -107,5 +118,78 @@ final class DerivationCheckTests: XCTestCase {
         """#.utf8)
         let res = try WolframHost.parse(payload, status: 200)
         XCTAssertEqual(res.condition?.wolfram, "Re[a] > 0")
+    }
+
+    func testPageItemWolframAssumptionsRoundTripAndUnstatedConditions() throws {
+        var box = TextBox(string: "$$m$$")
+        box.wolframCode = "FullSimplify[Sqrt[m^2]]"
+        var item = PageItem(content: .text(box), center: CGPoint(x: 100, y: 100), size: CGSize(width: 80, height: 30))
+        let suggested = [MathAssumption(label: "a > 0", wolfram: "a > 0")]
+        item.wolframAssumptions = suggested
+        item.wolframDisabledAssumptions = ["m  >  0"]
+
+        let decoded = try XCTUnwrap(PageItem(json: item.json))
+        XCTAssertEqual(decoded.wolframAssumptions, suggested)
+        XCTAssertEqual(decoded.wolframDisabledAssumptions, ["m > 0"])
+
+        var cleared = decoded
+        cleared.wolframAssumptions = []
+        cleared.wolframDisabledAssumptions = []
+        let clearedJSON = cleared.json.objectValue
+        XCTAssertNil(clearedJSON?["wolframAssumptions"])
+        XCTAssertNil(clearedJSON?["wolframDisabledAssumptions"])
+
+        let active = [MathAssumption(label: "m > 0", wolfram: "m > 0")]
+        let planA = [MathAssumption(label: "a > 0", wolfram: "a > 0")]
+        XCTAssertEqual(
+            MathAssumptions.appendUnstatedConditions(to: "\\frac{\\sqrt{\\pi}}{\\sqrt{a}}", condition: nil, planAssumptions: planA, active: active),
+            "\\frac{\\sqrt{\\pi}}{\\sqrt{a}}\\quad \\text{for } a > 0"
+        )
+        XCTAssertEqual(
+            MathAssumptions.appendUnstatedConditions(
+                to: "\\frac{\\sqrt{\\pi}}{\\sqrt{a}}\\quad \\text{for } \\text{Re}(a)>0",
+                condition: MathAssumption(label: "\\text{Re}(a)>0", wolfram: "Re[a] > 0"),
+                planAssumptions: planA,
+                active: active
+            ),
+            "\\frac{\\sqrt{\\pi}}{\\sqrt{a}}\\quad \\text{for } \\text{Re}(a)>0"
+        )
+        XCTAssertEqual(
+            MathAssumptions.appendUnstatedConditions(to: "m", condition: nil, planAssumptions: active, active: active),
+            "m"
+        )
+    }
+
+    func testCheckBadgeArtCompactSize() {
+        let check = DerivationCheck(
+            equations: ["a = a"],
+            steps: [DerivationCheck.Step(index: 1, fromTeX: "a", toTeX: "a", operation: "eq", verdict: .verified)],
+            assumptions: [],
+            inkRegion: .zero,
+            inkFingerprint: "abc",
+            checkedAt: .now
+        )
+        XCTAssertEqual(CheckBadgeArt.size(for: check).height, 15)
+    }
+
+    func testVerificationOutputUnescapesInputFormAndAllowsUnrelatedAssumptions() {
+        let planned = [
+            MathCheckService.PlannedStep(index: 1, fromTeX: "\\frac{d}{dx}(x^2 \\sin x)", toTeX: "2x\\sin x - x^2\\cos x",
+                                         operation: "equality", lhsWL: "D[x^2 Sin[x], x]", rhsWL: "2 x Sin[x] - x^2 Cos[x]",
+                                         predicateWL: nil, isApproximation: false, note: ""),
+            MathCheckService.PlannedStep(index: 2, fromTeX: "(a+b)^2", toTeX: "a^2+2ab+b^2",
+                                         operation: "expand", lhsWL: "(a+b)^2", rhsWL: "a^2+2 a b+b^2",
+                                         predicateWL: nil, isApproximation: false, note: ""),
+            MathCheckService.PlannedStep(index: 3, fromTeX: "a^2+2ab+b^2", toTeX: "b^2+2ab+a^2",
+                                         operation: "reorder", lhsWL: "a^2+2 a b+b^2", rhsWL: "b^2+2 a b+a^2",
+                                         predicateWL: nil, isApproximation: false, note: ""),
+        ]
+        let code = MathCheckService.buildBatchVerificationCode(steps: planned, assumptions: [MathAssumption(label: "k > 0", wolfram: "k > 0")])
+        XCTAssertTrue(code.contains("(assum /. rules) =!= False"))
+        XCTAssertFalse(code.contains("TrueQ[assum /. rules]"))
+
+        let quotedInputForm = "\"STEP|1|COUNTEREXAMPLE:x -> 1.25|2.88|1.90\\nSTEP|2|VERIFIED\\nSTEP|3|VERIFIED\""
+        let steps = MathCheckService.parseVerificationOutput(quotedInputForm, planned: planned)
+        XCTAssertEqual(steps.map(\.verdict), [.inconsistent, .verified, .verified])
     }
 }

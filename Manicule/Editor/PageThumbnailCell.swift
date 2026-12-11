@@ -90,6 +90,24 @@ struct PageThumbnailCell: View {
         .overlay(alignment: .topTrailing) { if isCurrent { ribbon } }
         .overlay(alignment: .topLeading) { if page.bookmark != nil { bookmarkFlag } }
         .overlay(alignment: .bottomLeading) { if !page.tags.isEmpty { TagMark().padding(6) } }
+        .overlay(alignment: .bottomTrailing) {
+            let count = page.assumptions.filter(\.enabled).count
+            if count > 0 {
+                HStack(spacing: 2) {
+                    Image(systemName: "slider.horizontal.3")
+                    if count > 1 {
+                        Text(count, format: .number).monospacedDigit()
+                    }
+                }
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Color.onMustard)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Color.mustard, in: Capsule())
+                .padding(6)
+                .accessibilityHidden(true)
+            }
+        }
         .padding(4)
     }
 

@@ -223,7 +223,7 @@ struct TypeStrip: View {
                         .frame(minHeight: 44, maxHeight: .infinity)
                         .background { if on { SegmentThumb().padding(.vertical, 1) } }
                         .contentShape(Rectangle())
-                        .hoverPlate(RoundedRectangle.thumb.inset(by: 5), behind: true)
+                        .hoverPlate(RoundedRectangle.thumb.inset(by: 5), behind: true, tip: emphasis.title)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])

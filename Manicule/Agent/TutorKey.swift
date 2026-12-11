@@ -58,40 +58,6 @@ enum TutorSettings {
 
     static var voice: String { UserDefaults.standard.string(forKey: voiceKey) ?? defaultVoice }
     static var thinksHarder: Bool { UserDefaults.standard.bool(forKey: thinksKey) }
-
-    /// Who does Think Harder's thinking: a Gemini model on the same key, a model on the user's ChatGPT plan, or the chat model.
-    /// None of them is the live voice model, which only hands the question over.
-    enum Thinker: String, CaseIterable, Identifiable {
-        case gemini, chatGPT
-        /// The model chosen for Ask Your Notes in Settings › AI Models, when that is OpenAI, Claude or a compatible server.
-        case chatModel
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .gemini: String(localized: "Gemini Pro")
-            case .chatGPT: String(localized: "ChatGPT Plan (\(ChatGPTPin.thinkHarder.model))")
-            case .chatModel: String(localized: "Ask Your Notes Model (\(AISettings.chatProvider.title))")
-            }
-        }
-
-        /// The chat model is offered only when it is a third choice: when Ask Your Notes uses Gemini or the ChatGPT plan it
-        /// would repeat one of the others, and Apple's model on the iPad is too small to think problems through.
-        static var offered: [Thinker] {
-            let offered: [Thinker] = switch AISettings.chatProvider {
-            case .gemini, .chatGPT, .onDevice: [.gemini, .chatGPT]
-            case .openAI, .anthropic, .custom: allCases
-            }
-            return offered.filter { $0 != .chatGPT || ChatGPTAuth.isOffered }
-        }
-    }
-
-    static let thinkerKey = "tutor.thinker"
-    /// The thinker chosen; a chat model that is no longer offered falls back to the provider it stood for.
-    static var thinker: Thinker {
-        let chosen = UserDefaults.standard.string(forKey: thinkerKey).flatMap(Thinker.init) ?? .gemini
-        guard !Thinker.offered.contains(chosen) else { return chosen }
-        return AISettings.chatProvider == .chatGPT && ChatGPTAuth.isOffered ? .chatGPT : .gemini
-    }
 }
 
 /// How the assistant's marks look. Thickness, text size and font show while the marks are still red; the colour is

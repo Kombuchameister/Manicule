@@ -3,7 +3,7 @@ import Foundation
 import Security
 
 /// A Wolfram Engine on another machine, reached over the network (on the user's Mac, over Tailscale), that the
-/// assistant sends Wolfram Language to. Set up in Settings › Assistant: the host's address and the token it printed.
+/// assistant sends Wolfram Language to. Set up in Settings › Wolfram: the host's address and the token it printed.
 /// The host itself is `WolframHost/` in the repository: it runs each piece of code on its own, in a sandbox, and answers
 /// with the result as TeX.
 enum WolframHost {
@@ -132,7 +132,7 @@ enum WolframHost {
     /// Why the host can't be used, or nil when it answers with this token.
     static func problem() async -> String? {
         guard let request = request("health", timeout: 4) else {
-            return String(localized: "Set the host's address and token in Settings › Assistant › Wolfram.")
+            return String(localized: "Set the host's address and token in Settings › Wolfram.")
         }
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -152,8 +152,9 @@ enum WolframHost {
     /// code fails there: it doesn't parse, takes too long, or uses something the host doesn't allow.
     static func run(_ code: String, assumptions: [String] = []) async throws -> Result {
         guard var request = request("run", timeout: 45) else {
-            throw Failure(message: String(localized: "No Wolfram host is set up in Settings › Assistant."))
+            throw Failure(message: String(localized: "No Wolfram host is set up in Settings › Wolfram."))
         }
+        let started = Date.now
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: JSONValue] = ["code": .string(code), "style": style]
@@ -162,16 +163,36 @@ enum WolframHost {
             body["assumptions"] = .array(cleanAssumptions.map(JSONValue.string))
         }
         request.httpBody = try JSONEncoder().encode(JSONValue.object(body))
-        let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
-        } catch let error as URLError where isNotRunning(error) {
-            // It stopped after sitting idle: wake it and send the code again.
-            if let problem = await start() { throw Failure(message: problem) }
-            (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response): (Data, URLResponse)
+            do {
+                (data, response) = try await URLSession.shared.data(for: request)
+            } catch let error as URLError where isNotRunning(error) {
+                // It stopped after sitting idle: wake it and send the code again.
+                if let problem = await start() { throw Failure(message: problem) }
+                (data, response) = try await URLSession.shared.data(for: request)
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let parsed = try parse(data, status: status)
+            AIUsageLog.log(AIUsageEntry(
+                feature: String(localized: "Wolfram Host"),
+                provider: String(localized: "Wolfram Host"),
+                model: "",
+                durationSeconds: Date.now.timeIntervalSince(started),
+                outcome: .succeeded
+            ))
+            return parsed
+        } catch {
+            AIUsageLog.log(AIUsageEntry(
+                feature: String(localized: "Wolfram Host"),
+                provider: String(localized: "Wolfram Host"),
+                model: "",
+                durationSeconds: Date.now.timeIntervalSince(started),
+                outcome: .failed,
+                error: error.localizedDescription
+            ))
+            throw error
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        return try parse(data, status: status)
     }
 
     /// The host isn't listening: it stops itself when idle. A run that timed out is still running there, so it isn't this.
@@ -187,7 +208,7 @@ enum WolframHost {
     static func start() async -> String? {
         if await problem() == nil { return nil }
         guard var wake = wakeRequest() else {
-            return String(localized: "Set the host's address and token in Settings › Assistant › Wolfram.")
+            return String(localized: "Set the host's address and token in Settings › Wolfram.")
         }
         wake.httpMethod = "POST"
         do {

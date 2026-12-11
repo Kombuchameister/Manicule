@@ -123,9 +123,9 @@ private extension View {
             .imageScale(.large)
     }
 
-    /// An icon button's hover plate, its cap on text size, and its whole label for the Large Content Viewer.
+    /// An icon button's hover plate, its cap on text size, its hover flag, and its whole label for the Large Content Viewer.
     func iconFinish(showing label: ButtonStyleConfiguration.Label) -> some View {
-        hoverPlate(RoundedRectangle.plate.inset(by: BarMetrics.inset))
+        hoverPlate(RoundedRectangle.plate.inset(by: BarMetrics.inset), tip: { AnyView(label.labelStyle(.titleOnly)) })
             .dynamicTypeSize(...barTextLimit)
             .accessibilityShowsLargeContentViewer { label.labelStyle(.titleAndIcon) }
     }

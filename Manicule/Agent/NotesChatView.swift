@@ -286,7 +286,7 @@ struct NotesChatProviderMenu: View {
         ManiculeMenu {
             ManiculePicker(selection: Binding(get: { chat.provider }, set: { chat.provider = $0 })) {
                 ForEach(chat.providers) { provider in
-                    Text(AIClient.label(provider, model: AISettings.model(for: provider))).tag(provider)
+                    Text(AIClient.label(provider, model: AISettings.model(for: .notes, provider: provider))).tag(provider)
                 }
             }
             if !chat.turns.isEmpty {

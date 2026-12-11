@@ -18,6 +18,8 @@ struct WolframSource: Identifiable, Equatable {
     var pageID: UUID? = nil
     /// Any new domain assumptions introduced when producing this code, offered to save to the page.
     var suggestedAssumptions: [MathAssumption] = []
+    /// Normalized Wolfram predicate keys explicitly toggled off on this object's last run.
+    var disabledAssumptions: [String] = []
 }
 
 /// The Wolfram Language that produced a result on the page or in the assistant's panel, to read, copy and change. Run
@@ -32,6 +34,7 @@ struct WolframCodeSheet: View {
     @State private var lhs = ""
     @State private var activeAssumptions: [MathAssumption] = []
     @State private var suggested: [MathAssumption] = []
+    @State private var disabledKeys: Set<String> = []
     @State private var editingAssumptions: AssumptionsTarget?
     @State private var running = false
     @State private var copied = false
@@ -43,12 +46,15 @@ struct WolframCodeSheet: View {
     }
 
     private var targetPageID: UUID? { source.item?.pageID ?? source.pageID ?? tutor.currentPageID }
+    private var enabledAssumptions: [MathAssumption] { activeAssumptions.filter(\.enabled) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.x3) {
-                    Text("Worked out by the Wolfram Engine on your Mac with this code. The code is complete in itself: change it and run it again, or paste it into Mathematica to check the result.")
+                    Text(enabledAssumptions.isEmpty
+                         ? "Worked out by the Wolfram Engine on your Mac with this code. The code is complete in itself: change it and run it again, or paste it into Mathematica to check the result."
+                         : "Worked out by the Wolfram Engine on your Mac. Checked assumptions above are applied when running, and Copy wraps the code in Assuming[…] for Mathematica.")
                         .font(.footnote)
                         .foregroundStyle(Color.textSecondary)
                     assumptionsBar
@@ -62,6 +68,14 @@ struct WolframCodeSheet: View {
                             .foregroundStyle(Color.textSecondary)
                     }
                     field(String(localized: "Wolfram Language"), text: $code, minHeight: 140, identifier: "wolfram.code")
+                    if !enabledAssumptions.isEmpty {
+                        let predicates = enabledAssumptions.map(\.wolfram)
+                        let wrapped = predicates.count == 1 ? predicates[0] : "{\(predicates.joined(separator: ", "))}"
+                        Text("Runs & copies wrapped in Assuming[\(wrapped), …]")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Color.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if !suggested.isEmpty {
                         suggestedBar
                     }
@@ -114,13 +128,13 @@ struct WolframCodeSheet: View {
         .onAppear {
             code = source.code
             lhs = source.lhs ?? ""
+            disabledKeys = Set(source.disabledAssumptions.map(MathAssumptions.normalizedKey))
             reloadAssumptions()
         }
         .onChange(of: code) { copied = false }
         .sheet(item: $editingAssumptions, onDismiss: reloadAssumptions) { target in
             AssumptionsSheet(document: tutor.notebookDocument, target: target)
                 .presentationCornerRadius(Radius.sheet)
-                .presentationDetents([.medium, .large])
                 .presentationBackground(Color.surface)
         }
         .interactiveDismissDisabled(running)
@@ -147,6 +161,12 @@ struct WolframCodeSheet: View {
                         let item = activeAssumptions[index]
                         Button {
                             activeAssumptions[index].enabled.toggle()
+                            let key = MathAssumptions.normalizedKey(activeAssumptions[index].wolfram)
+                            if activeAssumptions[index].enabled {
+                                disabledKeys.remove(key)
+                            } else {
+                                disabledKeys.insert(key)
+                            }
                             copied = false
                         } label: {
                             HStack(spacing: 4) {
@@ -175,6 +195,7 @@ struct WolframCodeSheet: View {
                 ForEach(suggested) { item in
                     Button {
                         tutor.rememberAssumption(item, scope: .page, pageID: targetPageID, lineID: source.line)
+                        disabledKeys.remove(MathAssumptions.normalizedKey(item.wolfram))
                         reloadAssumptions()
                     } label: {
                         HStack(spacing: 4) {
@@ -188,16 +209,41 @@ struct WolframCodeSheet: View {
                         .overlay(Capsule().stroke(Color.mustard))
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        if targetPageID != nil {
+                            Button {
+                                tutor.rememberAssumption(item, scope: .page, pageID: targetPageID, lineID: source.line)
+                                disabledKeys.remove(MathAssumptions.normalizedKey(item.wolfram))
+                                reloadAssumptions()
+                            } label: {
+                                Label("Add to Page", systemImage: "doc")
+                            }
+                        }
+                        Button {
+                            tutor.rememberAssumption(item, scope: .notebook, pageID: targetPageID, lineID: source.line)
+                            disabledKeys.remove(MathAssumptions.normalizedKey(item.wolfram))
+                            reloadAssumptions()
+                        } label: {
+                            Label("Add to Notebook", systemImage: "book")
+                        }
+                    }
                 }
             }
         }
     }
 
     private func reloadAssumptions() {
-        activeAssumptions = tutor.notebookDocument.effectiveAssumptions(forPage: targetPageID)
-        let activeKeys = Set(activeAssumptions.map { MathAssumptions.normalizedKey($0.wolfram) })
+        let effective = tutor.notebookDocument.effectiveAssumptions(forPage: targetPageID)
+        activeAssumptions = effective.map { item in
+            var copy = item
+            if disabledKeys.contains(MathAssumptions.normalizedKey(copy.wolfram)) {
+                copy.enabled = false
+            }
+            return copy
+        }
+        let effectiveKeys = Set(effective.map { MathAssumptions.normalizedKey($0.wolfram) })
         let candidates = MathAssumptions.merged(source.suggestedAssumptions + suggested)
-        suggested = candidates.filter { !activeKeys.contains(MathAssumptions.normalizedKey($0.wolfram)) }
+        suggested = candidates.filter { !effectiveKeys.contains(MathAssumptions.normalizedKey($0.wolfram)) }
     }
 
     private func field(_ title: String, text: Binding<String>, minHeight: CGFloat, identifier: String) -> some View {
@@ -262,9 +308,9 @@ struct WolframFlag: View {
 /// The flag as drawn beside a text box on the page.
 enum WolframFlagArt {
     static let color = UIColor(red: 0.80, green: 0.27, blue: 0.16, alpha: 1)
-    /// Its side in page points; it sits just outside the box's top right corner. At 11 it was too small to see or hit.
-    static let side: CGFloat = 22
-    static let gap: CGFloat = 3
+    /// Its side in page points; it sits just outside the box's top right corner.
+    static let side: CGFloat = 11
+    static let gap: CGFloat = 2
 
     /// The flag's rect in the item's own unturned frame, with the item's top left at the origin.
     static func rect(itemSize: CGSize) -> CGRect {

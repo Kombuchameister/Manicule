@@ -70,9 +70,17 @@ enum LiveVoiceProvider: String, CaseIterable, Identifiable, Sendable {
 
     var defaultModel: String {
         switch self {
-        case .gemini: TutorSettings.model
+        case .gemini: AIModelCatalog.normalizeGeminiID(TutorSettings.model)
         case .openAI: "gpt-realtime"
         case .custom: ""
+        }
+    }
+
+    var isConfigured: Bool {
+        switch self {
+        case .gemini: AIKeys.read(.gemini) != nil
+        case .openAI: AIKeys.read(.openAI) != nil
+        case .custom: TutorSettings.customLiveURL != nil && AIKeys.read(account: TutorSettings.liveKeyAccount) != nil
         }
     }
 
@@ -88,8 +96,20 @@ extension TutorSettings {
     /// The keychain entry for a Realtime-compatible server's key. OpenAI's own uses the chat key.
     static let liveKeyAccount = "realtime-api-key"
 
+    static var configuredLiveProviders: [LiveVoiceProvider] {
+        LiveVoiceProvider.allCases.filter(\.isConfigured)
+    }
+
     static var liveProvider: LiveVoiceProvider {
-        UserDefaults.standard.string(forKey: liveProviderKey).flatMap(LiveVoiceProvider.init) ?? .gemini
+        if let raw = UserDefaults.standard.string(forKey: liveProviderKey),
+           let chosen = LiveVoiceProvider(rawValue: raw) {
+            return chosen
+        }
+        return configuredLiveProviders.first ?? .gemini
+    }
+
+    static func setLiveProvider(_ provider: LiveVoiceProvider) {
+        UserDefaults.standard.set(provider.rawValue, forKey: liveProviderKey)
     }
 
     /// The voice for the provider in use: Gemini's own setting, or the Realtime one.
@@ -100,22 +120,74 @@ extension TutorSettings {
         return set.isEmpty ? provider.defaultVoice : set
     }
 
-    static var liveModel: String {
-        let provider = liveProvider
-        guard provider != .gemini else { return model }
-        let set = UserDefaults.standard.string(forKey: liveModelKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return set.isEmpty ? provider.defaultModel : set
+    static func liveModelKey(for provider: LiveVoiceProvider) -> String {
+        "tutor.live.model.\(provider.rawValue)"
     }
 
-    /// The WebSocket address of a Realtime-compatible server, such as wss://api.x.ai/v1/realtime.
+    /// Bare model ID for `provider` (without `models/` prefix for Gemini).
+    static func liveModelID(for provider: LiveVoiceProvider) -> String {
+        func clean(_ key: String) -> String? {
+            let value = UserDefaults.standard.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !value.isEmpty else { return nil }
+            return provider == .gemini ? AIModelCatalog.normalizeGeminiID(value) : value
+        }
+        if let set = clean(liveModelKey(for: provider)) { return set }
+        if provider != .gemini, let legacy = clean(liveModelKey) { return legacy }
+        return provider.defaultModel
+    }
+
+    static func setLiveModel(_ model: String, for provider: LiveVoiceProvider) {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = provider == .gemini ? AIModelCatalog.normalizeGeminiID(trimmed) : trimmed
+        UserDefaults.standard.set(normalized.isEmpty ? nil : normalized, forKey: liveModelKey(for: provider))
+    }
+
+    /// Full model name passed on the wire for the selected live provider (includes `models/` for Gemini).
+    static var liveModel: String {
+        let provider = liveProvider
+        let id = liveModelID(for: provider)
+        if provider == .gemini {
+            return id.isEmpty ? model : "models/\(id)"
+        }
+        return id
+    }
+
+    /// Gemini 3+ / 4+ live models accept `thinkingLevel`; older 2.x live variants reject it.
+    static func liveModelSupportsThinkingLevel(_ model: String) -> Bool {
+        let id = AIModelCatalog.normalizeGeminiID(model).lowercased()
+        guard let rest = id.split(separator: "gemini-", maxSplits: 1).last else { return true }
+        let major = Int(rest.prefix { $0.isNumber }) ?? 0
+        return major >= 3
+    }
+
+    static let geminiLiveThinkingKey = "tutor.live.gemini.thinking"
+    static let defaultGeminiLiveThinkingLevel: GeminiThinkingLevel = .minimal
+
+    static var geminiLiveThinkingLevel: GeminiThinkingLevel {
+        UserDefaults.standard.string(forKey: geminiLiveThinkingKey)
+            .flatMap(GeminiThinkingLevel.init) ?? defaultGeminiLiveThinkingLevel
+    }
+
+    static func setGeminiLiveThinkingLevel(_ level: GeminiThinkingLevel) {
+        UserDefaults.standard.set(
+            level == defaultGeminiLiveThinkingLevel ? nil : level.rawValue,
+            forKey: geminiLiveThinkingKey
+        )
+    }
+
+    /// The configured WebSocket address of a Realtime-compatible server, such as `wss://api.x.ai/v1/realtime`.
+    static var customLiveURL: URL? {
+        guard let text = UserDefaults.standard.string(forKey: liveURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: text), url.scheme == "wss" || url.scheme == "ws", url.host() != nil else { return nil }
+        return url
+    }
+
+    /// The WebSocket address for the currently active live provider.
     static var liveURL: URL? {
         switch liveProvider {
-        case .gemini: return nil
-        case .openAI: return URL(string: OpenAIRealtimeClient.endpoint)
-        case .custom:
-            guard let text = UserDefaults.standard.string(forKey: liveURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let url = URL(string: text), url.scheme == "wss" || url.scheme == "ws", url.host() != nil else { return nil }
-            return url
+        case .gemini: nil
+        case .openAI: URL(string: OpenAIRealtimeClient.endpoint)
+        case .custom: customLiveURL
         }
     }
 

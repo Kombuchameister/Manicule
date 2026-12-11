@@ -38,6 +38,12 @@ enum MathCheckService {
         var plan: DeepThinker.WolframPlan
         var result: WolframHost.Result
         var newAssumptions: [MathAssumption]
+        var model: String = ""
+    }
+
+    struct AssumptionsOutput: Sendable, Equatable {
+        var assumptions: [MathAssumption]
+        var model: String? = nil
     }
 
     struct Failure: LocalizedError {
@@ -54,6 +60,7 @@ enum MathCheckService {
     - wolfram: valid Wolfram Language predicate using the writer's exact symbols (Greek letters as \\[Alpha], \\[Omega], \
     \\[CapitalLambda], subscripts as Subscript[k, "E"]), e.g. "m > 0", "Element[n, Integers]", "0 < x < 1".
     Only include domain/inequality/set-membership conditions, not value assignments like c = 1 unless it's a constraint.
+    Split comma-separated declarations like "m, \\omega > 0" into separate items ("m > 0" and "\\omega > 0").
     If there are no domain assumptions, return {"assumptions": []}.
     """
 
@@ -75,14 +82,15 @@ enum MathCheckService {
 
     // MARK: Extract Assumptions
 
-    static func extractAssumptions(latex: String, ink: [Data]) async throws -> [MathAssumption] {
-        let local = MathAssumptions.parseLocal(latex)
-        if !local.isEmpty { return local }
+    static func extractAssumptions(latex: String, ink: [Data]) async throws -> AssumptionsOutput {
+        if let local = MathAssumptions.parseLocalStrict(latex) {
+            return AssumptionsOutput(assumptions: local, model: nil)
+        }
         var prompt = "Extract the domain assumptions from these notes."
         if !latex.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             prompt += "\nRecognized TeX:\n\(latex)"
         }
-        let reply = try await DeepThinker.ask(
+        let reply = try await DeepThinker.askForWolfram(
             question: prompt,
             pictures: ink,
             seen: ink.isEmpty ? "" : "The picture shows the handwritten assumptions.",
@@ -90,16 +98,19 @@ enum MathCheckService {
         )
         guard let obj = AIClient.jsonObject(in: reply.text),
               let list = obj["assumptions"]?.arrayValue else {
-            return []
+            return AssumptionsOutput(assumptions: [], model: reply.model)
         }
-        return MathAssumptions.merged(list.compactMap(MathAssumption.init(json:)))
+        return AssumptionsOutput(
+            assumptions: MathAssumptions.merged(list.compactMap(MathAssumption.init(json:))),
+            model: reply.model
+        )
     }
 
     // MARK: Silent Compute
 
     static func compute(latex: String, ink: [Data], assumptions: [MathAssumption]) async throws -> ComputeOutput {
         guard WolframHost.isSetUp else {
-            throw Failure(message: String(localized: "Set up your Wolfram host in Settings › Assistant › Wolfram first."))
+            throw Failure(message: String(localized: "Set up your Wolfram host in Settings › Wolfram first."))
         }
         let active = assumptions.filter(\.enabled)
         var base = "Compute or evaluate the expression in this handwritten selection."
@@ -113,7 +124,7 @@ enum MathCheckService {
         var lastProblem = ""
 
         for _ in 1...3 {
-            let reply = try await DeepThinker.ask(question: asked, pictures: ink, seen: seen, brief: DeepThinker.wolframBrief)
+            let reply = try await DeepThinker.askForWolfram(question: asked, pictures: ink, seen: seen, brief: DeepThinker.wolframBrief)
             switch DeepThinker.wolframAnswer(in: reply.text) {
             case .problem(let problem):
                 throw Failure(message: problem)
@@ -122,16 +133,21 @@ enum MathCheckService {
                 asked = base + "\n\nReply with the JSON object only."
             case .plan(let plan):
                 do {
-                    let result = try await WolframHost.run(plan.code, assumptions: active.map(\.wolfram))
+                    var result = try await WolframHost.run(plan.code, assumptions: active.map(\.wolfram))
                     if result.tex.isEmpty && !result.isPlot {
                         lastProblem = String(localized: "The Wolfram code produced no value.")
                         asked = base + "\n\nYour code was:\n\(plan.code)\nIt gave no value. End it in the value to compute."
                         continue
                     }
+                    if !result.isPlot {
+                        result.tex = MathAssumptions.appendUnstatedConditions(
+                            to: result.tex, condition: result.condition, planAssumptions: plan.assumptions, active: active
+                        )
+                    }
                     let activeKeys = Set(active.map { MathAssumptions.normalizedKey($0.wolfram) })
                     let extra = MathAssumptions.merged(plan.assumptions + (result.condition.map { [$0] } ?? []))
                         .filter { !activeKeys.contains(MathAssumptions.normalizedKey($0.wolfram)) }
-                    return ComputeOutput(plan: plan, result: result, newAssumptions: extra)
+                    return ComputeOutput(plan: plan, result: result, newAssumptions: extra, model: reply.model)
                 } catch let failure as WolframHost.Failure where failure.fromCode {
                     lastProblem = failure.message
                     asked = base + "\n\nYour code was:\n\(plan.code)\nWolfram answered: \(failure.message)\nFix the code and answer with JSON only."
@@ -242,7 +258,7 @@ enum MathCheckService {
             While[okPts < 8 && tries < 24 && bad === None,
               tries++;
               rules = Thread[vars -> (sampleVal /@ vars)];
-              If[assum === True || Quiet@TrueQ[assum /. rules],
+              If[assum === True || Quiet[(assum /. rules) =!= False],
                 lv = Quiet[N[lhs /. rules]];
                 rv = Quiet[N[rhs /. rules]];
                 If[AllTrue[Flatten[{lv, rv}], NumericQ],
@@ -265,8 +281,17 @@ enum MathCheckService {
     }
 
     static func parseVerificationOutput(_ text: String, planned: [PlannedStep]) -> [DerivationCheck.Step] {
+        var normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.hasPrefix("\""), normalized.hasSuffix("\""), normalized.count >= 2 {
+            normalized = String(normalized.dropFirst().dropLast())
+        }
+        normalized = normalized
+            .replacingOccurrences(of: "\\r\\n", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\\"", with: "\"")
+
         var tagsByIndex: [Int: String] = [:]
-        for rawLine in text.components(separatedBy: .newlines) {
+        for rawLine in normalized.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             guard line.hasPrefix("STEP|") else { continue }
@@ -331,7 +356,7 @@ enum MathCheckService {
     static func checkDerivation(latex: String, ink: [Data], assumptions: [MathAssumption],
                                 region: CGRect, fingerprint: String) async throws -> DerivationCheck {
         guard WolframHost.isSetUp else {
-            throw Failure(message: String(localized: "Set up your Wolfram host in Settings › Assistant › Wolfram first."))
+            throw Failure(message: String(localized: "Set up your Wolfram host in Settings › Wolfram first."))
         }
         let active = assumptions.filter(\.enabled)
         var base = "Check this handwritten maths or derivation step by step."
@@ -343,9 +368,11 @@ enum MathCheckService {
         let seen = ink.isEmpty ? "" : "The picture shows the handwritten maths."
         var asked = base
         var plan: DerivationPlan?
+        var wolframModel: String?
 
         for attempt in 1...2 {
-            let reply = try await DeepThinker.ask(question: asked, pictures: ink, seen: seen, brief: derivationCheckBrief)
+            let reply = try await DeepThinker.askForWolfram(question: asked, pictures: ink, seen: seen, brief: derivationCheckBrief)
+            wolframModel = reply.model
             guard let parsed = parseDerivationPlan(in: reply.text) else {
                 if attempt == 1 {
                     asked = base + "\n\nReply with the JSON object only."
@@ -378,7 +405,8 @@ enum MathCheckService {
         } catch let failure as WolframHost.Failure where failure.fromCode {
             // Ask the thinking model once to fix any malformed Wolfram expressions in the planned steps.
             let retryPrompt = base + "\n\nYour planned expressions failed in Wolfram: \(failure.message)\nFix lhs_wl / rhs_wl / predicate_wl and reply with JSON only."
-            let retryReply = try await DeepThinker.ask(question: retryPrompt, pictures: ink, seen: seen, brief: derivationCheckBrief)
+            let retryReply = try await DeepThinker.askForWolfram(question: retryPrompt, pictures: ink, seen: seen, brief: derivationCheckBrief)
+            wolframModel = retryReply.model
             if let fixed = parseDerivationPlan(in: retryReply.text), fixed.problem == nil, !fixed.steps.isEmpty {
                 resolvedPlan = fixed
                 batchCode = buildBatchVerificationCode(steps: fixed.steps, assumptions: MathAssumptions.merged(active + fixed.assumptions))
@@ -396,7 +424,8 @@ enum MathCheckService {
             assumptions: combinedAssumptions,
             inkRegion: region,
             inkFingerprint: fingerprint,
-            checkedAt: .now
+            checkedAt: .now,
+            wolframModel: wolframModel
         )
     }
 }

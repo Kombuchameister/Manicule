@@ -27,6 +27,8 @@ final class TutorSession: AudioSessionUser {
         var lhs: String? = nil
         /// Any new domain assumptions introduced by this run that aren't yet saved on the page.
         var suggestedAssumptions: [MathAssumption] = []
+        /// Normalized Wolfram predicates explicitly toggled off when this panel result was last run.
+        var disabledAssumptions: [String] = []
     }
 
     /// Whether the Wolfram host on the Mac is running, which is when the assistant has run_wolfram. The chip starts or
@@ -234,6 +236,8 @@ final class TutorSession: AudioSessionUser {
     /// tools never change with the host coming and going, and no reconnect loses what the user just asked.
     @ObservationIgnored private var computes = false
     @ObservationIgnored private var settingsWatch: NSObjectProtocol?
+    @ObservationIgnored private var liveSessionStartedAt: Date?
+    @ObservationIgnored private var liveSessionLogged = false
 
     init(editor: EditorSession) {
         self.editor = editor
@@ -482,6 +486,17 @@ final class TutorSession: AudioSessionUser {
         audio?.stop()
         audio = nil
         AudioSessionOwner.shared.releaseConversation(by: self)
+        if let liveStart = liveSessionStartedAt, !liveSessionLogged {
+            liveSessionLogged = true
+            AIUsageLog.log(AIUsageEntry(
+                feature: String(localized: "Live Assistant"),
+                provider: TutorSettings.liveProvider.title,
+                model: AIModelCatalog.normalizeGeminiID(TutorSettings.liveModel),
+                durationSeconds: Date.now.timeIntervalSince(liveStart),
+                outcome: .succeeded
+            ))
+        }
+        liveSessionStartedAt = nil
         state = .off
         if wasActive {
             saveTranscript()
@@ -510,6 +525,18 @@ final class TutorSession: AudioSessionUser {
 
     private func fail(_ message: String) {
         TutorLog.write("Failed: \(message)")
+        if !liveSessionLogged {
+            liveSessionLogged = true
+            let elapsed = liveSessionStartedAt.map { Date.now.timeIntervalSince($0) } ?? 0
+            AIUsageLog.log(AIUsageEntry(
+                feature: String(localized: "Live Assistant"),
+                provider: TutorSettings.liveProvider.title,
+                model: AIModelCatalog.normalizeGeminiID(TutorSettings.liveModel),
+                durationSeconds: elapsed,
+                outcome: .failed,
+                error: message
+            ))
+        }
         let lines = self.lines
         stop()
         self.lines = lines
@@ -517,6 +544,10 @@ final class TutorSession: AudioSessionUser {
     }
 
     private func connect() {
+        if liveSessionStartedAt == nil {
+            liveSessionStartedAt = .now
+            liveSessionLogged = false
+        }
         thinks = TutorSettings.thinksHarder
         computes = WolframHost.isSetUp
         // Only Gemini keeps a conversation to resume; another provider starts a new one from the transcript.
@@ -1206,19 +1237,20 @@ final class TutorSession: AudioSessionUser {
         if work != .none { work = .none }
     }
 
-    /// Asks the thinking model chosen in Settings, whether or not Think Harder is on: Wolfram requests go to it too.
+    /// Asks the thinking model chosen in Settings when Think Harder is enabled.
     private func askThinker(_ question: String, context: String = "", pictures: [Data], seen: String,
                             brief: String = DeepThinker.brief) async throws -> (text: String, model: String) {
         thinkerJobs += 1
         defer { thinkerJobs -= 1 }
-        return switch TutorSettings.thinker {
-        case .chatGPT:
-            try await DeepThinker.answerWithChatGPT(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
-        case .gemini:
-            try await DeepThinker(apiKey: TutorKey.read() ?? "").answer(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
-        case .chatModel:
-            try await DeepThinker.answerWithChatModel(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
-        }
+        return try await DeepThinker.ask(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
+    }
+
+    /// Asks the model chosen for Wolfram-enabled tasks in Settings › AI Models.
+    private func askWolframModel(_ question: String, context: String = "", pictures: [Data], seen: String,
+                                 brief: String = DeepThinker.wolframBrief) async throws -> (text: String, model: String) {
+        thinkerJobs += 1
+        defer { thinkerJobs -= 1 }
+        return try await DeepThinker.askForWolfram(question: question, context: context, pictures: pictures, seen: seen, brief: brief)
     }
 
     /// Asks the thinking model, with the page as the user sees it, and puts its answer in the panel or on the page itself.
@@ -1308,7 +1340,7 @@ final class TutorSession: AudioSessionUser {
         attempts: for attempt in 1...3 {
             let answer: (text: String, model: String)
             do {
-                answer = try await askThinker(asked, pictures: shot.map { [$0.jpeg] } ?? [], seen: seen, brief: DeepThinker.wolframBrief)
+                answer = try await askWolframModel(asked, pictures: shot.map { [$0.jpeg] } ?? [], seen: seen, brief: DeepThinker.wolframBrief)
             } catch {
                 TutorLog.write("The thinking model couldn't write the Wolfram code: \(error.localizedDescription)")
                 return .object(["error": .string("The model that writes the Wolfram code couldn't answer: \(error.localizedDescription). Tell the user; there is no Wolfram result.")])
@@ -1353,11 +1385,16 @@ final class TutorSession: AudioSessionUser {
                 return .object(["error": .string(error.localizedDescription)])
             }
         }
-        guard let plan, let result else {
+        guard let plan, var result else {
             return .object(["error": .string("No result after three tries. The last problem: \(lastProblem) Tell the user so, as it says.")])
         }
         TutorLog.write("Wolfram answered in \(Int(Date.now.timeIntervalSince(started))) s in all: \(TutorLog.quote(result.text, limit: 300))")
 
+        if !result.isPlot {
+            result.tex = MathAssumptions.appendUnstatedConditions(
+                to: result.tex, condition: result.condition, planAssumptions: plan.assumptions, active: active
+            )
+        }
         let activeKeys = Set(active.map { MathAssumptions.normalizedKey($0.wolfram) })
         let newAssumptions = MathAssumptions.merged(plan.assumptions + (result.condition.map { [$0] } ?? []))
             .filter { !activeKeys.contains(MathAssumptions.normalizedKey($0.wolfram)) }
@@ -1367,11 +1404,13 @@ final class TutorSession: AudioSessionUser {
         if let plot = result.plot {
             let count = plot.curves.count
             answer["result"] = .string("A graph of \(count == 1 ? "one curve" : "\(count) curves")\(plan.labels.isEmpty ? "" : ": " + plan.labels.joined(separator: "; "))")
-            if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: plan.labels) {
+            if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: plan.labels,
+                                                suggestedAssumptions: newAssumptions) {
                 append("(\(Tool.wolfram.spoken))", by: .note)
                 if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
                 answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't draw it again.")
-            } else if await placeWolframPlot(plot, labels: plan.labels, code: plan.code, x: x, y: y) {
+            } else if await placeWolframPlot(plot, labels: plan.labels, code: plan.code, x: x, y: y,
+                                               suggestedAssumptions: newAssumptions) {
                 append("(\(Tool.wolfram.spoken))", by: .note)
                 if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
                 answer["delivered"] = .string("On the page as a graph the user can move, resize and edit, with its code attached"
@@ -1383,11 +1422,12 @@ final class TutorSession: AudioSessionUser {
         }
         if let picture = result.picture {
             answer["result"] = .string("A plot Wolfram drew itself, kept as a picture with its code")
-            if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: nil) {
+            if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: nil,
+                                                suggestedAssumptions: newAssumptions) {
                 append("(\(Tool.wolfram.spoken))", by: .note)
                 if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
                 answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't draw it again.")
-            } else if await placeWolframPicture(picture, code: plan.code, x: x, y: y) {
+            } else if await placeWolframPicture(picture, code: plan.code, x: x, y: y, suggestedAssumptions: newAssumptions) {
                 append("(\(Tool.wolfram.spoken))", by: .note)
                 if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
                 answer["delivered"] = .string("On the page as a picture the user can move and resize, with its code attached; it changes only by "
@@ -1399,11 +1439,12 @@ final class TutorSession: AudioSessionUser {
         }
         if let model = result.model {
             answer["result"] = .string("A 3D plot, kept as a model with its code")
-            if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: nil) {
+            if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: nil, labels: nil,
+                                                suggestedAssumptions: newAssumptions) {
                 append("(\(Tool.wolfram.spoken))", by: .note)
                 if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
                 answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't draw it again.")
-            } else if await placeWolframModel(model, code: plan.code, x: x, y: y) {
+            } else if await placeWolframModel(model, code: plan.code, x: x, y: y, suggestedAssumptions: newAssumptions) {
                 append("(\(Tool.wolfram.spoken))", by: .note)
                 if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
                 answer["delivered"] = .string("On the page as a 3D plot the user can turn, move and resize, with its code attached"
@@ -1425,13 +1466,15 @@ final class TutorSession: AudioSessionUser {
             }
         }
         let lhs = plan.lhs
-        if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: lhs, labels: nil) {
+        if let target, await replaceWolfram(target, with: result, code: plan.code, lhs: lhs, labels: nil,
+                                            suggestedAssumptions: newAssumptions) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
             answer["delivered"] = .string("Updated in place on the page, with the new code attached. Don't write or show it again.")
             return .object(answer)
         }
-        if onPage, let landed = await placeWolfram(result.tex, code: plan.code, lhs: lhs, place: place, x: x, y: y, equals: equals) {
+        if onPage, let landed = await placeWolfram(result.tex, code: plan.code, lhs: lhs, place: place, x: x, y: y,
+                                                  equals: equals, suggestedAssumptions: newAssumptions) {
             append("(\(Tool.wolfram.spoken))", by: .note)
             if !newAssumptions.isEmpty, let last = lines.indices.last { lines[last].suggestedAssumptions = newAssumptions }
             answer["delivered"] = .string("On the page, \(landed), with its code attached\(equals != nil ? "; it finishes the user's line, so only the result is shown" : ""). Don't write or show it again.")
@@ -1465,16 +1508,18 @@ final class TutorSession: AudioSessionUser {
 
     /// Puts a graph Wolfram plotted on the page showing, beside the writing at x, y when they are given, else in the
     /// middle of what the user sees. False when it can't go on the page.
-    private func placeWolframPlot(_ plot: WolframHost.Plot, labels: [String], code: String, x: Double?, y: Double?) async -> Bool {
+    private func placeWolframPlot(_ plot: WolframHost.Plot, labels: [String], code: String, x: Double?, y: Double?,
+                                  suggestedAssumptions: [MathAssumption] = []) async -> Bool {
         guard !document.isReadOnly else { return false }
         if frame == nil { _ = await sendPicture(force: true) }
         let graph = FunctionGraph(wolfram: plot, labels: labels, code: code)
         let size = FunctionGraph.size(aspect: plot.aspect)
         if let frame, let x, let y {
             let hit = frame.target(x, y)
-            editor.addGraph(graph, size: size, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)))
+            editor.addGraph(graph, size: size, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)),
+                            wolframAssumptions: suggestedAssumptions)
         } else {
-            editor.addGraph(graph, size: size)
+            editor.addGraph(graph, size: size, wolframAssumptions: suggestedAssumptions)
         }
         return true
     }
@@ -1495,7 +1540,7 @@ final class TutorSession: AudioSessionUser {
     /// The box shows `result` alone after the user's equals sign, or after `lhs` and an equals sign anywhere else, such as
     /// below when no equals sign is found; `lhs` is kept with the code either way.
     private func placeWolfram(_ result: String, code: String, lhs: String?, place: String?, x: Double?, y: Double?,
-                              equals: (pageID: UUID, point: CGPoint)? = nil) async -> String? {
+                              equals: (pageID: UUID, point: CGPoint)? = nil, suggestedAssumptions: [MathAssumption] = []) async -> String? {
         guard !document.isReadOnly else { return nil }
         if frame == nil { _ = await sendPicture(force: true) }
         guard let frame else { return nil }
@@ -1520,7 +1565,8 @@ final class TutorSession: AudioSessionUser {
         let fitted = min(width, box.naturalWidth(limit: width) + 4)
         let height = box.height(width: fitted)
         editor.addItem(.text(box), size: CGSize(width: fitted, height: height), onPage: index,
-                       at: CGPoint(x: origin.x + fitted / 2, y: origin.y + height / 2), actionName: String(localized: "Add Wolfram Result"))
+                       at: CGPoint(x: origin.x + fitted / 2, y: origin.y + height / 2),
+                       actionName: String(localized: "Add Wolfram Result"), wolframAssumptions: suggestedAssumptions)
         return landed.landed
     }
 
@@ -1561,7 +1607,9 @@ final class TutorSession: AudioSessionUser {
     /// lhs and an equals sign, or alone when it finishes the user's line. A plot replaces a graph where it stands, its
     /// curves keeping their colours and, unless `labels` names them anew, their names. Code that now gives a plot where
     /// it gave a formula, or the other way round, turns the one into the other in place. False when the result is gone.
-    private func replaceWolfram(_ target: ItemSelection, with result: WolframHost.Result, code: String, lhs: String?, labels: [String]?) async -> Bool {
+    private func replaceWolfram(_ target: ItemSelection, with result: WolframHost.Result, code: String, lhs: String?,
+                                labels: [String]?, suggestedAssumptions: [MathAssumption]? = nil,
+                                disabledAssumptions: [String]? = nil) async -> Bool {
         guard !document.isReadOnly, let page = document.pages.first(where: { $0.id == target.pageID }),
               page.items.contains(where: { $0.id == target.itemID && $0.wolframCode != nil }) else { return false }
         // A picture's or model's files are written first: the page only ever names files that are there.
@@ -1580,7 +1628,10 @@ final class TutorSession: AudioSessionUser {
             let old = items[index]
             // Something of another kind starts afresh where the old one stood, so it keeps nothing of the old one's.
             func becomes(_ content: PageItem.Content, size: CGSize) {
-                items[index] = PageItem(id: old.id, content: content, center: old.center, size: size, rotation: old.rotation)
+                var replacement = PageItem(id: old.id, content: content, center: old.center, size: size, rotation: old.rotation)
+                replacement.wolframAssumptions = old.wolframAssumptions
+                replacement.wolframDisabledAssumptions = old.wolframDisabledAssumptions
+                items[index] = replacement
             }
             if let plot = result.plot {
                 if let before = old.graph {
@@ -1607,6 +1658,12 @@ final class TutorSession: AudioSessionUser {
                 box.wolframLHS = lhs
                 if old.text == nil { becomes(.text(box), size: old.size) } else { items[index].content = .text(box) }
                 items[index] = items[index].fittedToText().fittedToFormulas(limit: page.size.width * 1.5)
+            }
+            if suggestedAssumptions != nil || result.condition != nil {
+                items[index].wolframAssumptions = MathAssumptions.merged((suggestedAssumptions ?? []) + (result.condition.map { [$0] } ?? []))
+            }
+            if let disabledAssumptions {
+                items[index].wolframDisabledAssumptions = disabledAssumptions
             }
         }
         return true
@@ -1636,22 +1693,25 @@ final class TutorSession: AudioSessionUser {
 
     /// Puts a Wolfram 3D plot on the page showing, beside the writing at x, y when they are given, else in the middle of
     /// what the user sees. False when it can't go on the page.
-    private func placeWolframModel(_ sent: WolframHost.Model, code: String, x: Double?, y: Double?) async -> Bool {
+    private func placeWolframModel(_ sent: WolframHost.Model, code: String, x: Double?, y: Double?,
+                                   suggestedAssumptions: [MathAssumption] = []) async -> Bool {
         guard !document.isReadOnly else { return false }
         if frame == nil { _ = await sendPicture(force: true) }
         guard let model = await storeModel(sent, code: code) else { return false }
         if let frame, let x, let y {
             let hit = frame.target(x, y)
-            editor.addModel(model, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)))
+            editor.addModel(model, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)),
+                            wolframAssumptions: suggestedAssumptions)
         } else {
-            editor.addModel(model)
+            editor.addModel(model, wolframAssumptions: suggestedAssumptions)
         }
         return true
     }
 
     /// Puts a plot Wolfram drew on the page showing, beside the writing at x, y when they are given, else in the middle
     /// of what the user sees. False when it can't go on the page.
-    private func placeWolframPicture(_ picture: WolframHost.Picture, code: String, x: Double?, y: Double?) async -> Bool {
+    private func placeWolframPicture(_ picture: WolframHost.Picture, code: String, x: Double?, y: Double?,
+                                     suggestedAssumptions: [MathAssumption] = []) async -> Bool {
         guard !document.isReadOnly else { return false }
         if frame == nil { _ = await sendPicture(force: true) }
         guard let figure = await storeFigure(picture, code: code) else { return false }
@@ -1659,9 +1719,10 @@ final class TutorSession: AudioSessionUser {
         let size = CGSize(width: width, height: (width * min(max(picture.aspect, 0.3), 2)).rounded())
         if let frame, let x, let y {
             let hit = frame.target(x, y)
-            editor.addFigure(figure, size: size, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)))
+            editor.addFigure(figure, size: size, beside: (hit.pageID, CGRect(x: hit.point.x - 4, y: hit.point.y - 4, width: 8, height: 8)),
+                             wolframAssumptions: suggestedAssumptions)
         } else {
-            editor.addFigure(figure, size: size)
+            editor.addFigure(figure, size: size, wolframAssumptions: suggestedAssumptions)
         }
         return true
     }
@@ -1691,7 +1752,9 @@ final class TutorSession: AudioSessionUser {
                       assumptions: [MathAssumption]? = nil) async throws -> RerunOutcome {
         TutorLog.write("Rerunning Wolfram Language from its window: \(TutorLog.quote(code, limit: 200))")
         isComputingWolfram = true
-        let usedAssumptions = (assumptions ?? document.effectiveAssumptions(forPage: item?.pageID ?? currentPageID)).filter(\.enabled)
+        let allAssumptions = assumptions ?? document.effectiveAssumptions(forPage: item?.pageID ?? currentPageID)
+        let usedAssumptions = allAssumptions.filter(\.enabled)
+        let disabledKeys = allAssumptions.filter { !$0.enabled }.map { MathAssumptions.normalizedKey($0.wolfram) }
         let result: WolframHost.Result
         do {
             defer { isComputingWolfram = false }
@@ -1701,7 +1764,9 @@ final class TutorSession: AudioSessionUser {
         let tex = Self.wolframEquation(lhs: lhs, result: result.tex)
         var updated = false
         if let item {
-            guard await replaceWolfram(item, with: result, code: code, lhs: lhs, labels: nil) else { throw WolframRerunError.gone }
+            guard await replaceWolfram(item, with: result, code: code, lhs: lhs, labels: nil,
+                                       suggestedAssumptions: result.condition.map { [$0] } ?? [],
+                                       disabledAssumptions: disabledKeys) else { throw WolframRerunError.gone }
             updated = true
         } else if let line {
             if result.isPlot { throw WolframRerunError.plotInPanel }
@@ -1709,6 +1774,10 @@ final class TutorSession: AudioSessionUser {
             lines[index].text = "$$\(tex)$$"
             lines[index].code = code
             lines[index].lhs = lhs
+            lines[index].disabledAssumptions = disabledKeys
+            if let cond = result.condition {
+                lines[index].suggestedAssumptions = MathAssumptions.merged(lines[index].suggestedAssumptions + [cond])
+            }
             updated = true
         }
         // The run may have started the host: the chip and the assistant's tools follow.
@@ -1725,7 +1794,10 @@ final class TutorSession: AudioSessionUser {
         box.wolframCode = code
         box.wolframLHS = line.lhs
         let width = box.naturalWidth(limit: 700) + 4
-        editor.addItem(.text(box), size: CGSize(width: width, height: box.height(width: width)), actionName: String(localized: "Add Wolfram Result"))
+        editor.addItem(.text(box), size: CGSize(width: width, height: box.height(width: width)),
+                       actionName: String(localized: "Add Wolfram Result"),
+                       wolframAssumptions: line.suggestedAssumptions,
+                       wolframDisabledAssumptions: line.disabledAssumptions)
     }
 
     /// Hands a Wolfram result's code to the assistant, so the user can ask for changes by voice. Starts a session when
@@ -2569,16 +2641,23 @@ final class TutorSession: AudioSessionUser {
     }
 
     private func setup() -> JSONValue {
+        let model = TutorSettings.liveModel
+        let thinking = TutorSettings.geminiLiveThinkingLevel
+        var generationConfig: [String: JSONValue] = [
+            "responseModalities": .array([.string("AUDIO")]),
+            "speechConfig": .object(["voiceConfig": .object(["prebuiltVoiceConfig": .object(["voiceName": .string(TutorSettings.liveVoice)])])]),
+        ]
+        // The live model stays quick at MINIMAL by default: when set higher, it can stop calling tools, and Gemini refuses
+        // BLOCKING tool declarations on a thinking live connection.
+        if TutorSettings.liveModelSupportsThinkingLevel(model), let level = thinking.apiLevel {
+            generationConfig["thinkingConfig"] = .object(["thinkingLevel": .string(level)])
+        }
+        let blocking = TutorSettings.liveProvider != .gemini || thinking == .minimal
         let setup: [String: JSONValue] = [
-            "model": .string(TutorSettings.liveModel),
-            "generationConfig": .object([
-                "responseModalities": .array([.string("AUDIO")]),
-                "speechConfig": .object(["voiceConfig": .object(["prebuiltVoiceConfig": .object(["voiceName": .string(TutorSettings.liveVoice)])])]),
-                // The live model stays quick: set to think, it stops calling its tools. Think Harder is the think_hard tool.
-                "thinkingConfig": .object(["thinkingLevel": .string("MINIMAL")]),
-            ]),
+            "model": .string(model),
+            "generationConfig": .object(generationConfig),
             "systemInstruction": .object(["parts": .array([.object(["text": .string(Self.instructions(for: TutorSettings.style, thinksHarder: thinks, computes: computes))])])]),
-            "tools": .array([.object(["functionDeclarations": .array(declarations())])]),
+            "tools": .array([.object(["functionDeclarations": .array(declarations(blocking: blocking))])]),
             "inputAudioTranscription": .object([:]),
             "outputAudioTranscription": .object([:]),
             "contextWindowCompression": .object(["slidingWindow": .object([:])]),
@@ -2587,7 +2666,7 @@ final class TutorSession: AudioSessionUser {
         return .object(setup)
     }
 
-    private func declarations() -> [JSONValue] {
+    private func declarations(blocking: Bool = true) -> [JSONValue] {
         func number(_ about: String) -> JSONValue { .object(["type": .string("NUMBER"), "description": .string(about)]) }
         func declare(_ tool: Tool, _ about: String, _ properties: [String: JSONValue] = [:], required: [String] = []) -> JSONValue {
             var declaration: [String: JSONValue] = [
@@ -2595,8 +2674,8 @@ final class TutorSession: AudioSessionUser {
                 "description": .string(about),
             ]
             // Blocking keeps the model's turn going after the answer; a non-blocking tool's answer started a second
-            // turn, in which the model said again what it had just said.
-            declaration["behavior"] = .string("BLOCKING")
+            // turn, in which the model said again what it had just said. Gemini rejects BLOCKING when thinking > MINIMAL.
+            if blocking { declaration["behavior"] = .string("BLOCKING") }
             if !properties.isEmpty {
                 declaration["parameters"] = .object(["type": .string("OBJECT"), "properties": .object(properties),
                                                      "required": .array(required.map { .string($0) })])

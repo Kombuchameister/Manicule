@@ -98,15 +98,18 @@ struct DerivationCheck: Sendable, Hashable {
     /// Deterministic digest of the strokes inside `inkRegion` when the check ran.
     var inkFingerprint: String
     var checkedAt: Date
+    /// AI provider/model that planned and orchestrated the Wolfram check, if recorded.
+    var wolframModel: String?
 
     init(equations: [String], steps: [Step], assumptions: [MathAssumption],
-         inkRegion: CGRect, inkFingerprint: String, checkedAt: Date = .now) {
+         inkRegion: CGRect, inkFingerprint: String, checkedAt: Date = .now, wolframModel: String? = nil) {
         self.equations = equations
         self.steps = steps
         self.assumptions = assumptions
         self.inkRegion = inkRegion
         self.inkFingerprint = inkFingerprint
         self.checkedAt = checkedAt
+        self.wolframModel = wolframModel?.isEmpty == true ? nil : wolframModel
     }
 
     static let badgeSize = CGSize(width: 124, height: 34)
@@ -208,6 +211,7 @@ struct DerivationCheck: Sendable, Hashable {
         ])
         object["inkFingerprint"] = .string(inkFingerprint)
         object["checkedAt"] = .number(checkedAt.timeIntervalSinceReferenceDate)
+        if let wolframModel, !wolframModel.isEmpty { object["wolframModel"] = .string(wolframModel) }
     }
 
     init?(object: [String: JSONValue]) {
@@ -223,13 +227,15 @@ struct DerivationCheck: Sendable, Hashable {
         let assumptions = object["assumptions"]?.arrayValue?.compactMap(MathAssumption.init(json:)) ?? []
         let region = CGRect(x: regionValues[0], y: regionValues[1], width: regionValues[2], height: regionValues[3])
         let checkedAt = object["checkedAt"]?.doubleValue.map(Date.init(timeIntervalSinceReferenceDate:)) ?? .now
+        let wolframModel = object["wolframModel"]?.stringValue
         self.init(
             equations: equations,
             steps: steps,
             assumptions: assumptions,
             inkRegion: region,
             inkFingerprint: fingerprint,
-            checkedAt: checkedAt
+            checkedAt: checkedAt,
+            wolframModel: wolframModel
         )
     }
 }

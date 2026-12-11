@@ -335,9 +335,9 @@ enum TutorError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noMicrophone: String(localized: "No microphone is available.")
-        case .noKey: TutorSettings.liveProvider == .gemini ? String(localized: "Add your Gemini API key in Settings → Assistant.")
-                                                           : String(localized: "Add the API key for \(TutorSettings.liveProvider.title) in Settings → Assistant.")
-        case .noServer: String(localized: "Set the live voice server's address and model in Settings → Assistant.")
+        case .noKey: TutorSettings.liveProvider == .gemini ? String(localized: "Add your Gemini API key in Settings → AI Providers.")
+                                                           : String(localized: "Add the API key for \(TutorSettings.liveProvider.title) in Settings → AI Providers.")
+        case .noServer: String(localized: "Set the live voice server's address in Settings → AI Providers and its model in Settings → AI Models.")
         case .microphoneDenied: String(localized: "The tutor needs the microphone. Allow it in the Settings app.")
         case .engineStopped: String(localized: "The audio engine stopped right after starting.")
         }

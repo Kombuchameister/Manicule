@@ -2,7 +2,7 @@ import UIKit
 
 /// Draws the compact status pill for a `DerivationCheck` anchored beside handwritten maths. Thread-safe.
 enum CheckBadgeArt {
-    static let baseHeight: CGFloat = 34
+    static let baseHeight: CGFloat = 15
 
     private static func accent(for verdict: DerivationCheck.Verdict, onDark: Bool) -> UIColor {
         switch verdict {
@@ -15,15 +15,15 @@ enum CheckBadgeArt {
     }
 
     static func size(for check: DerivationCheck) -> CGSize {
-        let font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        let font = UIFont.systemFont(ofSize: 7.5, weight: .semibold)
         let titleWidth = (check.badgeTitle as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
-        return CGSize(width: min(max(30 + titleWidth + 24, 98), 210), height: baseHeight)
+        return CGSize(width: min(max(15 + titleWidth + 9, 44), 100), height: baseHeight)
     }
 
     /// Draws the badge inside `rect` in a y-down graphics context.
     static func draw(_ check: DerivationCheck, stale: Bool, in ctx: CGContext, rect: CGRect, onDark: Bool) {
         let unit = rect.height / baseHeight
-        let pillRect = rect.insetBy(dx: unit, dy: unit)
+        let pillRect = rect.insetBy(dx: 0.6 * unit, dy: 0.6 * unit)
         let radius = pillRect.height / 2
         let path = CGPath(roundedRect: pillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 
@@ -42,25 +42,25 @@ enum CheckBadgeArt {
         ctx.addPath(path)
         if stale {
             ctx.setStrokeColor(ArtPalette.mustard.cgColor)
-            ctx.setLineWidth(1.6 * unit)
-            ctx.setLineDash(phase: 0, lengths: [5 * unit, 3 * unit])
+            ctx.setLineWidth(1.0 * unit)
+            ctx.setLineDash(phase: 0, lengths: [3 * unit, 2 * unit])
         } else {
             ctx.setStrokeColor(tone.withAlphaComponent(0.55).cgColor)
-            ctx.setLineWidth(1.2 * unit)
+            ctx.setLineWidth(0.85 * unit)
         }
         ctx.strokePath()
         ctx.restoreGState()
 
         // Leading status dot + glyph
-        let dotDiameter = 18 * unit
-        let dotRect = CGRect(x: pillRect.minX + 7 * unit, y: pillRect.midY - dotDiameter / 2,
+        let dotDiameter = 8.5 * unit
+        let dotRect = CGRect(x: pillRect.minX + 3.2 * unit, y: pillRect.midY - dotDiameter / 2,
                              width: dotDiameter, height: dotDiameter)
         ctx.setFillColor(tone.cgColor)
         ctx.fillEllipse(in: dotRect)
 
         let glyphColor = (check.overall == .warning ? ArtPalette.ink : UIColor.white).cgColor
         ctx.setStrokeColor(glyphColor)
-        ctx.setLineWidth(1.8 * unit)
+        ctx.setLineWidth(1.1 * unit)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         func pt(_ nx: CGFloat, _ ny: CGFloat) -> CGPoint {
@@ -87,11 +87,11 @@ enum CheckBadgeArt {
         }
 
         // Title + optional stale indicator dot
-        let trailingReserve = stale ? 18 * unit : 10 * unit
-        let textX = dotRect.maxX + 6 * unit
-        let room = max(pillRect.maxX - textX - trailingReserve, 12)
+        let trailingReserve = stale ? 9 * unit : 5 * unit
+        let textX = dotRect.maxX + 3 * unit
+        let room = max(pillRect.maxX - textX - trailingReserve, 8)
         let title = check.badgeTitle
-        let font = UIFont.systemFont(ofSize: 13 * unit, weight: .semibold)
+        let font = UIFont.systemFont(ofSize: 7.5 * unit, weight: .semibold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
         let attributed = NSAttributedString(string: title, attributes: [
@@ -106,8 +106,8 @@ enum CheckBadgeArt {
         UIGraphicsPopContext()
 
         if stale {
-            let staleSize = 7 * unit
-            let staleDot = CGRect(x: pillRect.maxX - 13 * unit, y: pillRect.midY - staleSize / 2,
+            let staleSize = 3.5 * unit
+            let staleDot = CGRect(x: pillRect.maxX - 6.5 * unit, y: pillRect.midY - staleSize / 2,
                                   width: staleSize, height: staleSize)
             ctx.setFillColor(ArtPalette.mustard.cgColor)
             ctx.fillEllipse(in: staleDot)

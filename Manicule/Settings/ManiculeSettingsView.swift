@@ -75,8 +75,10 @@ struct ManiculeSettingsView: View {
                     SettingsSection("App Icon") { AppIconPicker().settingsRow() }
                 }
                 if AIFeatures.areAvailable {
+                    AIProvidersSettingsSection()
+                    WolframSettingsSection()
+                    AIModelsSettingsSection()
                     TutorSettingsSection()
-                    AISettingsSection()
                 }
                 recordingsSection
                 journalSection
@@ -620,7 +622,7 @@ struct AcknowledgementsView: View {
     }
 }
 
-private extension View {
+extension View {
     /// A page of Settings: one column no wider than a page, scrolled on paper under a bar the paper's colour.
     func settingsPage(_ title: LocalizedStringKey) -> some View {
         ScrollView {
