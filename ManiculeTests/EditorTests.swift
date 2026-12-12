@@ -11,7 +11,7 @@ final class PageStackLayoutTests: XCTestCase {
         let margin = PageStackLayout.margin
         XCTAssertEqual(layout.size.width, 960 + margin * 2)
         XCTAssertEqual(layout.frames[0].size, PageSize.letter.points)
-        XCTAssertEqual(layout.frames[1].minY, layout.frames[0].maxY + margin)
+        XCTAssertEqual(layout.frames[1].minY, layout.frames[0].maxY + PageStackLayout.gap)
         XCTAssertEqual(layout.frames[0].midX, layout.size.width / 2, accuracy: 1)
         XCTAssertEqual(layout.frames[2].minX, margin)
         XCTAssertEqual(layout.size.height, layout.frames[2].maxY + margin)
@@ -21,7 +21,8 @@ final class PageStackLayoutTests: XCTestCase {
         let layout = PageStackLayout(pages: (0..<5).map { _ in .template(.blank, color: .white, size: .letter) })
         XCTAssertEqual(layout.pageIndex(atY: 0), 0)
         XCTAssertEqual(layout.pageIndex(atY: layout.frames[3].midY), 3)
-        XCTAssertEqual(layout.pageIndex(atY: layout.frames[1].maxY + PageStackLayout.margin / 4), 1)
+        XCTAssertEqual(layout.pageIndex(atY: layout.frames[1].maxY), 1)
+        XCTAssertEqual(layout.pageIndex(atY: layout.frames[1].maxY + 1), 2)
         XCTAssertEqual(layout.pageIndex(atY: 1_000_000), 4)
         XCTAssertEqual(layout.range(from: layout.frames[1].midY, to: layout.frames[2].midY), 1...2)
     }

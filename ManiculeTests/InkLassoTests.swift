@@ -255,7 +255,8 @@ final class InkLassoTests: XCTestCase {
         XCTAssertEqual(session.inkSelectionCount, 0)
         XCTAssertEqual(InkClipboard.ink()?.strokes.count, 1, "and leaves it on the clipboard")
 
-        XCTAssertTrue(controller.pasteInk(at: CGPoint(x: 16 + 300, y: 824 + 400)))
+        let secondTop = PageStackLayout.margin + PageSize.letter.points.height + PageStackLayout.gap
+        XCTAssertTrue(controller.pasteInk(at: CGPoint(x: 16 + 300, y: secondTop + 400)))
         let landed = try XCTUnwrap(document.loadedInk(second)?.strokes.last)
         XCTAssertEqual(document.loadedInk(second)?.strokes.count, 1, "pasted at a point, it goes on the page under that point")
         XCTAssertEqual(landed.renderBounds.midX, 300, accuracy: 2)

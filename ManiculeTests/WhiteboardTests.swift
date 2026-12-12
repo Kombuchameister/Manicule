@@ -101,7 +101,7 @@ final class WhiteboardModelTests: XCTestCase {
         XCTAssertEqual(stack.size.width, 612 + PageStackLayout.margin * 2)
         XCTAssertEqual(stack.frames[1].width, 612)
         XCTAssertEqual(stack.frames[1].height, 459)
-        XCTAssertEqual(stack.frames[2].minY, stack.frames[1].maxY + PageStackLayout.margin)
+        XCTAssertEqual(stack.frames[2].minY, stack.frames[1].maxY + PageStackLayout.gap)
         XCTAssertTrue(stack.isLaidOut(0, in: pages))
         XCTAssertFalse(stack.isLaidOut(1, in: pages), "a card is not the board at its own size")
 

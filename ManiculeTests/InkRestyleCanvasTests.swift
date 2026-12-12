@@ -18,7 +18,7 @@ final class InkRestyleCanvasTests: XCTestCase {
         func page(_ index: Int) -> UUID { document.pages[index].id }
         /// Where the first two pages stand in the stack.
         var frames: [UUID: CGRect] {
-            [page(0): CGRect(x: 16, y: 16, width: 612, height: 792), page(1): CGRect(x: 16, y: 824, width: 612, height: 792)]
+            [page(0): CGRect(x: 16, y: 16, width: 612, height: 792), page(1): CGRect(x: 16, y: 16 + 792 + PageStackLayout.gap, width: 612, height: 792)]
         }
     }
 
@@ -742,19 +742,20 @@ final class InkRestyleCanvasTests: XCTestCase {
     func testAnUndoOrAPageRemovedDropsATrial() async throws {
         let editor = try await openEditor(ink: [PKDrawing(strokes: [line(y: 100), line(y: 200)]), PKDrawing(strokes: [line(y: 300)])], pages: 3)
         let document = editor.document, controller = editor.controller, session = editor.session, first = editor.page(0), second = editor.page(1)
-        let canvas = try XCTUnwrap(controller.canvas(forPage: 0)), before = try XCTUnwrap(document.loadedInk(first))
+        _ = try XCTUnwrap(controller.canvas(forPage: 0))
+        let before = try XCTUnwrap(document.loadedInk(first))
         controller.catchInk(inside: upperTwo)
         XCTAssertEqual(session.inkSelectionCount, 2)
         step(editor) { controller.tintInkSelection(red) }
         let snug = try box(in: editor), taken = document.undoManager.registrations
 
         controller.tryInkLine(.times(2))
-        XCTAssertFalse(linesMatch(canvas.ink, before))
+        XCTAssertFalse(linesMatch(controller.displayedInk(forPage: 0), before))
         document.undoManager.undo()
         XCTAssertEqual(tints(document.loadedInk(first)), [black, black])
         assertLines(document.loadedInk(first), before, "an undo arriving lets the tried line go: it was never the document's")
-        assertLines(canvas.ink, before)
-        XCTAssertEqual(tints(canvas.ink), [black, black])
+        assertLines(controller.displayedInk(forPage: 0), before)
+        XCTAssertEqual(tints(controller.displayedInk(forPage: 0)), [black, black])
         XCTAssertEqual(session.inkSelectionCount, 2, "the ink stays caught, as the undo only took its colour back")
         assertBox(try box(in: editor), snug, "in a box round the lines as they are")
         controller.settleInkLine()
@@ -762,15 +763,15 @@ final class InkRestyleCanvasTests: XCTestCase {
 
         controller.tryInkLine(.times(2))
         document.undoManager.redo()
-        XCTAssertEqual(tints(canvas.ink), [red, red])
-        assertLines(canvas.ink, before, "a redo does the same")
+        XCTAssertEqual(tints(controller.displayedInk(forPage: 0)), [red, red])
+        assertLines(controller.displayedInk(forPage: 0), before, "a redo does the same")
 
         controller.tryInkLine(.times(2))
-        XCTAssertFalse(linesMatch(canvas.ink, before))
+        XCTAssertFalse(linesMatch(controller.displayedInk(forPage: 0), before))
         let steps = document.undoManager.registrations
         step(editor) { document.removePages([editor.page(2)]) }
         assertLines(document.loadedInk(first), before, "a page removed lets the tried line go")
-        assertLines(controller.canvas(forPage: 0)?.ink, before)
+        assertLines(controller.displayedInk(forPage: 0), before)
         XCTAssertEqual(document.undoManager.registrations, steps + 1, "with only the removal as a step")
         XCTAssertEqual(session.inkSelectionCount, 2, "what is caught on the pages that are left stays caught")
 
@@ -781,7 +782,7 @@ final class InkRestyleCanvasTests: XCTestCase {
         document.undoManager.undo()
         assertLines(document.loadedInk(first), before, "the page comes back with its lines as they were")
         for _ in 0..<200 where controller.canvas(forPage: 0)?.isLoaded != true { try? await Task.sleep(for: .seconds(0.05)) }
-        assertLines(controller.canvas(forPage: 0)?.ink, before)
+        assertLines(controller.displayedInk(forPage: 0), before)
         XCTAssertEqual(document.loadedInk(second)?.strokes.count, 1)
     }
 
@@ -835,13 +836,13 @@ final class InkRestyleCanvasTests: XCTestCase {
         step(editor) { controller.tintInkSelection(red) }
         XCTAssertEqual(tints(document.loadedInk(first)), [black, red])
         XCTAssertEqual(tints(document.loadedInk(second)), [red])
-        XCTAssertEqual(tints(controller.canvas(forPage: 1)?.ink), [red])
+        XCTAssertEqual(tints(controller.displayedInk(forPage: 1)), [red])
         XCTAssertEqual(document.undoManager.registrations, taken + 1, "both pages in one undo step")
 
         let broad = InkRestyle.lined(caught, .width(8), in: before)
         controller.tryInkLine(.width(8))
-        assertLines(controller.canvas(forPage: 0)?.ink, broad[first])
-        assertLines(controller.canvas(forPage: 1)?.ink, broad[second])
+        assertLines(controller.displayedInk(forPage: 0), broad[first])
+        assertLines(controller.displayedInk(forPage: 1), broad[second])
         assertLines(document.loadedInk(second), before[second])
         step(editor) { controller.settleInkLine() }
         assertLines(document.loadedInk(first), broad[first])

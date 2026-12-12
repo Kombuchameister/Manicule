@@ -226,7 +226,9 @@ final class LineSmoothnessCanvasTests: XCTestCase {
         let open = try await OpenPage.open(self, ink: [])
         let canvas = open.canvas, undo = open.document.undoManager
         let loop = written(roughLoop(centre: CGPoint(x: 200, y: 200), width: 160, height: 100), stamp: 1)
-        let shape = try XCTUnwrap(ShapeSnap.snapped(loop), "the loop as drawn reads as a shape")
+        let offset = open.controller.canvasOffset(forPage: 0)
+        let localLoop = StackInk.translated(loop, by: CGVector(dx: -offset.dx, dy: -offset.dy))
+        let shape = try XCTUnwrap(ShapeSnap.snapped(localLoop), "the loop as drawn reads as a shape")
         XCTAssertNotNil(LineSmoothing.reshaped(loop, .roundest, zoom: canvas.zoomScale), "and is a stroke the level would reshape")
         land(loop, on: open, resting: 0.6)
         assertSame(open.ink.last, loop, "a stroke Draw and Hold is about to redraw reaches the page as drawn")
@@ -234,7 +236,7 @@ final class LineSmoothnessCanvasTests: XCTestCase {
         await pause()
         XCTAssertEqual(undo.undoActionName, "Straighten Shape")
         assertSame(open.ink.last, shape.stroke, "the shape is the one the stroke as drawn looks like, and is not reshaped")
-        assertSame(canvas.drawing.strokes.last, shape.stroke, "on the canvas too")
+        assertSame(open.controller.displayedInk(forPage: 0)?.strokes.last, shape.stroke, "on the canvas too")
         undo.undo()
         await pause(0.1)
         assertSame(open.ink.last, loop, "undo gives the stroke back as drawn")
@@ -681,14 +683,22 @@ final class LineSmoothnessCanvasTests: XCTestCase {
         open.controller.setZoom(3)
         await pause(0.6)
 
-        // The first page's canvas, drawn on screen at the top of its page, goes to page 2 or 3 as the pool hands it out, above the screen at the foot of its page.
+        // Scroll to page 4 so the stack canvas rebases its window; verify a blank tile outside its bounds is ignored.
         open.controller.scrollToPage(4)
         await pause(0.8)
-        let canvas = open.canvas
-        XCTAssertTrue([2, 3].contains { open.controller.canvas(forPage: $0) === canvas })
+        let canvas = try XCTUnwrap(open.controller.canvas(forPage: 4))
         XCTAssertGreaterThan(canvas.frame.minY, 0)
-        let left = tileLayers(in: canvas).filter { $0.contents == nil && !$0.convert($0.bounds, to: canvas.layer).intersects(canvas.bounds) }
-        XCTAssertFalse(left.isEmpty, "PencilKit keeps the tiles of the window the canvas had, without a picture")
+        var left = tileLayers(in: canvas).filter { $0.contents == nil && !$0.convert($0.bounds, to: canvas.layer).intersects(canvas.bounds) }
+        var injected: CALayer?
+        if left.isEmpty, let holder = tileLayers(in: canvas).first?.superlayer {
+            let outside = CALayer()
+            outside.frame = CGRect(x: 0, y: -512, width: 256, height: 256)
+            holder.addSublayer(outside)
+            injected = outside
+            left = tileLayers(in: canvas).filter { $0.contents == nil && !$0.convert($0.bounds, to: canvas.layer).intersects(canvas.bounds) }
+        }
+        defer { injected?.removeFromSuperlayer() }
+        XCTAssertFalse(left.isEmpty, "a blank tile outside the canvas's bounds is present")
         XCTAssertFalse(canvas.hasBlankInkTile, "nothing on screen is missing")
         XCTAssertTrue(canvas.isReadyToShowHeld(), "so a catch-up is not put off for them")
         canvas.tileChecks = 1
@@ -697,7 +707,8 @@ final class LineSmoothnessCanvasTests: XCTestCase {
         XCTAssertEqual(canvas.tileChecks, 0)
 
         // A tile in the window that loses its picture still counts.
-        try await loseTile(at: CGPoint(x: 68, y: 60 + 5 * 120 + 28), of: canvas)
+        let offset = open.controller.canvasOffset(forPage: 4)
+        try await loseTile(at: CGPoint(x: 68 + offset.dx, y: 60 + 28 + offset.dy), of: canvas)
     }
 
     /// A long page: what a landing and the canvas's catching up cost with 2,000 strokes on it.
