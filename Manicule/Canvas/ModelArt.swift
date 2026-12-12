@@ -464,7 +464,7 @@ final class ModelScene {
 enum ModelArt {
     private static let meshes = LRUCache<WolframMesh>(capacity: 8)
     private static let images = LRUCache<SharedImage>(capacity: 24)
-    nonisolated(unsafe) private static let device = MTLCreateSystemDefaultDevice()
+    private static let device = MTLCreateSystemDefaultDevice()
     /// The longest side, in pixels, it is ever rendered at.
     static let largest: CGFloat = 2048
 
