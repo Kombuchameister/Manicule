@@ -4,7 +4,7 @@
 
 **Work it out by hand, with an assistant that reads the page, checks derivations with Wolfram, and does the grunt work. A free, open-source notes app for iPad, iPhone and Mac.**
 
-<img src="docs/demo.png" alt="Manicule on iPad: checking a handwritten kinematics derivation step by step with Wolfram, solving a charged-disk integral on the page in red typeset maths, and turning an interactive 3D Wolfram resonance surface" width="100%">
+<img src="docs/demo.png" alt="Manicule on iPad: the Clothbound notebook library, the live assistant solving a charged-disk integral with Wolfram and assumption pills beside handwritten notes, and an interactive 3D Wolfram resonance plot being turned on the page" width="100%">
 
 Manicule is for scientists, engineers and students who still think best with a pen: deriving, sketching, checking units, filling a page with an expansion. The assistant sits beside the page like a colleague at the next desk. You write; it looks at what you wrote when you ask, and answers straight away: the integral solved symbolically in Wolfram, the algebra checked step by step, the sign error found, a 2D graph, interactive 3D surface or diagram drawn. You keep the parts you want and wipe the rest.
 
