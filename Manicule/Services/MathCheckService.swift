@@ -70,6 +70,7 @@ enum MathCheckService {
     - For an algebraic/calculus manipulation where both sides should be equal (or where applying the stated operation such as differentiating both sides, substituting an earlier equation, integrating, or factoring produces the next line), write lhs_wl and rhs_wl as two Wolfram Language expressions that MUST be equal if the transition is valid (for example, if line 2 differentiates line 1 with respect to x, set lhs_wl to D[line1_lhs, x] - D[line1_rhs, x] and rhs_wl to line2_lhs - line2_rhs, or compare the transformed expression to the next line's expression).
     - If a step is an approximation (e.g. dropping O(epsilon^2), Taylor truncation, small-angle approximation), set "is_approximation": true and explain the approximation in "note", while setting lhs_wl to the truncated/expanded form and rhs_wl to the written expression if checkable.
     - Use exact Wolfram Language symbol names matching any active assumptions listed in the prompt (Greek letters as \\[Omega], \\[CapitalLambda], subscripts as Subscript[k, "E"]). Never use blocked functions (no Import, Export, ToExpression, Symbol, Context, Print).
+    - Write integrals, sums and products exactly, with Integrate, Sum and Product, never NIntegrate, NSum, NProduct or N: the numbers are worked out afterwards.
     """
 
     // MARK: Extract Assumptions
@@ -232,6 +233,11 @@ enum MathCheckService {
           checkHeld = Function[raw, Hold[raw] /. r_Real :> Rationalize[r, 0], HoldFirst][{
             \(stepEntries)}];
           symHead = Head[Unevaluated[dummySym]];
+          (* What is asked for numerically is held back as well: worked out at once, it would be rounded to 16 digits. *)
+          checkHeld = checkHeld //. {
+            HoldPattern[NIntegrate[body_, ranges__List, ___Rule]] :> Integrate[body, ranges],
+            HoldPattern[NSum[body_, ranges__List, ___Rule]] :> Sum[body, ranges],
+            HoldPattern[NProduct[body_, ranges__List, ___Rule]] :> Product[body, ranges]};
           (* The host stops a script at 30 seconds, so everything here ends before that. *)
           stopAt = AbsoluteTime[] + 25;
           within = Function[{work, seconds, otherwise}, TimeConstrained[work, Max[0.05, Min[seconds, stopAt - AbsoluteTime[]]], otherwise], HoldAll];

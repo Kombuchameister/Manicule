@@ -401,4 +401,12 @@ final class DerivationCheckTests: XCTestCase {
         XCTAssertEqual(late.verdict, .inconclusive)
         XCTAssertTrue(late.note.contains("Check this step by itself"), late.note)
     }
+
+    func testNumericalIntegralsAreHeldBackUntilTheyCanBeWorkedOutToMoreDigits() {
+        let code = MathCheckService.buildBatchVerificationCode(steps: [step("NIntegrate[Exp[-t^2], {t, 0, 1}] - Sqrt[Pi]/2 Erf[1]", "0")], assumptions: [])
+        for (numerical, exact) in [("NIntegrate", "Integrate"), ("NSum", "Sum"), ("NProduct", "Product")] {
+            XCTAssertTrue(code.contains("HoldPattern[\(numerical)[body_, ranges__List, ___Rule]] :> \(exact)[body, ranges]"), numerical)
+        }
+        XCTAssertTrue(MathCheckService.derivationCheckBrief.contains("never NIntegrate, NSum, NProduct or N"))
+    }
 }
