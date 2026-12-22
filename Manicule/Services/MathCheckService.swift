@@ -185,11 +185,16 @@ enum MathCheckService {
                 note: note
             ))
         }
+        // The user finds a step by its number, so a plan whose numbers repeat or don't count from 1 is numbered in order.
+        if steps.map(\.index) != Array(1...max(1, steps.count)) {
+            for offset in steps.indices { steps[offset].index = offset + 1 }
+        }
         return DerivationPlan(equations: equations, steps: steps, assumptions: assumptions, problem: nil)
     }
 
     /// Generates one self-contained Wolfram Language script that judges every planned step and returns one tagged line for
-    /// each, `STEP|<index>|<tag>`, with the assumptions and expressions at its top. The script for a single step is also what
+    /// each, `STEP|<position>|<tag>`, with the assumptions and expressions at its top. The position counts from 1 in `steps`,
+    /// since the model can give two steps the same `index`. The script for a single step is also what
     /// the app shows for it, and random draws are seeded, so running that again gives the same verdict.
     ///
     /// Tags, with `|` between their fields:
@@ -204,12 +209,12 @@ enum MathCheckService {
     /// - `CONTRADICTORY`: no values meet the assumptions, so anything would follow from them. Nothing was checked.
     /// - `INCONCLUSIVE`
     static func buildBatchVerificationCode(steps: [PlannedStep], assumptions: [MathAssumption]) -> String {
-        let stepEntries = steps.map { step -> String in
+        let stepEntries = steps.enumerated().map { offset, step -> String in
             let lhs = step.lhsWL ?? "0"
             let rhs = step.rhsWL ?? "0"
             let pred = step.predicateWL ?? "None"
             let hasExpr = (step.lhsWL != nil && step.rhsWL != nil) ? "True" : "False"
-            return "{\(step.index), \(hasExpr), \(lhs), \(rhs), \(pred)}"
+            return "{\(offset + 1), \(hasExpr), \(lhs), \(rhs), \(pred)}"
         }.joined(separator: ",\n    ")
 
         let active = assumptions.filter(\.enabled).map(\.wolfram).filter { !$0.isEmpty }
@@ -219,9 +224,10 @@ enum MathCheckService {
         return """
         Module[{assumAll, checkList, dummySym, symHead, domainNames, varsOf, assumParts, clashQ, clashFound, allowedQ, checkOne},
           assumAll = \(localAssump);
-          (* {step, is it an equation, left side, right side, statement} *)
-          checkList = {
-            \(stepEntries)};
+          (* {position, is it an equation, left side, right side, statement}. Decimals are read as the exact numbers they stand
+             for, so that both sides can be worked out to as many digits as it takes to tell them apart. *)
+          checkList = Function[raw, ReleaseHold[Hold[raw] /. r_Real :> Rationalize[r, 0]], HoldFirst][{
+            \(stepEntries)}];
           symHead = Head[Unevaluated[dummySym]];
           domainNames = {True, False, None, Null, Infinity, Indeterminate, Reals, Integers, Rationals, Complexes, Algebraics, Primes, Booleans,
             PositiveReals, NegativeReals, NonNegativeReals, NonPositiveReals, PositiveIntegers, NegativeIntegers, NonNegativeIntegers,
@@ -239,8 +245,8 @@ enum MathCheckService {
           allowedQ[rules_] := With[{met = Quiet[assumAll /. rules]},
             met =!= False && FreeQ[met, (Less | LessEqual | Greater | GreaterEqual | Inequality)[___, _Complex, ___]]];
           checkOne[step_, isEquation_, lhs_, rhs_, claim_] := Module[
-            {tag, text, diff, simp, own, vars, given, reals, ints, negOnly, posOnly, signed, open, draw, compare, sample,
-              point, under, bad = None, okPos = 0, okSigned = 0, okReal = 0, okComplex = 0},
+            {tag, text, diff, simp, own, vars, given, reals, ints, negOnly, posOnly, signed, open, draw, near, same, paired,
+              quick, settle, sample, point, under, bad = None, okPos = 0, okSigned = 0, okReal = 0, okComplex = 0},
             tag[t_] := "STEP|" <> ToString[step] <> "|" <> t;
             text[e_] := ToString[e, InputForm];
             If[clashFound, Return[tag["CONTRADICTORY"]]];
@@ -252,7 +258,8 @@ enum MathCheckService {
             simp = Quiet@TimeConstrained[FullSimplify[diff == 0, assumAll], 6, $Aborted];
             If[TrueQ[simp], Return[tag["VERIFIED"]]];
             If[MatchQ[simp, ConditionalExpression[True, _]], Return[tag["HOLDS_IF:" <> text[Last[simp]]]]];
-            If[simp === False, Return[tag["FALSE"]]];
+            (* With inexact numbers left, such as NIntegrate's, False may be down to rounding. *)
+            If[simp === False && Precision[diff] === Infinity, Return[tag["FALSE"]]];
             (* What the assumptions say of each symbol. "open" ones have no domain stated; "signed" ones are real, of either sign. *)
             own = varsOf[{lhs, rhs}];
             vars = DeleteDuplicates@Join[own, varsOf[assumParts]];
@@ -265,14 +272,37 @@ enum MathCheckService {
             signed = Select[own, MemberQ[reals, #] && !MemberQ[negOnly, #] && !MemberQ[posOnly, #] &];
             draw[v_, flipped_, turned_] := If[MemberQ[ints, v], RandomInteger[{1, 7}], RandomReal[RandomChoice[{2, 1, 1} -> {{0.35, 4.65}, {0.02, 0.98}, {4., 20.}}]]] *
               Which[MemberQ[turned, v], Exp[I RandomReal[{-Pi, Pi}]], MemberQ[flipped, v] || MemberQ[negOnly, v], -1, True, 1];
-            compare[num_, rules_] := Module[{lv = Quiet[num[lhs /. rules]], rv = Quiet[num[rhs /. rules]], err, scale},
-              If[!AllTrue[Flatten[{lv, rv}], NumericQ], Return[None]];
-              err = Quiet@Check[Norm[Flatten[{lv - rv}]], None];
-              scale = Max[1., Quiet@Check[Norm[Flatten[{lv}]], 1.], Quiet@Check[Norm[Flatten[{rv}]], 1.]];
-              If[NumericQ[err], {TrueQ[err <= 10^-5 * scale], lv, rv}, None]];
+            (* Two numbers agree when they differ by little next to their own size, however small or large that is. *)
+            near[a_, b_] := TrueQ[Abs[a - b] <= 10^-5 * Max[Abs[a], Abs[b]]];
+            (* The numbers to compare: item by item for lists, or every item with a single number such as 0. None if they aren't numbers. *)
+            paired[a_, b_] := If[!AllTrue[Flatten[{a, b}], NumericQ], None, Which[
+              Dimensions[a] === Dimensions[b], Transpose[{Flatten[{a}], Flatten[{b}]}],
+              NumericQ[b], {#, b} & /@ Flatten[a],
+              NumericQ[a], {a, #} & /@ Flatten[b],
+              True, None]];
+            (* At machine precision: True if every pair clearly agrees, False if one clearly doesn't, None if there are no numbers,
+               and "unsure" where a side is so small that it may only be what rounding left of larger terms. *)
+            quick[rules_] := Module[{lv = Quiet[N[lhs /. rules]], rv = Quiet[N[rhs /. rules]], pairs, clear},
+              pairs = paired[lv, rv];
+              If[pairs === None, Return[{None, lv, rv}]];
+              clear = Select[pairs, Max[Abs[#]] > 10^-10 &];
+              {Which[!AllTrue[clear, near @@ # &], False, AllTrue[pairs, Min[Abs[#]] > 10^-10 &], True, True, "unsure"], lv, rv}];
+            (* The same pair to 30 digits. A difference with no digits left is zero as far as Wolfram can work it out. *)
+            same[a_, b_] := With[{gap = Abs[a - b], larger = Max[Abs[a], Abs[b]]}, Which[
+              a === b, True,
+              Precision[larger] >= 1 && near[a, b], True,
+              Precision[gap] === MachinePrecision, If[larger > 10^-10, False, None],
+              Precision[gap] < 1, If[Accuracy[gap] >= 60, True, None],
+              True, False]];
+            settle[rules_, {first_, lv_, rv_}] := Module[{exact = Rationalize[rules, 0], fine, pairs, found},
+              fine = Quiet@TimeConstrained[Block[{$MaxExtraPrecision = 400}, N[{lhs, rhs} /. exact, 30]], 1, None];
+              pairs = If[fine === None, None, paired @@ fine];
+              If[pairs === None, Return[{If[first === False, False, None], lv, rv}]];
+              found = same @@ # & /@ pairs;
+              {Which[MemberQ[found, False], False, MemberQ[found, None], None, True, True], N[fine[[1]]], N[fine[[2]]]}];
             (* Counts the points where both sides agree and stops at the first where they don't. The symbols in "flips" are made
                negative one at a time, then together, then in random groups; those in "turned" take complex values. *)
-            sample[flips_, turned_] := Module[{groups, count = 0, tries = 0, flipped, rules, got, exact},
+            sample[flips_, turned_] := Module[{groups, count = 0, tries = 0, flipped, rules, got},
               groups = If[flips === {}, {{}}, Join[List /@ flips, {flips}, Table[RandomSample[flips, RandomInteger[{1, Length[flips]}]], 3]]];
               TimeConstrained[
                 While[bad === None && count < If[own === {}, 1, Max[8, Length[groups]]] && tries < 120,
@@ -280,15 +310,11 @@ enum MathCheckService {
                   flipped = groups[[Mod[tries - 1, Length[groups]] + 1]];
                   rules = (# -> draw[#, flipped, turned]) & /@ vars;
                   If[allowedQ[rules],
-                    got = compare[N, rules];
-                    Which[
-                      got === None, Null,
-                      First[got], count++,
-                      True,
-                        bad = {rules, flipped, got[[2]], got[[3]]};
-                        (* Rounding can part two equal sides, so a mismatch has to stand at 30 digits too. *)
-                        exact = TimeConstrained[compare[N[#, 30] &, Rationalize[rules, 0]], 1, None];
-                        If[exact =!= None && First[exact], bad = None; count++]]]],
+                    got = quick[rules];
+                    If[got[[1]] === False, bad = {rules, flipped, got[[2]], got[[3]]}];
+                    If[got[[1]] =!= None && got[[1]] =!= True, got = settle[rules, got]];
+                    bad = If[got[[1]] === False, {rules, flipped, got[[2]], got[[3]]}, None];
+                    If[got[[1]] === True, count++]]],
                 2];
               count];
             point[] := If[own === {}, "const", StringRiffle[text /@ Select[bad[[1]], MemberQ[own, First[#]] &], ", "]] <>
@@ -339,18 +365,18 @@ enum MathCheckService {
             .replacingOccurrences(of: "\\n", with: "\n")
             .replacingOccurrences(of: "\\\"", with: "\"")
 
-        var tagsByIndex: [Int: String] = [:]
+        var tagsByPosition: [Int: String] = [:]
         for rawLine in normalized.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             guard line.hasPrefix("STEP|") else { continue }
             let parts = line.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
-            guard parts.count == 3, let idx = Int(parts[1]) else { continue }
-            tagsByIndex[idx] = String(parts[2])
+            guard parts.count == 3, let position = Int(parts[1]) else { continue }
+            tagsByPosition[position] = String(parts[2])
         }
 
-        return planned.map { step in
-            let tag = tagsByIndex[step.index] ?? "INCONCLUSIVE"
+        return planned.enumerated().map { offset, step in
+            let tag = tagsByPosition[offset + 1] ?? "INCONCLUSIVE"
             let verdict: DerivationCheck.Verdict
             var note = step.note
             func add(_ message: String) { note = note.isEmpty ? message : "\(note) \(message)" }

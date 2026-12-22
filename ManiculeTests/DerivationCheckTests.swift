@@ -281,7 +281,7 @@ final class DerivationCheckTests: XCTestCase {
         XCTAssertTrue(shown.contains("(x > 0) && (Element[a, Reals])"), "the assumptions are in it")
         XCTAssertTrue(shown.contains("{1, True, Sqrt[x^2], x, None}"), "so are the two sides")
         XCTAssertFalse(shown.contains("a + a"), "and no other step")
-        XCTAssertTrue(steps[2].wolframCode?.contains("{3, False, 0, 0, x^2 > 0}") == true)
+        XCTAssertTrue(steps[2].wolframCode?.contains("{1, False, 0, 0, x^2 > 0}") == true)
         XCTAssertNil(steps[3].wolframCode, "nothing was checked, so there is no code")
 
         // Apart from the entries, one step's script is the batch's own.
@@ -321,5 +321,55 @@ final class DerivationCheckTests: XCTestCase {
         let code = MathCheckService.buildBatchVerificationCode(steps: [step("Erf[30]", "1")], assumptions: [])
         XCTAssertFalse(code.contains("PossibleZeroQ[diff], 2, False]], Return"))
         XCTAssertTrue(code.contains("PossibleZeroQ[diff], 2, False]], \"ZERO_TEST\""))
+    }
+
+    /// The kernel's own answers for these pairs, right and wrong at 10^-200 to 10^250 and against 0, are in the harness the
+    /// script was tried with; this keeps the parts of the script they rest on.
+    func testSidesAreComparedByTheirOwnSize() throws {
+        let code = MathCheckService.buildBatchVerificationCode(steps: [step("6.6*^-34 x", "3.3*^-34 x")], assumptions: [])
+        XCTAssertFalse(code.contains("Max[1."), "no floor under which everything agrees")
+        XCTAssertTrue(code.contains("near[a_, b_] := TrueQ[Abs[a - b] <= 10^-5 * Max[Abs[a], Abs[b]]]"))
+        XCTAssertTrue(code.contains("N[{lhs, rhs} /. exact, 30]"), "what may be rounding is worked out to more digits")
+        XCTAssertTrue(code.contains("Rationalize[r, 0]"), "which takes exact numbers")
+
+        let tiny = try judged("COUNTEREXAMPLE:x -> 7.5|4.98*^-33|2.49*^-33", step("6.6*^-34 x", "3.3*^-34 x"))
+        XCTAssertEqual(tiny.verdict, .inconsistent)
+        XCTAssertTrue(tiny.note.contains("LHS = 4.98*^-33, RHS = 2.49*^-33"), tiny.note)
+    }
+
+    func testStepNumbersAreKeptUnlessTheyRepeatOrSkip() throws {
+        func numbers(_ given: [Int]) throws -> [Int] {
+            let steps = given.map { #"{"index": \#($0), "lhs_wl": "x", "rhs_wl": "x"}"# }.joined(separator: ",")
+            return try XCTUnwrap(MathCheckService.parseDerivationPlan(in: #"{"steps": [\#(steps)]}"#)).steps.map(\.index)
+        }
+        XCTAssertEqual(try numbers([1, 2, 3]), [1, 2, 3])
+        XCTAssertEqual(try numbers([1, 1, 2]), [1, 2, 3])
+        XCTAssertEqual(try numbers([0, 1]), [1, 2])
+
+        // Verdicts go by position even if the numbers do repeat.
+        let twins = [step(4, "x", "x + 1"), step(4, "y + y", "2 y")]
+        let steps = MathCheckService.parseVerificationOutput("STEP|1|FALSE\nSTEP|2|VERIFIED", planned: twins, assumptions: [])
+        XCTAssertEqual(steps.map(\.verdict), [.inconsistent, .verified])
+    }
+
+    func testStepsThatShareANumberKeepTheirOwnVerdicts() async throws {
+        let reply = """
+        {"equations": [], "assumptions": [], "steps": [
+          {"index": 1, "from_tex": "a", "to_tex": "b", "operation": "first", "lhs_wl": "x", "rhs_wl": "x + 1"},
+          {"index": 1, "from_tex": "b", "to_tex": "c", "operation": "second", "lhs_wl": "y + y", "rhs_wl": "2 y"}
+        ]}
+        """
+        let plan = try XCTUnwrap(MathCheckService.parseDerivationPlan(in: reply))
+        // Stands in for the kernel: answers the script's entries in order, under the numbers the script gives them.
+        let result = try await MathCheckService.verify(plan, active: [], run: { code, _ in
+            let entries = code.components(separatedBy: .newlines).compactMap { line -> String? in
+                let parts = line.trimmingCharacters(in: .whitespaces).components(separatedBy: ", True, ")
+                return parts.count > 1 && parts[0].hasPrefix("{") ? String(parts[0].dropFirst()) : nil
+            }
+            return zip(entries, ["FALSE", "VERIFIED"]).map { "STEP|\($0)|\($1)" }.joined(separator: "\n")
+        }, replan: { _ in nil })
+        XCTAssertEqual(result.steps.map(\.operation), ["first", "second"])
+        XCTAssertEqual(result.steps.map(\.verdict), [.inconsistent, .verified])
+        XCTAssertEqual(result.steps.map(\.index), [1, 2], "and they are shown under numbers of their own")
     }
 }
