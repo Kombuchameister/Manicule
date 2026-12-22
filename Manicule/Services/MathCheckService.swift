@@ -199,6 +199,7 @@ enum MathCheckService {
     ///
     /// Tags, with `|` between their fields:
     /// - `VERIFIED`: proved symbolically under the assumptions.
+    /// - `VERIFIED_UNSURE`: proved, but only with assumptions that Wolfram couldn't confirm to hold together.
     /// - `FALSE`: disproved symbolically under the assumptions.
     /// - `COUNTEREXAMPLE:<point>|<lhs>|<rhs>[|HOLDS or HELD|<condition>]`: fails at a point the assumptions allow.
     /// - `CONDITIONAL:<point>|<lhs>|<rhs>|HOLDS or HELD|<condition>`: agrees where symbols with no stated domain are positive
@@ -222,11 +223,11 @@ enum MathCheckService {
 
         // Uses zero blocked symbols (`Symbol`, `Context`, `Attributes`, `ToExpression`, `Export`, `Import` are avoided).
         return """
-        Module[{assumAll, checkList, dummySym, symHead, domainNames, varsOf, assumParts, clashQ, clashFound, allowedQ, checkOne},
+        Module[{assumAll, checkHeld, dummySym, symHead, domainNames, varsOf, unknownQ, assumParts, holdTogether, assumState, trusted, oneOf, allowedQ, checkOne},
           assumAll = \(localAssump);
           (* {position, is it an equation, left side, right side, statement}. Decimals are read as the exact numbers they stand
              for, so that both sides can be worked out to as many digits as it takes to tell them apart. *)
-          checkList = Function[raw, ReleaseHold[Hold[raw] /. r_Real :> Rationalize[r, 0]], HoldFirst][{
+          checkHeld = Function[raw, Hold[raw] /. r_Real :> Rationalize[r, 0], HoldFirst][{
             \(stepEntries)}];
           symHead = Head[Unevaluated[dummySym]];
           domainNames = {True, False, None, Null, Infinity, Indeterminate, Reals, Integers, Rationals, Complexes, Algebraics, Primes, Booleans,
@@ -236,30 +237,60 @@ enum MathCheckService {
             DeleteDuplicates@Cases[{expr}, _Subscript, {0, Infinity}],
             DeleteDuplicates@Cases[{expr} /. _Subscript :> 1,
               s_ /; Head[Unevaluated[s]] === symHead && !NumericQ[s] && !MemberQ[domainNames, s], {0, Infinity}]];
-          (* Can the assumptions hold together at all? If not, everything would follow from them. *)
+          (* Can the assumptions hold together at all? If not, everything would follow from them. Each value of an unknown function,
+             such as f[x], stands as a symbol of its own, with f[x] == f[y] wherever x == y. That loses nothing, so the answer is
+             certain where Wolfram finds one: "clash", "fine" or else "unknown". *)
           assumParts = If[Head[assumAll] === And, List @@ assumAll, {assumAll}];
-          clashQ[parts_] := MemberQ[parts, False] ||
-            With[{vs = varsOf[parts]}, vs =!= {} && Quiet[FindInstance[And @@ parts, vs]] === {}];
-          clashFound = TrueQ[TimeConstrained[clashQ[assumParts], 2, False]] ||
-            TrueQ[TimeConstrained[AnyTrue[Subsets[assumParts, {1, 2}], clashQ], 2, False]];
+          unknownQ[e_] := !AtomQ[e] && With[{h = Head[e]}, If[Head[h] === symHead, !NameQ["System`" <> ToString[h]], Head[h] =!= Function]];
+          holdTogether[parts_] := Module[{values, names, plain, links, all, vs, found},
+            values = DeleteDuplicates@Cases[parts, _?unknownQ, {0, Infinity}];
+            names = Table[Module[{value}, value], {Length[values]}];
+            plain[e_] := e /. Thread[values -> names];
+            links = If[Head[values[[#1]]] === Head[values[[#2]]] && Length[values[[#1]]] === Length[values[[#2]]],
+              Or @@ Append[MapThread[Unequal, {plain[List @@ values[[#1]]], plain[List @@ values[[#2]]]}], names[[#1]] == names[[#2]]],
+              True] & @@@ Subsets[Range[Length[values]], {2}];
+            all = And @@ Join[plain[parts], links];
+            Which[all === True, "fine", all === False, "clash", True,
+              vs = varsOf[all];
+              found = If[vs === {}, None, Quiet[FindInstance[all, vs]]];
+              Which[found === {}, "clash", MatchQ[found, {{__Rule}}], "fine", True, "unknown"]]];
+          assumState = TimeConstrained[holdTogether[assumParts], 2, "unknown"];
+          If[assumState === "unknown" && TrueQ[TimeConstrained[AnyTrue[Subsets[assumParts, {1, 3}], holdTogether[#] === "clash" &], 2, False]],
+            assumState = "clash"];
+          (* Where that stays unknown, the assumptions that Wolfram can confirm together are the ones a proof may rest on. *)
+          trusted = {};
+          (* The loop's variable is one of the names above, as every one here must be, or it would take over a symbol of the user's. *)
+          If[assumState === "unknown", TimeConstrained[
+            Do[If[TimeConstrained[holdTogether[Append[trusted, oneOf]], 1, "unknown"] === "fine", AppendTo[trusted, oneOf]], {oneOf, assumParts}], 3]];
           allowedQ[rules_] := With[{met = Quiet[assumAll /. rules]},
             met =!= False && FreeQ[met, (Less | LessEqual | Greater | GreaterEqual | Inequality)[___, _Complex, ___]]];
-          checkOne[step_, isEquation_, lhs_, rhs_, claim_] := Module[
-            {tag, text, diff, simp, own, vars, given, reals, ints, negOnly, posOnly, signed, open, draw, near, same, paired,
+          checkOne[step_] := Module[
+            {tag, text, entry, isEquation, lhs, rhs, claim, safely, diff, simp, own, vars, given, reals, ints, negOnly, posOnly, signed, open, draw, near, same, paired,
               quick, settle, sample, point, under, bad = None, okPos = 0, okSigned = 0, okReal = 0, okComplex = 0},
             tag[t_] := "STEP|" <> ToString[step] <> "|" <> t;
             text[e_] := ToString[e, InputForm];
-            If[clashFound, Return[tag["CONTRADICTORY"]]];
-            If[!TrueQ[isEquation],
+            If[assumState === "clash", Return[tag["CONTRADICTORY"]]];
+            entry[k_, given_] := Block[{$Assumptions = given}, Quiet[ReleaseHold[Extract[checkHeld, {1, step, k}, Hold]]]];
+            (* The same question under the trusted assumptions alone: that answer stands even if the others can't be met. *)
+            safely[] := With[{given = And @@ trusted}, Quiet@TimeConstrained[
+              FullSimplify[If[isEquation, entry[3, given] - entry[4, given] == 0, entry[5, given]], Assumptions -> given], 6, $Aborted]];
+            isEquation = TrueQ[entry[2, True]];
+            If[!isEquation,
+              claim = entry[5, assumAll];
               If[claim === None, Return[tag["INCONCLUSIVE"]]];
               simp = Quiet@TimeConstrained[FullSimplify[claim, assumAll], 6, $Aborted];
-              Return[tag[Which[TrueQ[simp], "VERIFIED", simp === False, "FALSE", True, "INCONCLUSIVE"]]]];
+              Return[tag[Which[
+                TrueQ[simp], If[assumState === "fine" || TrueQ[safely[]], "VERIFIED", "VERIFIED_UNSURE"],
+                simp === False && (assumState === "fine" || safely[] === False), "FALSE",
+                True, "INCONCLUSIVE"]]]];
+            lhs = entry[3, assumAll];
+            rhs = entry[4, assumAll];
             diff = lhs - rhs;
             simp = Quiet@TimeConstrained[FullSimplify[diff == 0, assumAll], 6, $Aborted];
-            If[TrueQ[simp], Return[tag["VERIFIED"]]];
+            If[TrueQ[simp], Return[tag[If[assumState === "fine" || TrueQ[safely[]], "VERIFIED", "VERIFIED_UNSURE"]]]];
             If[MatchQ[simp, ConditionalExpression[True, _]], Return[tag["HOLDS_IF:" <> text[Last[simp]]]]];
             (* With inexact numbers left, such as NIntegrate's, False may be down to rounding. *)
-            If[simp === False && Precision[diff] === Infinity, Return[tag["FALSE"]]];
+            If[simp === False && Precision[diff] === Infinity && (assumState === "fine" || safely[] === False), Return[tag["FALSE"]]];
             (* What the assumptions say of each symbol. "open" ones have no domain stated; "signed" ones are real, of either sign. *)
             own = varsOf[{lhs, rhs}];
             vars = DeleteDuplicates@Join[own, varsOf[assumParts]];
@@ -345,7 +376,7 @@ enum MathCheckService {
               Quiet@TrueQ[TimeConstrained[PossibleZeroQ[diff], 2, False]], "ZERO_TEST",
               True, "INCONCLUSIVE"]]
           ];
-          StringRiffle[BlockRandom[SeedRandom[1]; checkOne @@ #] & /@ checkList, "\\n"]
+          StringRiffle[BlockRandom[SeedRandom[1]; checkOne[#]] & /@ Range[\(steps.count)], "\\n"]
         ]
         """
     }
@@ -386,6 +417,9 @@ enum MathCheckService {
                 if step.isApproximation && note.isEmpty {
                     note = String(localized: "Approximation step.")
                 }
+            } else if tag == "VERIFIED_UNSURE" {
+                verdict = .warning
+                add(String(localized: "Proved, but Wolfram couldn't confirm that the assumptions can all hold together."))
             } else if tag == "FALSE" {
                 verdict = .inconsistent
                 if note.isEmpty {

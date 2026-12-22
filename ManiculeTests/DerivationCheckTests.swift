@@ -255,7 +255,7 @@ final class DerivationCheckTests: XCTestCase {
         let plan = MathCheckService.DerivationPlan(equations: [], steps: [step("x", "x + 1")], assumptions: assume("x < 0"), problem: nil)
         let code = MathCheckService.Verification(plan: plan, active: active).code
         XCTAssertTrue(code.contains("assumAll = $Assumptions && (x > 0) && (x < 0);"), code)
-        XCTAssertTrue(code.contains("If[clashFound, Return[tag[\"CONTRADICTORY\"]]];"))
+        XCTAssertTrue(code.contains("If[assumState === \"clash\", Return[tag[\"CONTRADICTORY\"]]];"))
 
         do {
             _ = try await MathCheckService.verify(plan, active: active, run: { _, _ in "STEP|1|CONTRADICTORY" }, replan: { _ in nil })
@@ -284,9 +284,9 @@ final class DerivationCheckTests: XCTestCase {
         XCTAssertTrue(steps[2].wolframCode?.contains("{1, False, 0, 0, x^2 > 0}") == true)
         XCTAssertNil(steps[3].wolframCode, "nothing was checked, so there is no code")
 
-        // Apart from the entries, one step's script is the batch's own.
+        // Apart from the entries and how many there are, one step's script is the batch's own.
         let batch = MathCheckService.buildBatchVerificationCode(steps: planned, assumptions: assumptions)
-        let rest = { (code: String) in code.components(separatedBy: "symHead = Head").last }
+        let rest = { (code: String) in code.components(separatedBy: "symHead = Head").last?.components(separatedBy: "StringRiffle[BlockRandom").first }
         XCTAssertEqual(rest(shown), rest(batch))
     }
 
@@ -371,5 +371,17 @@ final class DerivationCheckTests: XCTestCase {
         XCTAssertEqual(result.steps.map(\.operation), ["first", "second"])
         XCTAssertEqual(result.steps.map(\.verdict), [.inconsistent, .verified])
         XCTAssertEqual(result.steps.map(\.index), [1, 2], "and they are shown under numbers of their own")
+    }
+
+    func testAProofUnderAssumptionsThatMayNotHoldTogetherIsNoPass() throws {
+        // Wolfram can't tell whether BesselJ[1, x] > 2 is possible (it isn't), and the proof rests on it.
+        let needs = step("Abs[BesselJ[1, x] - 2]", "BesselJ[1, x] - 2")
+        let unsure = try judged("VERIFIED_UNSURE", needs, assume("x > 0", "BesselJ[1, x] > 2"))
+        XCTAssertEqual(unsure.verdict, .warning)
+        XCTAssertEqual(unsure.note, "Proved, but Wolfram couldn't confirm that the assumptions can all hold together.")
+
+        let code = MathCheckService.buildBatchVerificationCode(steps: [step("x", "x + 1")], assumptions: assume("f[x] > g[x]", "g[x] > f[x]"))
+        XCTAssertTrue(code.contains("If[assumState === \"fine\" || TrueQ[safely[]], \"VERIFIED\", \"VERIFIED_UNSURE\"]"))
+        XCTAssertTrue(code.contains("plain[parts]"), "values of unknown functions stand as symbols of their own")
     }
 }
