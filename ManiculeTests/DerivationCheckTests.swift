@@ -328,7 +328,9 @@ final class DerivationCheckTests: XCTestCase {
     func testSidesAreComparedByTheirOwnSize() throws {
         let code = MathCheckService.buildBatchVerificationCode(steps: [step("6.6*^-34 x", "3.3*^-34 x")], assumptions: [])
         XCTAssertFalse(code.contains("Max[1."), "no floor under which everything agrees")
-        XCTAssertTrue(code.contains("near[a_, b_] := TrueQ[Abs[a - b] <= 10^-5 * Max[Abs[a], Abs[b]]]"))
+        XCTAssertTrue(code.contains("near[a_, b_, by_] := TrueQ[Abs[a - b] <= by * Max[Abs[a], Abs[b]]]"))
+        XCTAssertTrue(code.contains("near[#[[1]], #[[2]], 10^-9] &], True"), "a gap of one in a million is no agreement")
+        XCTAssertTrue(code.contains("Precision[larger] >= 10 && near[a, b, 10^-9], True"), "nor is it with more digits")
         XCTAssertTrue(code.contains("atPoint[#, exact] & /@ {numL, numR}"), "what may be rounding is worked out to more digits")
         XCTAssertTrue(code.contains("Rationalize[r, 0]"), "which takes exact numbers")
 

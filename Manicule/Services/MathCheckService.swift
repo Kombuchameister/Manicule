@@ -341,7 +341,7 @@ enum MathCheckService {
             draw[v_, flipped_, turned_] := If[MemberQ[ints, v], RandomInteger[{1, 7}], RandomReal[RandomChoice[{2, 1, 1} -> {{0.35, 4.65}, {0.02, 0.98}, {4., 20.}}]]] *
               Which[MemberQ[turned, v], Exp[I RandomReal[{-Pi, Pi}]], MemberQ[flipped, v] || MemberQ[negOnly, v], -1, True, 1];
             (* Two numbers agree when they differ by little next to their own size, however small or large that is. *)
-            near[a_, b_] := TrueQ[Abs[a - b] <= 10^-5 * Max[Abs[a], Abs[b]]];
+            near[a_, b_, by_] := TrueQ[Abs[a - b] <= by * Max[Abs[a], Abs[b]]];
             (* The numbers to compare: item by item for lists, or every item with a single number such as 0. None if they aren't numbers. *)
             paired[a_, b_] := If[!AllTrue[Flatten[{a, b}], NumericQ], None, Which[
               Dimensions[a] === Dimensions[b], Transpose[{Flatten[{a}], Flatten[{b}]}],
@@ -349,17 +349,19 @@ enum MathCheckService {
               NumericQ[a], {a, #} & /@ Flatten[b],
               True, None]];
             (* At machine precision: True if every pair clearly agrees, False if one clearly doesn't, None if there are no numbers,
-               and "unsure" where a side is so small that it may only be what rounding left of larger terms. *)
+               and "unsure" where rounding may be to blame: for a small gap, or a side that may only be what is left of larger terms. *)
             quick[rules_] := Module[{lv = Quiet[N[numL /. rules]], rv = Quiet[N[numR /. rules]], pairs, clear},
               pairs = paired[lv, rv];
               If[pairs === None, Return[{None, lv, rv}]];
               clear = Select[pairs, Max[Abs[#]] > 10^-10 &];
-              {Which[!AllTrue[clear, near @@ # &], False, AllTrue[pairs, Min[Abs[#]] > 10^-10 &], True, True, "unsure"], lv, rv}];
+              {Which[!AllTrue[clear, near[#[[1]], #[[2]], 10^-5] &], False,
+                AllTrue[pairs, Min[Abs[#]] > 10^-10 && near[#[[1]], #[[2]], 10^-9] &], True,
+                True, "unsure"], lv, rv}];
             (* The same pair to 30 digits. A difference with no digits left is zero as far as Wolfram can work it out. *)
             same[a_, b_] := With[{gap = Abs[a - b], larger = Max[Abs[a], Abs[b]]}, Which[
               a === b, True,
-              Precision[larger] >= 1 && near[a, b], True,
-              Precision[gap] === MachinePrecision, If[larger > 10^-10, False, None],
+              Precision[larger] >= 10 && near[a, b, 10^-9], True,
+              Precision[gap] === MachinePrecision, If[larger > 10^-10 && !near[a, b, 10^-5], False, None],
               Precision[gap] < 1, If[Accuracy[gap] >= 60, True, None],
               True, False]];
             (* What a side is made of, before its terms cancel: integrals and sums worked out numerically are off by a little next to that. *)
