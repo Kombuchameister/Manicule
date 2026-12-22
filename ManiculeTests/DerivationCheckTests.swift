@@ -91,7 +91,7 @@ final class DerivationCheckTests: XCTestCase {
         STEP|4|INCONCLUSIVE
         STEP|5|INCONCLUSIVE
         """
-        let steps = MathCheckService.parseVerificationOutput(output, planned: planned)
+        let steps = MathCheckService.parseVerificationOutput(output, planned: planned, assumptions: [])
         XCTAssertEqual(steps.map(\.verdict), [.verified, .inconsistent, .numericallyConsistent, .warning, .inconclusive])
         XCTAssertTrue(steps[1].note.contains("6.25"))
         XCTAssertTrue(steps[2].note.contains("8"))
@@ -185,11 +185,141 @@ final class DerivationCheckTests: XCTestCase {
                                          predicateWL: nil, isApproximation: false, note: ""),
         ]
         let code = MathCheckService.buildBatchVerificationCode(steps: planned, assumptions: [MathAssumption(label: "k > 0", wolfram: "k > 0")])
-        XCTAssertTrue(code.contains("(assum /. rules) =!= False"))
-        XCTAssertFalse(code.contains("TrueQ[assum /. rules]"))
+        XCTAssertTrue(code.contains("With[{met = Quiet[assumAll /. rules]},\n    met =!= False"), "an undecided assumption doesn't rule a point out")
+        XCTAssertFalse(code.contains("TrueQ[assumAll /. rules]"))
 
         let quotedInputForm = "\"STEP|1|COUNTEREXAMPLE:x -> 1.25|2.88|1.90\\nSTEP|2|VERIFIED\\nSTEP|3|VERIFIED\""
-        let steps = MathCheckService.parseVerificationOutput(quotedInputForm, planned: planned)
+        let steps = MathCheckService.parseVerificationOutput(quotedInputForm, planned: planned, assumptions: [])
         XCTAssertEqual(steps.map(\.verdict), [.inconsistent, .verified, .verified])
+    }
+
+    // MARK: Trustworthy verdicts
+    // The tagged lines below are what Mathematica 13.2's kernel answered to the generated script for these cases.
+
+    private func step(_ lhs: String, _ rhs: String, approximation: Bool = false) -> MathCheckService.PlannedStep {
+        step(1, lhs, rhs, approximation: approximation)
+    }
+
+    private func step(_ index: Int, _ lhs: String?, _ rhs: String?, predicate: String? = nil, approximation: Bool = false) -> MathCheckService.PlannedStep {
+        MathCheckService.PlannedStep(index: index, fromTeX: "", toTeX: "", operation: "equality", lhsWL: lhs, rhsWL: rhs,
+                                     predicateWL: predicate, isApproximation: approximation, note: "")
+    }
+
+    private func assume(_ predicates: String...) -> [MathAssumption] {
+        predicates.map { MathAssumption(label: $0, wolfram: $0) }
+    }
+
+    private func judged(_ tag: String, _ step: MathCheckService.PlannedStep, _ assumptions: [MathAssumption] = []) throws -> DerivationCheck.Step {
+        try XCTUnwrap(MathCheckService.parseVerificationOutput("STEP|1|" + tag, planned: [step], assumptions: assumptions).first)
+    }
+
+    func testAMismatchAwayFromThePositiveRealsIsNoPass() throws {
+        let root = step("Sqrt[x^2]", "x")
+
+        // Nothing is said of x: the step needs an assumption, which the note names.
+        let unstated = try judged("CONDITIONAL:x -> -3.79|3.79|-3.79|HOLDS|x >= 0", root)
+        XCTAssertEqual(unstated.verdict, .warning)
+        XCTAssertEqual(unstated.note, "Holds for x >= 0, which no assumption states. It fails at x -> -3.79: LHS = 3.79, RHS = -3.79.")
+
+        // x is stated to be real, so a negative x refutes the step as stated.
+        let real = try judged("COUNTEREXAMPLE:x -> -13.2|13.2|-13.2|HOLDS|x >= 0", root, assume("Element[x, Reals]"))
+        XCTAssertEqual(real.verdict, .inconsistent)
+        XCTAssertTrue(real.note.hasPrefix("Counterexample at x -> -13.2: LHS = 13.2, RHS = -13.2."), real.note)
+        XCTAssertTrue(real.note.contains("It holds for x >= 0, but not for every value the assumptions allow."), real.note)
+
+        // Seen only at sampled points: the note doesn't claim more.
+        let held = try judged("CONDITIONAL:z -> 1. + 2.*I|5.|-3. + 4.*I|HELD|Element[z, Reals]", step("Abs[z]^2", "z^2"))
+        XCTAssertEqual(held.verdict, .warning)
+        XCTAssertTrue(held.note.hasPrefix("Held at the sampled points with Element[z, Reals]"), held.note)
+
+        let convergence = try judged("HOLDS_IF:Re[a] > 0", step("Integrate[Exp[-a x^2], {x, -Infinity, Infinity}]", "Sqrt[Pi/a]"))
+        XCTAssertEqual(convergence.verdict, .warning)
+        XCTAssertEqual(convergence.note, "Holds for Re[a] > 0, which no assumption states.")
+
+        let positiveOnly = try judged("NUMERIC_OK:8|POSITIVE", root)
+        XCTAssertEqual(positiveOnly.verdict, .numericallyConsistent)
+        XCTAssertTrue(positiveOnly.note.contains("across 8 test point(s)"), positiveOnly.note)
+        XCTAssertTrue(positiveOnly.note.hasSuffix("Only positive values could be evaluated."), positiveOnly.note)
+    }
+
+    func testTheScriptSamplesNegativeAndComplexValues() {
+        let code = MathCheckService.buildBatchVerificationCode(steps: [step("Sqrt[x^2]", "x")], assumptions: [])
+        XCTAssertTrue(code.contains("okSigned = sample[signed, {}]"), "real symbols of either sign are tried negative")
+        XCTAssertTrue(code.contains("okReal = sample[Join[open, signed], {}]"), "symbols with no domain are tried negative")
+        XCTAssertTrue(code.contains("okComplex = sample[signed, open]"), "and complex")
+        XCTAssertTrue(code.contains("SeedRandom[1]"), "the same script gives the same verdict")
+    }
+
+    func testContradictoryAssumptionsAreTheirOwnProblem() async throws {
+        let active = assume("x > 0")
+        let plan = MathCheckService.DerivationPlan(equations: [], steps: [step("x", "x + 1")], assumptions: assume("x < 0"), problem: nil)
+        let code = MathCheckService.Verification(plan: plan, active: active).code
+        XCTAssertTrue(code.contains("assumAll = $Assumptions && (x > 0) && (x < 0);"), code)
+        XCTAssertTrue(code.contains("If[clashFound, Return[tag[\"CONTRADICTORY\"]]];"))
+
+        do {
+            _ = try await MathCheckService.verify(plan, active: active, run: { _, _ in "STEP|1|CONTRADICTORY" }, replan: { _ in nil })
+            XCTFail("contradictory assumptions must not give a check")
+        } catch let failure as MathCheckService.Failure {
+            XCTAssertTrue(failure.message.contains("contradict each other"), failure.message)
+            XCTAssertTrue(failure.message.contains("x > 0, x < 0"), failure.message)
+            XCTAssertTrue(failure.message.hasSuffix("Read from the writing by the model: x < 0."), failure.message)
+        }
+
+        let alone = try judged("CONTRADICTORY", step("x", "x + 1"), assume("x > 0", "x < 0"))
+        XCTAssertEqual(alone.verdict, .inconclusive)
+        XCTAssertTrue(alone.note.contains("contradict each other"), alone.note)
+    }
+
+    func testTheCodeShownIsTheCodeThatGaveTheVerdict() throws {
+        let planned = [step(1, "Sqrt[x^2]", "x"), step(2, "a + a", "2 a"), step(3, nil, nil, predicate: "x^2 > 0"), step(4, nil, nil)]
+        let assumptions = assume("x > 0", "Element[a, Reals]")
+        let steps = MathCheckService.parseVerificationOutput("STEP|1|VERIFIED\nSTEP|2|VERIFIED\nSTEP|3|VERIFIED", planned: planned, assumptions: assumptions)
+
+        let shown = try XCTUnwrap(steps[0].wolframCode)
+        XCTAssertEqual(shown, MathCheckService.buildBatchVerificationCode(steps: [planned[0]], assumptions: assumptions))
+        XCTAssertTrue(shown.contains("(x > 0) && (Element[a, Reals])"), "the assumptions are in it")
+        XCTAssertTrue(shown.contains("{1, True, Sqrt[x^2], x, None}"), "so are the two sides")
+        XCTAssertFalse(shown.contains("a + a"), "and no other step")
+        XCTAssertTrue(steps[2].wolframCode?.contains("{3, False, 0, 0, x^2 > 0}") == true)
+        XCTAssertNil(steps[3].wolframCode, "nothing was checked, so there is no code")
+
+        // Apart from the entries, one step's script is the batch's own.
+        let batch = MathCheckService.buildBatchVerificationCode(steps: planned, assumptions: assumptions)
+        let rest = { (code: String) in code.components(separatedBy: "symHead = Head").last }
+        XCTAssertEqual(rest(shown), rest(batch))
+    }
+
+    func testARetryIsCheckedAndRecordedUnderItsOwnAssumptions() async throws {
+        let active = assume("m > 0")
+        let first = MathCheckService.DerivationPlan(equations: ["old"], steps: [step("Sqrt[x^2", "x")], assumptions: assume("x < 0"), problem: nil)
+        let fixed = MathCheckService.DerivationPlan(equations: ["new"], steps: [step("Sqrt[x^2]", "x")], assumptions: assume("x > 0"), problem: nil)
+        var sent: [(code: String, assumptions: [String])] = []
+        let result = try await MathCheckService.verify(first, active: active) { code, assumptions in
+            sent.append((code, assumptions))
+            if sent.count == 1 { throw WolframHost.Failure(message: "doesn't parse", fromCode: true) }
+            return "STEP|1|VERIFIED"
+        } replan: { failure in
+            XCTAssertEqual(failure.message, "doesn't parse")
+            return fixed
+        }
+        XCTAssertEqual(sent.map(\.assumptions), [["m > 0", "x < 0"], ["m > 0", "x > 0"]])
+        XCTAssertTrue(sent[1].code.contains("(m > 0) && (x > 0)"))
+        XCTAssertEqual(result.verification.assumptions.map(\.wolfram), ["m > 0", "x > 0"])
+        XCTAssertEqual(result.verification.plan.equations, ["new"])
+        XCTAssertEqual(result.steps.map(\.verdict), [.verified])
+        XCTAssertTrue(result.steps[0].wolframCode?.contains("(m > 0) && (x > 0)") == true)
+    }
+
+    func testTheHeuristicZeroTestIsNoProof() throws {
+        // PossibleZeroQ takes Erf[30] - 1 for zero, though it isn't.
+        let zero = try judged("ZERO_TEST", step("f[x] Erf[30]", "f[x]"))
+        XCTAssertEqual(zero.verdict, .numericallyConsistent)
+        XCTAssertTrue(zero.note.contains("not a proof"), zero.note)
+        XCTAssertEqual(try judged("ZERO_TEST", step("f[x] Erf[30]", "f[x]", approximation: true)).verdict, .warning)
+
+        let code = MathCheckService.buildBatchVerificationCode(steps: [step("Erf[30]", "1")], assumptions: [])
+        XCTAssertFalse(code.contains("PossibleZeroQ[diff], 2, False]], Return"))
+        XCTAssertTrue(code.contains("PossibleZeroQ[diff], 2, False]], \"ZERO_TEST\""))
     }
 }

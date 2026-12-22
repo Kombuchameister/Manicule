@@ -15,16 +15,8 @@ enum MathCheckService {
         var isApproximation: Bool
         var note: String
 
-        var standaloneCode: String? {
-            if let lhs = lhsWL?.trimmingCharacters(in: .whitespacesAndNewlines), !lhs.isEmpty,
-               let rhs = rhsWL?.trimmingCharacters(in: .whitespacesAndNewlines), !rhs.isEmpty {
-                return "FullSimplify[(\(lhs)) == (\(rhs))]"
-            }
-            if let pred = predicateWL?.trimmingCharacters(in: .whitespacesAndNewlines), !pred.isEmpty {
-                return "FullSimplify[\(pred)]"
-            }
-            return nil
-        }
+        /// Whether there is anything for Wolfram to check: a pair of expressions, or a statement.
+        var isCheckable: Bool { (lhsWL != nil && rhsWL != nil) || predicateWL != nil }
     }
 
     struct DerivationPlan: Sendable, Equatable {
@@ -196,17 +188,21 @@ enum MathCheckService {
         return DerivationPlan(equations: equations, steps: steps, assumptions: assumptions, problem: nil)
     }
 
-    /// Generates self-contained Wolfram Language (using only unblocked symbols) to verify one `(lhs, rhs)` pair
-    /// symbolically with a 6s timeout and numerically across 8 domain-valid sample points.
-    static func buildStepVerificationCode(lhs: String, rhs: String, assumptions: [MathAssumption]) -> String {
-        buildBatchVerificationCode(steps: [
-            PlannedStep(index: 1, fromTeX: "", toTeX: "", operation: "equality",
-                        lhsWL: lhs, rhsWL: rhs, predicateWL: nil, isApproximation: false, note: "")
-        ], assumptions: assumptions)
-    }
-
-    /// Generates one batched Wolfram Language script returning one tagged line per planned step:
-    /// `STEP|<index>|<VERIFIED|FALSE|COUNTEREXAMPLE:...|NUMERIC_OK:<n>|INCONCLUSIVE>`.
+    /// Generates one self-contained Wolfram Language script that judges every planned step and returns one tagged line for
+    /// each, `STEP|<index>|<tag>`, with the assumptions and expressions at its top. The script for a single step is also what
+    /// the app shows for it, and random draws are seeded, so running that again gives the same verdict.
+    ///
+    /// Tags, with `|` between their fields:
+    /// - `VERIFIED`: proved symbolically under the assumptions.
+    /// - `FALSE`: disproved symbolically under the assumptions.
+    /// - `COUNTEREXAMPLE:<point>|<lhs>|<rhs>[|HOLDS or HELD|<condition>]`: fails at a point the assumptions allow.
+    /// - `CONDITIONAL:<point>|<lhs>|<rhs>|HOLDS or HELD|<condition>`: agrees where symbols with no stated domain are positive
+    ///   (or real) and fails where they aren't. `HOLDS`: proved under the condition. `HELD`: seen only at the sampled points.
+    /// - `HOLDS_IF:<condition>`: Wolfram proved it under a condition that the assumptions don't give, e.g. for convergence.
+    /// - `NUMERIC_OK:<n>[|POSITIVE or |REAL]`: agrees at n points; the last field says that only such values gave numbers.
+    /// - `ZERO_TEST`: no point gave numbers, but `PossibleZeroQ`, which may go by a heuristic, takes the difference for zero.
+    /// - `CONTRADICTORY`: no values meet the assumptions, so anything would follow from them. Nothing was checked.
+    /// - `INCONCLUSIVE`
     static func buildBatchVerificationCode(steps: [PlannedStep], assumptions: [MathAssumption]) -> String {
         let stepEntries = steps.map { step -> String in
             let lhs = step.lhsWL ?? "0"
@@ -214,73 +210,126 @@ enum MathCheckService {
             let pred = step.predicateWL ?? "None"
             let hasExpr = (step.lhsWL != nil && step.rhsWL != nil) ? "True" : "False"
             return "{\(step.index), \(hasExpr), \(lhs), \(rhs), \(pred)}"
-        }.joined(separator: ", ")
+        }.joined(separator: ",\n    ")
 
         let active = assumptions.filter(\.enabled).map(\.wolfram).filter { !$0.isEmpty }
-        let localAssump = active.isEmpty ? "$Assumptions" : (active.count == 1 ? "($Assumptions && (\(active[0])))" : "($Assumptions && And[\(active.joined(separator: ", "))])")
+        let localAssump = active.isEmpty ? "$Assumptions" : "$Assumptions && " + active.map { "(\($0))" }.joined(separator: " && ")
 
         // Uses zero blocked symbols (`Symbol`, `Context`, `Attributes`, `ToExpression`, `Export`, `Import` are avoided).
         return """
-        Module[{dummySym, symHead, assum, sampleVal, checkOne, entries},
+        Module[{assumAll, checkList, dummySym, symHead, domainNames, varsOf, assumParts, clashQ, clashFound, allowedQ, checkOne},
+          assumAll = \(localAssump);
+          (* {step, is it an equation, left side, right side, statement} *)
+          checkList = {
+            \(stepEntries)};
           symHead = Head[Unevaluated[dummySym]];
-          assum = \(localAssump);
-          sampleVal[v_] := Which[
-            !FreeQ[assum, Element[v, PositiveIntegers]], RandomInteger[{1, 7}],
-            !FreeQ[assum, Element[v, Integers]], RandomChoice[{-5, -3, -2, -1, 1, 2, 3, 5}],
-            !FreeQ[assum, v < 0] || !FreeQ[assum, 0 > v], -RandomReal[{0.4, 4.3}],
-            !FreeQ[assum, v > 0] || !FreeQ[assum, v >= 0] || !FreeQ[assum, 0 < v], RandomReal[{0.4, 4.3}],
-            True, RandomReal[{0.35, 4.65}]
-          ];
-          checkOne[idx_, hasExpr_, lhs_, rhs_, pred_] := Module[{diff, simp, subVars, noSub, symVars, vars, okPts = 0, tries = 0, rules, lv, rv, err, scale, bad = None},
-            If[!TrueQ[hasExpr],
-              If[pred === None, Return["STEP|" <> ToString[idx] <> "|INCONCLUSIVE"]];
-              simp = Quiet@TimeConstrained[FullSimplify[pred, assum], 6, $Aborted];
-              Return["STEP|" <> ToString[idx] <> "|" <> Which[TrueQ[simp], "VERIFIED", simp === False, "FALSE", True, "INCONCLUSIVE"]]
-            ];
+          domainNames = {True, False, None, Null, Infinity, Indeterminate, Reals, Integers, Rationals, Complexes, Algebraics, Primes, Booleans,
+            PositiveReals, NegativeReals, NonNegativeReals, NonPositiveReals, PositiveIntegers, NegativeIntegers, NonNegativeIntegers,
+            NonPositiveIntegers, PositiveRationals, NegativeRationals, NonNegativeRationals, NonPositiveRationals};
+          varsOf[expr_] := Join[
+            DeleteDuplicates@Cases[{expr}, _Subscript, {0, Infinity}],
+            DeleteDuplicates@Cases[{expr} /. _Subscript :> 1,
+              s_ /; Head[Unevaluated[s]] === symHead && !NumericQ[s] && !MemberQ[domainNames, s], {0, Infinity}]];
+          (* Can the assumptions hold together at all? If not, everything would follow from them. *)
+          assumParts = If[Head[assumAll] === And, List @@ assumAll, {assumAll}];
+          clashQ[parts_] := MemberQ[parts, False] ||
+            With[{vs = varsOf[parts]}, vs =!= {} && Quiet[FindInstance[And @@ parts, vs]] === {}];
+          clashFound = TrueQ[TimeConstrained[clashQ[assumParts], 2, False]] ||
+            TrueQ[TimeConstrained[AnyTrue[Subsets[assumParts, {1, 2}], clashQ], 2, False]];
+          allowedQ[rules_] := With[{met = Quiet[assumAll /. rules]},
+            met =!= False && FreeQ[met, (Less | LessEqual | Greater | GreaterEqual | Inequality)[___, _Complex, ___]]];
+          checkOne[step_, isEquation_, lhs_, rhs_, claim_] := Module[
+            {tag, text, diff, simp, own, vars, given, reals, ints, negOnly, posOnly, signed, open, draw, compare, sample,
+              point, under, bad = None, okPos = 0, okSigned = 0, okReal = 0, okComplex = 0},
+            tag[t_] := "STEP|" <> ToString[step] <> "|" <> t;
+            text[e_] := ToString[e, InputForm];
+            If[clashFound, Return[tag["CONTRADICTORY"]]];
+            If[!TrueQ[isEquation],
+              If[claim === None, Return[tag["INCONCLUSIVE"]]];
+              simp = Quiet@TimeConstrained[FullSimplify[claim, assumAll], 6, $Aborted];
+              Return[tag[Which[TrueQ[simp], "VERIFIED", simp === False, "FALSE", True, "INCONCLUSIVE"]]]];
             diff = lhs - rhs;
-            simp = Quiet@TimeConstrained[FullSimplify[diff == 0, assum], 6, $Aborted];
-            If[TrueQ[simp], Return["STEP|" <> ToString[idx] <> "|VERIFIED"]];
-            If[Quiet@TrueQ[TimeConstrained[PossibleZeroQ[diff], 2, False]], Return["STEP|" <> ToString[idx] <> "|VERIFIED"]];
-            If[simp === False, Return["STEP|" <> ToString[idx] <> "|FALSE"]];
-            subVars = DeleteDuplicates@Cases[{lhs, rhs}, _Subscript, {0, Infinity}];
-            noSub = {lhs, rhs} /. _Subscript :> 1;
-            symVars = DeleteDuplicates@Cases[noSub, s_ /; Head[Unevaluated[s]] === symHead && !NumericQ[s] && !MemberQ[{True, False, None, Null, Reals, Integers, PositiveIntegers, Complexes, Rationals, Infinity, Indeterminate}, s], {0, Infinity}];
-            vars = Join[subVars, symVars];
-            If[vars === {},
-              lv = Quiet[N[lhs]]; rv = Quiet[N[rhs]];
-              If[AllTrue[Flatten[{lv, rv}], NumericQ],
-                err = Quiet@Check[Norm[Flatten[{lv - rv}]], Infinity];
-                scale = Max[1., Quiet@Check[Norm[Flatten[{lv}]], 1.], Quiet@Check[Norm[Flatten[{rv}]], 1.]];
-                Return["STEP|" <> ToString[idx] <> "|" <> If[NumericQ[err] && err <= 10^-6 * scale, "NUMERIC_OK:1", "COUNTEREXAMPLE:const|" <> ToString[lv, InputForm] <> "|" <> ToString[rv, InputForm]]]
-              ];
-              Return["STEP|" <> ToString[idx] <> "|INCONCLUSIVE"]
-            ];
-            While[okPts < 8 && tries < 24 && bad === None,
-              tries++;
-              rules = Thread[vars -> (sampleVal /@ vars)];
-              If[assum === True || Quiet[(assum /. rules) =!= False],
-                lv = Quiet[N[lhs /. rules]];
-                rv = Quiet[N[rhs /. rules]];
-                If[AllTrue[Flatten[{lv, rv}], NumericQ],
-                  err = Quiet@Check[Norm[Flatten[{lv - rv}]], Infinity];
-                  scale = Max[1., Quiet@Check[Norm[Flatten[{lv}]], 1.], Quiet@Check[Norm[Flatten[{rv}]], 1.]];
-                  If[NumericQ[err] && err > 10^-5 * scale,
-                    bad = StringRiffle[ToString[#, InputForm] & /@ rules, ", "] <> "|" <> ToString[lv, InputForm] <> "|" <> ToString[rv, InputForm],
-                    okPts++
-                  ]
-                ]
-              ]
-            ];
-            If[bad =!= None, Return["STEP|" <> ToString[idx] <> "|COUNTEREXAMPLE:" <> bad]];
-            If[okPts >= 1, "STEP|" <> ToString[idx] <> "|NUMERIC_OK:" <> ToString[okPts], "STEP|" <> ToString[idx] <> "|INCONCLUSIVE"]
+            simp = Quiet@TimeConstrained[FullSimplify[diff == 0, assumAll], 6, $Aborted];
+            If[TrueQ[simp], Return[tag["VERIFIED"]]];
+            If[MatchQ[simp, ConditionalExpression[True, _]], Return[tag["HOLDS_IF:" <> text[Last[simp]]]]];
+            If[simp === False, Return[tag["FALSE"]]];
+            (* What the assumptions say of each symbol. "open" ones have no domain stated; "signed" ones are real, of either sign. *)
+            own = varsOf[{lhs, rhs}];
+            vars = DeleteDuplicates@Join[own, varsOf[assumParts]];
+            given[c_] := Quiet@TimeConstrained[Simplify[c, assumAll], 1, c];
+            reals = Select[vars, TrueQ[given[Element[#, Reals]]] &];
+            ints = Select[vars, TrueQ[given[Element[#, Integers]]] &];
+            negOnly = Select[vars, given[# > 0] === False &];
+            posOnly = Select[vars, given[# < 0] === False &];
+            open = Select[own, !MemberQ[reals, #] &];
+            signed = Select[own, MemberQ[reals, #] && !MemberQ[negOnly, #] && !MemberQ[posOnly, #] &];
+            draw[v_, flipped_, turned_] := If[MemberQ[ints, v], RandomInteger[{1, 7}], RandomReal[RandomChoice[{2, 1, 1} -> {{0.35, 4.65}, {0.02, 0.98}, {4., 20.}}]]] *
+              Which[MemberQ[turned, v], Exp[I RandomReal[{-Pi, Pi}]], MemberQ[flipped, v] || MemberQ[negOnly, v], -1, True, 1];
+            compare[num_, rules_] := Module[{lv = Quiet[num[lhs /. rules]], rv = Quiet[num[rhs /. rules]], err, scale},
+              If[!AllTrue[Flatten[{lv, rv}], NumericQ], Return[None]];
+              err = Quiet@Check[Norm[Flatten[{lv - rv}]], None];
+              scale = Max[1., Quiet@Check[Norm[Flatten[{lv}]], 1.], Quiet@Check[Norm[Flatten[{rv}]], 1.]];
+              If[NumericQ[err], {TrueQ[err <= 10^-5 * scale], lv, rv}, None]];
+            (* Counts the points where both sides agree and stops at the first where they don't. The symbols in "flips" are made
+               negative one at a time, then together, then in random groups; those in "turned" take complex values. *)
+            sample[flips_, turned_] := Module[{groups, count = 0, tries = 0, flipped, rules, got, exact},
+              groups = If[flips === {}, {{}}, Join[List /@ flips, {flips}, Table[RandomSample[flips, RandomInteger[{1, Length[flips]}]], 3]]];
+              TimeConstrained[
+                While[bad === None && count < If[own === {}, 1, Max[8, Length[groups]]] && tries < 120,
+                  tries++;
+                  flipped = groups[[Mod[tries - 1, Length[groups]] + 1]];
+                  rules = (# -> draw[#, flipped, turned]) & /@ vars;
+                  If[allowedQ[rules],
+                    got = compare[N, rules];
+                    Which[
+                      got === None, Null,
+                      First[got], count++,
+                      True,
+                        bad = {rules, flipped, got[[2]], got[[3]]};
+                        (* Rounding can part two equal sides, so a mismatch has to stand at 30 digits too. *)
+                        exact = TimeConstrained[compare[N[#, 30] &, Rationalize[rules, 0]], 1, None];
+                        If[exact =!= None && First[exact], bad = None; count++]]]],
+                2];
+              count];
+            point[] := If[own === {}, "const", StringRiffle[text /@ Select[bad[[1]], MemberQ[own, First[#]] &], ", "]] <>
+              "|" <> text[bad[[3]]] <> "|" <> text[bad[[4]]];
+            under[conds_] := With[{proved = SelectFirst[conds, TrueQ[Quiet@TimeConstrained[FullSimplify[diff == 0, assumAll && #], 2, False]] &, None]},
+              If[proved === None, "|HELD|" <> text[Last[conds]], "|HOLDS|" <> text[proved]]];
+            (* 1. Positive values, unless an assumption makes a symbol negative. *)
+            okPos = sample[{}, {}];
+            If[bad =!= None, Return[tag["COUNTEREXAMPLE:" <> point[]]]];
+            (* 2. Both signs, for symbols stated to be real: a mismatch there breaks what the step claims. *)
+            If[signed =!= {}, okSigned = sample[signed, {}]];
+            If[bad =!= None, Return[tag["COUNTEREXAMPLE:" <> point[] <>
+              If[okPos == 0, "", under[{And @@ (# >= 0 & /@ bad[[2]]), And @@ (# > 0 & /@ bad[[2]])}]]]]];
+            (* 3. Negative, then complex values for symbols with no domain stated: a mismatch means that an assumption is missing. *)
+            If[open =!= {}, okReal = sample[Join[open, signed], {}]];
+            If[bad =!= None, Return[If[okPos + okSigned == 0, tag["COUNTEREXAMPLE:" <> point[]],
+              With[{blamed = Replace[Select[bad[[2]], MemberQ[open, #] &], {} -> bad[[2]]]},
+                tag["CONDITIONAL:" <> point[] <> under[{And @@ (# >= 0 & /@ blamed), And @@ (# > 0 & /@ blamed)}]]]]]];
+            If[open =!= {}, okComplex = sample[signed, open]];
+            If[bad =!= None, Return[If[okPos + okSigned + okReal == 0, tag["COUNTEREXAMPLE:" <> point[]],
+              tag["CONDITIONAL:" <> point[] <> under[{And @@ (Element[#, Reals] & /@ open)}]]]]];
+            tag[Which[
+              okPos + okSigned + okReal + okComplex > 0,
+                "NUMERIC_OK:" <> ToString[okPos + okSigned + okReal + okComplex] <> Which[
+                  (signed =!= {} && okSigned == 0) || (open =!= {} && okReal == 0), "|POSITIVE",
+                  open =!= {} && okComplex == 0, "|REAL",
+                  True, ""],
+              Quiet@TrueQ[TimeConstrained[PossibleZeroQ[diff], 2, False]], "ZERO_TEST",
+              True, "INCONCLUSIVE"]]
           ];
-          entries = {\(stepEntries)};
-          StringRiffle[checkOne @@@ entries, "\\n"]
+          StringRiffle[BlockRandom[SeedRandom[1]; checkOne @@ #] & /@ checkList, "\\n"]
         ]
         """
     }
 
-    static func parseVerificationOutput(_ text: String, planned: [PlannedStep]) -> [DerivationCheck.Step] {
+    /// Reads the script's answer into one verdict per planned step.
+    ///
+    /// A step passes only if it holds under the assumptions as stated. A mismatch at a point they allow makes it inconsistent,
+    /// so with x ∈ ℝ, √(x²) = x is wrong at x = -2. A mismatch that needs a value the writer never spoke of, such as a negative
+    /// x when nothing is said of x, makes it a warning that names the missing assumption: the step may well be right as meant.
+    static func parseVerificationOutput(_ text: String, planned: [PlannedStep], assumptions: [MathAssumption]) -> [DerivationCheck.Step] {
         var normalized = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if normalized.hasPrefix("\""), normalized.hasSuffix("\""), normalized.count >= 2 {
             normalized = String(normalized.dropFirst().dropLast())
@@ -304,6 +353,7 @@ enum MathCheckService {
             let tag = tagsByIndex[step.index] ?? "INCONCLUSIVE"
             let verdict: DerivationCheck.Verdict
             var note = step.note
+            func add(_ message: String) { note = note.isEmpty ? message : "\(note) \(message)" }
 
             if tag == "VERIFIED" {
                 verdict = step.isApproximation ? .warning : .verified
@@ -317,21 +367,47 @@ enum MathCheckService {
                 }
             } else if tag.hasPrefix("COUNTEREXAMPLE:") {
                 verdict = .inconsistent
-                let payload = String(tag.dropFirst("COUNTEREXAMPLE:".count))
-                let fields = payload.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-                if fields.count == 3 {
-                    let cex = String(localized: "Counterexample at \(fields[0]): LHS = \(fields[1]), RHS = \(fields[2]).")
-                    note = note.isEmpty ? cex : "\(note) \(cex)"
+                let fields = fields(of: tag)
+                if fields.count >= 3 {
+                    add(String(localized: "Counterexample at \(fields[0]): LHS = \(fields[1]), RHS = \(fields[2])."))
                 }
-            } else if tag.hasPrefix("NUMERIC_OK:") {
+                if fields.count == 5 {
+                    add(fields[3] == "HOLDS"
+                        ? String(localized: "It holds for \(fields[4]), but not for every value the assumptions allow.")
+                        : String(localized: "It held at the sampled points with \(fields[4]), but not for every value the assumptions allow."))
+                }
+            } else if tag.hasPrefix("CONDITIONAL:") {
+                verdict = .warning
+                let fields = fields(of: tag)
+                if fields.count == 5 {
+                    add(fields[3] == "HOLDS"
+                        ? String(localized: "Holds for \(fields[4]), which no assumption states.")
+                        : String(localized: "Held at the sampled points with \(fields[4]), which no assumption states."))
+                    add(String(localized: "It fails at \(fields[0]): LHS = \(fields[1]), RHS = \(fields[2])."))
+                }
+            } else if tag.hasPrefix("HOLDS_IF:") {
+                verdict = .warning
+                add(String(localized: "Holds for \(fields(of: tag).joined(separator: "|")), which no assumption states."))
+            } else if tag == "CONTRADICTORY" {
+                verdict = .inconclusive
+                add(String(localized: "The assumptions contradict each other, so nothing was checked."))
+            } else if tag.hasPrefix("NUMERIC_OK:") || tag == "ZERO_TEST" {
                 if step.isApproximation {
                     verdict = .warning
                     if note.isEmpty { note = String(localized: "Approximation step.") }
                 } else {
                     verdict = .numericallyConsistent
-                    let count = String(tag.dropFirst("NUMERIC_OK:".count))
-                    let msg = String(localized: "Numerically consistent across \(count) test point(s); symbolic simplification inconclusive.")
-                    note = note.isEmpty ? msg : "\(note) \(msg)"
+                    if tag == "ZERO_TEST" {
+                        add(String(localized: "Wolfram's zero test, which can go by a heuristic, finds no difference; this is not a proof."))
+                    } else {
+                        let fields = fields(of: tag)
+                        add(String(localized: "Numerically consistent across \(fields[0]) test point(s); symbolic simplification inconclusive."))
+                        if fields.last == "POSITIVE" {
+                            add(String(localized: "Only positive values could be evaluated."))
+                        } else if fields.last == "REAL" {
+                            add(String(localized: "Only real values could be evaluated."))
+                        }
+                    }
                 }
             } else if step.isApproximation {
                 verdict = .warning
@@ -348,9 +424,65 @@ enum MathCheckService {
                 operation: step.operation,
                 verdict: verdict,
                 note: note,
-                wolframCode: step.standaloneCode
+                wolframCode: step.isCheckable ? buildBatchVerificationCode(steps: [step], assumptions: assumptions) : nil
             )
         }
+    }
+
+    /// The `|`-separated fields after a tag's name.
+    private static func fields(of tag: String) -> [String] {
+        guard let colon = tag.firstIndex(of: ":") else { return [] }
+        return tag[tag.index(after: colon)...].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    /// A plan's steps and what they are checked under. The script, what the host is sent and what the result records are all
+    /// read from here, so they can't come from different plans.
+    struct Verification: Sendable {
+        let plan: DerivationPlan
+        /// The user's own assumptions, then the ones the plan adds.
+        let assumptions: [MathAssumption]
+        let code: String
+        var hostAssumptions: [String] { assumptions.map(\.wolfram) }
+
+        init(plan: DerivationPlan, active: [MathAssumption]) {
+            self.plan = plan
+            assumptions = MathAssumptions.merged(active + plan.assumptions).filter(\.enabled)
+            code = MathCheckService.buildBatchVerificationCode(steps: plan.steps, assumptions: assumptions)
+        }
+    }
+
+    /// Runs a plan's checks with `run`. If its expressions fail in Wolfram, asks `replan` once for a fixed plan and checks that
+    /// under its own assumptions. Throws when the assumptions contradict each other.
+    static func verify(_ plan: DerivationPlan, active: [MathAssumption],
+                       isolation: isolated (any Actor)? = #isolation,
+                       run: (_ code: String, _ assumptions: [String]) async throws -> String,
+                       replan: (WolframHost.Failure) async throws -> DerivationPlan?) async throws -> (verification: Verification, steps: [DerivationCheck.Step]) {
+        var verification = Verification(plan: plan, active: active)
+        var output: String
+        do {
+            output = try await run(verification.code, verification.hostAssumptions)
+        } catch let failure as WolframHost.Failure where failure.fromCode {
+            guard let fixed = try await replan(failure), fixed.problem == nil, !fixed.steps.isEmpty else { throw failure }
+            verification = Verification(plan: fixed, active: active)
+            output = try await run(verification.code, verification.hostAssumptions)
+        }
+        if output.contains("|CONTRADICTORY") {
+            throw Failure(message: contradictionMessage(verification.assumptions, active: active))
+        }
+        let steps = parseVerificationOutput(output, planned: verification.plan.steps, assumptions: verification.assumptions)
+        return (verification, steps)
+    }
+
+    /// Names the assumptions that can't all hold, and which of them the model added, since the user has not seen those.
+    static func contradictionMessage(_ assumptions: [MathAssumption], active: [MathAssumption]) -> String {
+        let own = Set(active.map { MathAssumptions.normalizedKey($0.wolfram) })
+        let list = assumptions.map(\.wolfram).joined(separator: ", ")
+        let added = assumptions.map(\.wolfram).filter { !own.contains(MathAssumptions.normalizedKey($0)) }
+        var message = String(localized: "The assumptions contradict each other, so any step would pass. Nothing was checked. Assumptions: \(list).")
+        if !added.isEmpty {
+            message += " " + String(localized: "Read from the writing by the model: \(added.joined(separator: ", ")).")
+        }
+        return message
     }
 
     static func checkDerivation(latex: String, ink: [Data], assumptions: [MathAssumption],
@@ -390,38 +522,24 @@ enum MathCheckService {
             break
         }
 
-        guard var resolvedPlan = plan else {
+        guard let plan else {
             throw Failure(message: String(localized: "Couldn't parse the derivation."))
         }
 
-        let combinedAssumptions = MathAssumptions.merged(active + resolvedPlan.assumptions)
-        let activeStrings = combinedAssumptions.filter(\.enabled).map(\.wolfram)
-        var batchCode = buildBatchVerificationCode(steps: resolvedPlan.steps, assumptions: combinedAssumptions)
-
-        var wolframOutput = ""
-        do {
-            let res = try await WolframHost.run(batchCode, assumptions: activeStrings)
-            wolframOutput = res.text
-        } catch let failure as WolframHost.Failure where failure.fromCode {
+        let (verification, steps) = try await verify(plan, active: active) { code, assumptions in
+            try await WolframHost.run(code, assumptions: assumptions).text
+        } replan: { failure in
             // Ask the thinking model once to fix any malformed Wolfram expressions in the planned steps.
-            let retryPrompt = base + "\n\nYour planned expressions failed in Wolfram: \(failure.message)\nFix lhs_wl / rhs_wl / predicate_wl and reply with JSON only."
-            let retryReply = try await DeepThinker.askForWolfram(question: retryPrompt, pictures: ink, seen: seen, brief: derivationCheckBrief)
-            wolframModel = retryReply.model
-            if let fixed = parseDerivationPlan(in: retryReply.text), fixed.problem == nil, !fixed.steps.isEmpty {
-                resolvedPlan = fixed
-                batchCode = buildBatchVerificationCode(steps: fixed.steps, assumptions: MathAssumptions.merged(active + fixed.assumptions))
-                let res = try await WolframHost.run(batchCode, assumptions: activeStrings)
-                wolframOutput = res.text
-            } else {
-                throw failure
-            }
+            let prompt = base + "\n\nYour planned expressions failed in Wolfram: \(failure.message)\nFix lhs_wl / rhs_wl / predicate_wl and reply with JSON only."
+            let reply = try await DeepThinker.askForWolfram(question: prompt, pictures: ink, seen: seen, brief: derivationCheckBrief)
+            wolframModel = reply.model
+            return parseDerivationPlan(in: reply.text)
         }
 
-        let verifiedSteps = parseVerificationOutput(wolframOutput, planned: resolvedPlan.steps)
         return DerivationCheck(
-            equations: resolvedPlan.equations,
-            steps: verifiedSteps,
-            assumptions: combinedAssumptions,
+            equations: verification.plan.equations,
+            steps: steps,
+            assumptions: verification.assumptions,
             inkRegion: region,
             inkFingerprint: fingerprint,
             checkedAt: .now,

@@ -15,7 +15,7 @@ struct DerivationCheck: Sendable, Hashable {
             switch self {
             case .verified: String(localized: "Verified")
             case .numericallyConsistent: String(localized: "Numerically Consistent")
-            case .warning: String(localized: "Approximation / Unchecked")
+            case .warning: String(localized: "Approximate or Conditional")
             case .inconsistent: String(localized: "Inconsistent")
             case .inconclusive: String(localized: "Inconclusive")
             }
