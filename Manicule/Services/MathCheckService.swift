@@ -208,6 +208,7 @@ enum MathCheckService {
     /// - `NUMERIC_OK:<n>[|POSITIVE or |REAL]`: agrees at n points; the last field says that only such values gave numbers.
     /// - `ZERO_TEST`: no point gave numbers, but `PossibleZeroQ`, which may go by a heuristic, takes the difference for zero.
     /// - `CONTRADICTORY`: no values meet the assumptions, so anything would follow from them. Nothing was checked.
+    /// - `OUT_OF_TIME`: the steps before it used up the time the host gives a script.
     /// - `INCONCLUSIVE`
     static func buildBatchVerificationCode(steps: [PlannedStep], assumptions: [MathAssumption]) -> String {
         let stepEntries = steps.enumerated().map { offset, step -> String in
@@ -223,20 +224,25 @@ enum MathCheckService {
 
         // Uses zero blocked symbols (`Symbol`, `Context`, `Attributes`, `ToExpression`, `Export`, `Import` are avoided).
         return """
-        Module[{assumAll, checkHeld, dummySym, symHead, domainNames, varsOf, unknownQ, assumParts, holdTogether, assumState, trusted, oneOf, allowedQ, checkOne},
+        Module[{assumAll, checkHeld, dummySym, symHead, domainNames, varsOf, unknownQ, assumParts, holdTogether, assumState, trusted, oneOf, allowedQ,
+            stopAt, within, areaOf, sumOf, productOf, inert, hidden, apart, atPoint, checkOne},
           assumAll = \(localAssump);
           (* {position, is it an equation, left side, right side, statement}. Decimals are read as the exact numbers they stand
              for, so that both sides can be worked out to as many digits as it takes to tell them apart. *)
           checkHeld = Function[raw, Hold[raw] /. r_Real :> Rationalize[r, 0], HoldFirst][{
             \(stepEntries)}];
           symHead = Head[Unevaluated[dummySym]];
+          (* The host stops a script at 30 seconds, so everything here ends before that. *)
+          stopAt = AbsoluteTime[] + 25;
+          within = Function[{work, seconds, otherwise}, TimeConstrained[work, Max[0.05, Min[seconds, stopAt - AbsoluteTime[]]], otherwise], HoldAll];
+          hidden = {};
           domainNames = {True, False, None, Null, Infinity, Indeterminate, Reals, Integers, Rationals, Complexes, Algebraics, Primes, Booleans,
             PositiveReals, NegativeReals, NonNegativeReals, NonPositiveReals, PositiveIntegers, NegativeIntegers, NonNegativeIntegers,
             NonPositiveIntegers, PositiveRationals, NegativeRationals, NonNegativeRationals, NonPositiveRationals};
           varsOf[expr_] := Join[
             DeleteDuplicates@Cases[{expr}, _Subscript, {0, Infinity}],
             DeleteDuplicates@Cases[{expr} /. _Subscript :> 1,
-              s_ /; Head[Unevaluated[s]] === symHead && !NumericQ[s] && !MemberQ[domainNames, s], {0, Infinity}]];
+              s_ /; Head[Unevaluated[s]] === symHead && !NumericQ[s] && !MemberQ[domainNames, s] && !MemberQ[hidden, s], {0, Infinity}]];
           (* Can the assumptions hold together at all? If not, everything would follow from them. Each value of an unknown function,
              such as f[x], stands as a symbol of its own, with f[x] == f[y] wherever x == y. That loses nothing, so the answer is
              certain where Wolfram finds one: "clash", "fine" or else "unknown". *)
@@ -264,43 +270,68 @@ enum MathCheckService {
             Do[If[TimeConstrained[holdTogether[Append[trusted, oneOf]], 1, "unknown"] === "fine", AppendTo[trusted, oneOf]], {oneOf, assumParts}], 3]];
           allowedQ[rules_] := With[{met = Quiet[assumAll /. rules]},
             met =!= False && FreeQ[met, (Less | LessEqual | Greater | GreaterEqual | Inequality)[___, _Complex, ___]]];
+          (* Integrals, sums and products that Wolfram leaves as they are. They are kept inert until every free symbol has its value,
+             with a name of its own for each variable they run over, so that no value is put in for it. *)
+          inert = {Integrate -> areaOf, Sum -> sumOf, Product -> productOf};
+          apart[e_?AtomQ] := e;
+          apart[h_[inner_, ranges__List, ___Rule]] := Module[{body = inner, lists = {ranges}, var, new, at},
+            While[MatchQ[body, h[_, __List, ___Rule]], lists = Join[lists, Cases[List @@ Rest[body], _List]]; body = First[body]];
+            Do[
+              var = First[lists[[at]]]; new = Module[{bound}, bound]; AppendTo[hidden, new];
+              body = body /. var -> new;
+              lists = Join[Take[lists, at - 1], {ReplacePart[lists[[at]], 1 -> new]}, Drop[lists, at] /. var -> new],
+              {at, Length[lists]}];
+            h[apart[body], Sequence @@ (apart /@ lists)]] /; MemberQ[{areaOf, sumOf, productOf}, h];
+          apart[e_] := apart /@ e;
+          (* Their values, to 40 digits (20 over several variables). One that Wolfram warns about gives no number. *)
+          atPoint[e_, rules_] := N[e /. rules /. {
+            areaOf -> (Check[Quiet[NIntegrate[##, WorkingPrecision -> If[Length[{##}] == 2, 40, 20]], {NIntegrate::slwcon, NIntegrate::inumr}], Indeterminate] &),
+            sumOf -> (If[FreeQ[{##}, DirectedInfinity], Sum[##], Check[NSum[##, WorkingPrecision -> 40], Indeterminate]] &),
+            productOf -> (If[FreeQ[{##}, DirectedInfinity], Product[##], Check[NProduct[##, WorkingPrecision -> 40], Indeterminate]] &)}, 30];
           checkOne[step_] := Module[
-            {tag, text, entry, isEquation, lhs, rhs, claim, safely, diff, simp, own, vars, given, reals, ints, negOnly, posOnly, signed, open, draw, near, same, paired,
+            {tag, text, entry, isEquation, lhs, rhs, claim, safely, side, diff, numL, numR, rough, counted, size, sizes, simp, own, vars, given, reals, ints, negOnly, posOnly, signed, open, draw, near, same, paired,
               quick, settle, sample, point, under, bad = None, okPos = 0, okSigned = 0, okReal = 0, okComplex = 0},
             tag[t_] := "STEP|" <> ToString[step] <> "|" <> t;
             text[e_] := ToString[e, InputForm];
             If[assumState === "clash", Return[tag["CONTRADICTORY"]]];
+            If[AbsoluteTime[] > stopAt, Return[tag["OUT_OF_TIME"]]];
             entry[k_, given_] := Block[{$Assumptions = given}, Quiet[ReleaseHold[Extract[checkHeld, {1, step, k}, Hold]]]];
             (* The same question under the trusted assumptions alone: that answer stands even if the others can't be met. *)
-            safely[] := With[{given = And @@ trusted}, Quiet@TimeConstrained[
+            safely[] := With[{given = And @@ trusted}, Quiet@within[
               FullSimplify[If[isEquation, entry[3, given] - entry[4, given] == 0, entry[5, given]], Assumptions -> given], 6, $Aborted]];
             isEquation = TrueQ[entry[2, True]];
             If[!isEquation,
               claim = entry[5, assumAll];
               If[claim === None, Return[tag["INCONCLUSIVE"]]];
-              simp = Quiet@TimeConstrained[FullSimplify[claim, assumAll], 6, $Aborted];
+              simp = Quiet@within[FullSimplify[claim, assumAll], 6, $Aborted];
               Return[tag[Which[
                 TrueQ[simp], If[assumState === "fine" || TrueQ[safely[]], "VERIFIED", "VERIFIED_UNSURE"],
                 simp === False && (assumState === "fine" || safely[] === False), "FALSE",
                 True, "INCONCLUSIVE"]]]];
-            lhs = entry[3, assumAll];
-            rhs = entry[4, assumAll];
+            (* An integral or sum that takes Wolfram too long is left inert too, for the numerical check. *)
+            side[k_] := within[entry[k, assumAll], 8, Quiet[ReleaseHold[Extract[checkHeld, {1, step, k}, Hold] /. inert]]];
+            lhs = side[3];
+            rhs = side[4];
             diff = lhs - rhs;
-            simp = Quiet@TimeConstrained[FullSimplify[diff == 0, assumAll], 6, $Aborted];
+            simp = Quiet@within[FullSimplify[diff == 0, assumAll], 6, $Aborted];
             If[TrueQ[simp], Return[tag[If[assumState === "fine" || TrueQ[safely[]], "VERIFIED", "VERIFIED_UNSURE"]]]];
             If[MatchQ[simp, ConditionalExpression[True, _]], Return[tag["HOLDS_IF:" <> text[Last[simp]]]]];
             (* With inexact numbers left, such as NIntegrate's, False may be down to rounding. *)
             If[simp === False && Precision[diff] === Infinity && (assumState === "fine" || safely[] === False), Return[tag["FALSE"]]];
             (* What the assumptions say of each symbol. "open" ones have no domain stated; "signed" ones are real, of either sign. *)
-            own = varsOf[{lhs, rhs}];
+            {numL, numR} = apart /@ ({lhs, rhs} /. inert);
+            rough = !FreeQ[{numL, numR}, areaOf | sumOf | productOf];
+            own = varsOf[{numL, numR}];
+            (* A sum or product runs up to a whole number. *)
+            counted = Intersection[own, varsOf[Cases[{numL, numR}, (sumOf | productOf)[_, ranges__] :> {ranges}, {0, Infinity}]]];
             vars = DeleteDuplicates@Join[own, varsOf[assumParts]];
-            given[c_] := Quiet@TimeConstrained[Simplify[c, assumAll], 1, c];
+            given[c_] := Quiet@within[Simplify[c, assumAll], 1, c];
             reals = Select[vars, TrueQ[given[Element[#, Reals]]] &];
-            ints = Select[vars, TrueQ[given[Element[#, Integers]]] &];
+            ints = Select[vars, MemberQ[counted, #] || TrueQ[given[Element[#, Integers]]] &];
             negOnly = Select[vars, given[# > 0] === False &];
             posOnly = Select[vars, given[# < 0] === False &];
-            open = Select[own, !MemberQ[reals, #] &];
-            signed = Select[own, MemberQ[reals, #] && !MemberQ[negOnly, #] && !MemberQ[posOnly, #] &];
+            open = Select[own, !MemberQ[reals, #] && !MemberQ[counted, #] &];
+            signed = Select[own, MemberQ[reals, #] && !MemberQ[counted, #] && !MemberQ[negOnly, #] && !MemberQ[posOnly, #] &];
             draw[v_, flipped_, turned_] := If[MemberQ[ints, v], RandomInteger[{1, 7}], RandomReal[RandomChoice[{2, 1, 1} -> {{0.35, 4.65}, {0.02, 0.98}, {4., 20.}}]]] *
               Which[MemberQ[turned, v], Exp[I RandomReal[{-Pi, Pi}]], MemberQ[flipped, v] || MemberQ[negOnly, v], -1, True, 1];
             (* Two numbers agree when they differ by little next to their own size, however small or large that is. *)
@@ -313,7 +344,7 @@ enum MathCheckService {
               True, None]];
             (* At machine precision: True if every pair clearly agrees, False if one clearly doesn't, None if there are no numbers,
                and "unsure" where a side is so small that it may only be what rounding left of larger terms. *)
-            quick[rules_] := Module[{lv = Quiet[N[lhs /. rules]], rv = Quiet[N[rhs /. rules]], pairs, clear},
+            quick[rules_] := Module[{lv = Quiet[N[numL /. rules]], rv = Quiet[N[numR /. rules]], pairs, clear},
               pairs = paired[lv, rv];
               If[pairs === None, Return[{None, lv, rv}]];
               clear = Select[pairs, Max[Abs[#]] > 10^-10 &];
@@ -325,32 +356,41 @@ enum MathCheckService {
               Precision[gap] === MachinePrecision, If[larger > 10^-10, False, None],
               Precision[gap] < 1, If[Accuracy[gap] >= 60, True, None],
               True, False]];
-            settle[rules_, {first_, lv_, rv_}] := Module[{exact = Rationalize[rules, 0], fine, pairs, found},
-              fine = Quiet@TimeConstrained[Block[{$MaxExtraPrecision = 400}, N[{lhs, rhs} /. exact, 30]], 1, None];
+            (* What a side is made of, before its terms cancel: integrals and sums worked out numerically are off by a little next to that. *)
+            size[e_Plus, rules_] := Total[size[#, rules] & /@ List @@ e];
+            size[e_Times, rules_] := Times @@ (size[#, rules] & /@ List @@ e);
+            size[e_, rules_] := Abs[atPoint[e, rules]];
+            sizes[e_, rules_] := If[ListQ[e], sizes[#, rules] & /@ e, size[e, rules]];
+            settle[rules_, {first_, lv_, rv_}] := Module[{exact = Rationalize[rules, 0], fine, pairs, found, scales},
+              fine = Quiet@within[Block[{$MaxExtraPrecision = 400}, atPoint[#, exact] & /@ {numL, numR}], If[rough, 4, 1], None];
               pairs = If[fine === None, None, paired @@ fine];
               If[pairs === None, Return[{If[first === False, False, None], lv, rv}]];
               found = same @@ # & /@ pairs;
+              If[rough && !AllTrue[found, TrueQ],
+                scales = Quiet@within[paired[sizes[numL, exact], sizes[numR, exact]], 3, None];
+                If[scales === None || Length[scales] =!= Length[pairs], Return[{None, lv, rv}]];
+                found = MapThread[#1 === True || TrueQ[Abs[#2[[1]] - #2[[2]]] <= 10^-9 * Total[#3]] || (#1 /. True -> False) &, {found, pairs, scales}]];
               {Which[MemberQ[found, False], False, MemberQ[found, None], None, True, True], N[fine[[1]]], N[fine[[2]]]}];
             (* Counts the points where both sides agree and stops at the first where they don't. The symbols in "flips" are made
                negative one at a time, then together, then in random groups; those in "turned" take complex values. *)
             sample[flips_, turned_] := Module[{groups, count = 0, tries = 0, flipped, rules, got},
               groups = If[flips === {}, {{}}, Join[List /@ flips, {flips}, Table[RandomSample[flips, RandomInteger[{1, Length[flips]}]], 3]]];
-              TimeConstrained[
-                While[bad === None && count < If[own === {}, 1, Max[8, Length[groups]]] && tries < 120,
+              within[
+                While[bad === None && count < If[own === {}, 1, Max[If[rough, 4, 8], Length[groups]]] && tries < 120,
                   tries++;
                   flipped = groups[[Mod[tries - 1, Length[groups]] + 1]];
                   rules = (# -> draw[#, flipped, turned]) & /@ vars;
                   If[allowedQ[rules],
-                    got = quick[rules];
+                    got = If[rough, settle[rules, {None, None, None}], quick[rules]];
                     If[got[[1]] === False, bad = {rules, flipped, got[[2]], got[[3]]}];
-                    If[got[[1]] =!= None && got[[1]] =!= True, got = settle[rules, got]];
+                    If[!rough && got[[1]] =!= None && got[[1]] =!= True, got = settle[rules, got]];
                     bad = If[got[[1]] === False, {rules, flipped, got[[2]], got[[3]]}, None];
                     If[got[[1]] === True, count++]]],
-                2];
+                If[rough, 5, 2], Null];
               count];
             point[] := If[own === {}, "const", StringRiffle[text /@ Select[bad[[1]], MemberQ[own, First[#]] &], ", "]] <>
               "|" <> text[bad[[3]]] <> "|" <> text[bad[[4]]];
-            under[conds_] := With[{proved = SelectFirst[conds, TrueQ[Quiet@TimeConstrained[FullSimplify[diff == 0, assumAll && #], 2, False]] &, None]},
+            under[conds_] := With[{proved = SelectFirst[conds, TrueQ[Quiet@within[FullSimplify[diff == 0, assumAll && #], 2, False]] &, None]},
               If[proved === None, "|HELD|" <> text[Last[conds]], "|HOLDS|" <> text[proved]]];
             (* 1. Positive values, unless an assumption makes a symbol negative. *)
             okPos = sample[{}, {}];
@@ -373,7 +413,7 @@ enum MathCheckService {
                   (signed =!= {} && okSigned == 0) || (open =!= {} && okReal == 0), "|POSITIVE",
                   open =!= {} && okComplex == 0, "|REAL",
                   True, ""],
-              Quiet@TrueQ[TimeConstrained[PossibleZeroQ[diff], 2, False]], "ZERO_TEST",
+              Quiet@TrueQ[within[PossibleZeroQ[diff], 2, False]], "ZERO_TEST",
               True, "INCONCLUSIVE"]]
           ];
           StringRiffle[BlockRandom[SeedRandom[1]; checkOne[#]] & /@ Range[\(steps.count)], "\\n"]
@@ -448,6 +488,9 @@ enum MathCheckService {
             } else if tag.hasPrefix("HOLDS_IF:") {
                 verdict = .warning
                 add(String(localized: "Holds for \(fields(of: tag).joined(separator: "|")), which no assumption states."))
+            } else if tag == "OUT_OF_TIME" {
+                verdict = .inconclusive
+                add(String(localized: "The steps before it used up the time Wolfram gets for one check. Check this step by itself."))
             } else if tag == "CONTRADICTORY" {
                 verdict = .inconclusive
                 add(String(localized: "The assumptions contradict each other, so nothing was checked."))

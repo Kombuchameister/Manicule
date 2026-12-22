@@ -329,7 +329,7 @@ final class DerivationCheckTests: XCTestCase {
         let code = MathCheckService.buildBatchVerificationCode(steps: [step("6.6*^-34 x", "3.3*^-34 x")], assumptions: [])
         XCTAssertFalse(code.contains("Max[1."), "no floor under which everything agrees")
         XCTAssertTrue(code.contains("near[a_, b_] := TrueQ[Abs[a - b] <= 10^-5 * Max[Abs[a], Abs[b]]]"))
-        XCTAssertTrue(code.contains("N[{lhs, rhs} /. exact, 30]"), "what may be rounding is worked out to more digits")
+        XCTAssertTrue(code.contains("atPoint[#, exact] & /@ {numL, numR}"), "what may be rounding is worked out to more digits")
         XCTAssertTrue(code.contains("Rationalize[r, 0]"), "which takes exact numbers")
 
         let tiny = try judged("COUNTEREXAMPLE:x -> 7.5|4.98*^-33|2.49*^-33", step("6.6*^-34 x", "3.3*^-34 x"))
@@ -383,5 +383,22 @@ final class DerivationCheckTests: XCTestCase {
         let code = MathCheckService.buildBatchVerificationCode(steps: [step("x", "x + 1")], assumptions: assume("f[x] > g[x]", "g[x] > f[x]"))
         XCTAssertTrue(code.contains("If[assumState === \"fine\" || TrueQ[safely[]], \"VERIFIED\", \"VERIFIED_UNSURE\"]"))
         XCTAssertTrue(code.contains("plain[parts]"), "values of unknown functions stand as symbols of their own")
+    }
+
+    func testIntegralsAndSumsAreSampledAroundTheirOwnVariables() throws {
+        let sum = step("Sum[1/(k^3 + k + Sin[k]), {k, 1, n}]", "Sum[1/(j^3 + j + Sin[j]), {j, 1, n}]")
+        let code = MathCheckService.buildBatchVerificationCode(steps: [sum], assumptions: [])
+        XCTAssertTrue(code.contains("!MemberQ[hidden, s]"), "a variable they run over is not one to sample")
+        XCTAssertTrue(code.contains("stopAt = AbsoluteTime[] + 25"), "the script ends before the host's 30 seconds")
+
+        // Do and Table take their variable's name over from the user's own symbols, unless it is local to a Module.
+        let loops = try NSRegularExpression(pattern: #"\{(\w+), (?:Length\[lists\]|assumParts)\}"#)
+        let names = loops.matches(in: code, range: NSRange(code.startIndex..., in: code)).compactMap { Range($0.range(at: 1), in: code).map { String(code[$0]) } }
+        XCTAssertEqual(Set(names), ["at", "oneOf"])
+        XCTAssertTrue(code.contains("var, new, at}") && code.contains("trusted, oneOf,"), "both are local")
+
+        let late = try judged("OUT_OF_TIME", sum)
+        XCTAssertEqual(late.verdict, .inconclusive)
+        XCTAssertTrue(late.note.contains("Check this step by itself"), late.note)
     }
 }
