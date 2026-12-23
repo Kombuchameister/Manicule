@@ -225,12 +225,16 @@ enum MathCheckService {
 
         // Uses zero blocked symbols (`Symbol`, `Context`, `Attributes`, `ToExpression`, `Export`, `Import` are avoided).
         return """
-        Module[{assumAll, checkHeld, dummySym, symHead, domainNames, varsOf, unknownQ, assumParts, holdTogether, assumState, trusted, oneOf, allowedQ,
+        Module[{assumAll, exactReal, checkHeld, dummySym, symHead, domainNames, varsOf, unknownQ, assumParts, holdTogether, assumState, trusted, oneOf, allowedQ,
             stopAt, within, areaOf, sumOf, productOf, inert, hidden, apart, atPoint, checkOne},
           assumAll = \(localAssump);
           (* {position, is it an equation, left side, right side, statement}. Decimals are read as the exact numbers they stand
              for, so that both sides can be worked out to as many digits as it takes to tell them apart. *)
-          checkHeld = Function[raw, Hold[raw] /. r_Real :> Rationalize[r, 0], HoldFirst][{
+          exactReal[r_Real] := Which[
+            r == 0, 0,
+            Precision[r] =!= MachinePrecision, Sign[r] * FromDigits[RealDigits[r]],
+            True, With[{d = RealDigits[r, 10, 15]}, Sign[r] * Round[FromDigits[d[[1]]] / 10] * 10^(d[[2]] - 14)]];
+          checkHeld = Function[raw, Hold[raw] /. r_Real :> exactReal[r], HoldFirst][{
             \(stepEntries)}];
           symHead = Head[Unevaluated[dummySym]];
           (* What is asked for numerically is held back as well: worked out at once, it would be rounded to 16 digits. *)
@@ -246,13 +250,14 @@ enum MathCheckService {
             PositiveReals, NegativeReals, NonNegativeReals, NonPositiveReals, PositiveIntegers, NegativeIntegers, NonNegativeIntegers,
             NonPositiveIntegers, PositiveRationals, NegativeRationals, NonNegativeRationals, NonPositiveRationals};
           varsOf[expr_] := Join[
-            DeleteDuplicates@Cases[{expr}, _Subscript, {0, Infinity}],
+            DeleteDuplicates@Cases[{expr}, s_Subscript /; AllTrue[hidden, FreeQ[s, #] &], {0, Infinity}],
             DeleteDuplicates@Cases[{expr} /. _Subscript :> 1,
               s_ /; Head[Unevaluated[s]] === symHead && !NumericQ[s] && !MemberQ[domainNames, s] && !MemberQ[hidden, s], {0, Infinity}]];
           (* Can the assumptions hold together at all? If not, everything would follow from them. Each value of an unknown function,
              such as f[x], stands as a symbol of its own, with f[x] == f[y] wherever x == y. That loses nothing, so the answer is
              certain where Wolfram finds one: "clash", "fine" or else "unknown". *)
-          assumParts = If[Head[assumAll] === And, List @@ assumAll, {assumAll}];
+          assumParts = DeleteCases[DeleteDuplicates[If[Head[assumAll] === And, List @@ assumAll, {assumAll}]], True];
+          assumAll = And @@ assumParts;
           unknownQ[e_] := !AtomQ[e] && With[{h = Head[e]}, If[Head[h] === symHead, !NameQ["System`" <> ToString[h]], Head[h] =!= Function]];
           holdTogether[parts_] := Module[{values, names, plain, links, all, vs, found},
             values = DeleteDuplicates@Cases[parts, _?unknownQ, {0, Infinity}];
@@ -390,7 +395,6 @@ enum MathCheckService {
                   rules = (# -> draw[#, flipped, turned]) & /@ vars;
                   If[allowedQ[rules],
                     got = If[rough, settle[rules, {None, None, None}], quick[rules]];
-                    If[got[[1]] === False, bad = {rules, flipped, got[[2]], got[[3]]}];
                     If[!rough && got[[1]] =!= None && got[[1]] =!= True, got = settle[rules, got]];
                     bad = If[got[[1]] === False, {rules, flipped, got[[2]], got[[3]]}, None];
                     If[got[[1]] === True, count++]]],

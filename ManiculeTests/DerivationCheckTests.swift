@@ -332,7 +332,10 @@ final class DerivationCheckTests: XCTestCase {
         XCTAssertTrue(code.contains("near[#[[1]], #[[2]], 10^-9] &], True"), "a gap of one in a million is no agreement")
         XCTAssertTrue(code.contains("Precision[larger] >= 10 && near[a, b, 10^-9], True"), "nor is it with more digits")
         XCTAssertTrue(code.contains("atPoint[#, exact] & /@ {numL, numR}"), "what may be rounding is worked out to more digits")
-        XCTAssertTrue(code.contains("Rationalize[r, 0]"), "which takes exact numbers")
+        XCTAssertTrue(code.contains("exactReal[r]"), "which takes exact decimals without Rationalize collapsing small values")
+        XCTAssertTrue(code.contains("RealDigits[r, 10, 15]"))
+        XCTAssertFalse(code.contains("r_Real :> Rationalize[r, 0]"))
+        XCTAssertFalse(code.contains("If[got[[1]] === False, bad ="))
 
         let tiny = try judged("COUNTEREXAMPLE:x -> 7.5|4.98*^-33|2.49*^-33", step("6.6*^-34 x", "3.3*^-34 x"))
         XCTAssertEqual(tiny.verdict, .inconsistent)
@@ -391,6 +394,9 @@ final class DerivationCheckTests: XCTestCase {
         let sum = step("Sum[1/(k^3 + k + Sin[k]), {k, 1, n}]", "Sum[1/(j^3 + j + Sin[j]), {j, 1, n}]")
         let code = MathCheckService.buildBatchVerificationCode(steps: [sum], assumptions: [])
         XCTAssertTrue(code.contains("!MemberQ[hidden, s]"), "a variable they run over is not one to sample")
+        XCTAssertTrue(code.contains("s_Subscript /; AllTrue[hidden, FreeQ[s, #] &]"), "a subscript holding a bound variable is not one to sample")
+        XCTAssertTrue(code.contains("DeleteCases[DeleteDuplicates[If[Head[assumAll] === And, List @@ assumAll, {assumAll}]], True]"), "assumptions are deduplicated")
+        XCTAssertTrue(code.contains("assumAll = And @@ assumParts;"))
         XCTAssertTrue(code.contains("stopAt = AbsoluteTime[] + 25"), "the script ends before the host's 30 seconds")
 
         // Do and Table take their variable's name over from the user's own symbols, unless it is local to a Module.
